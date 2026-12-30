@@ -420,8 +420,12 @@ fn preview_player_delivers_advancing_frames_and_exact_seek() {
     std::thread::sleep(Duration::from_millis(80));
     player.play();
     assert!(player.is_playing());
-    // Without a working audio device the clock is given a while to start before the fallback.
+    // The picture starts at once, whether or not the Mac's sound does.
     let t2 = Instant::now();
+    while player.position() < 3 && t2.elapsed() < Duration::from_secs(6) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(t2.elapsed() < Duration::from_millis(1500), "playing took {:?} to start", t2.elapsed());
     while player.position() < 30 && t2.elapsed() < Duration::from_secs(6) {
         std::thread::sleep(Duration::from_millis(20));
     }

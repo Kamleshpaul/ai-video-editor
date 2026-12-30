@@ -49,6 +49,8 @@ struct FallbackClock {
     active: bool,
     start_instant: Instant,
     start_frame: Frame,
+    /// Where AVPlayer's clock stood when the picture went ahead.
+    stalled_at: f64,
     reader: Option<SendAssetReader>,
     video_out: Option<SendVideoReaderOut>,
 }
@@ -96,13 +98,15 @@ struct PlayerInner {
     /// Playing again from the end: the clock still reads "finished" until the seek to 0 lands.
     rewinding: AtomicBool,
     clock_failed: AtomicBool,
+    /// AVPlayer is kept quiet while the picture runs ahead of it, until the two are together.
+    muted: AtomicBool,
 }
 
-/// How long AVPlayer's clock may stand still before we give up on it. Starting the audio device
-/// from cold (Bluetooth above all) takes a second or more, and the fallback has no sound.
-const STALL_LIMIT: Duration = Duration::from_millis(2500);
-/// Once it has failed, don't make every press of play wait that long again.
-const STALL_LIMIT_KNOWN_BAD: Duration = Duration::from_millis(500);
+/// How long AVPlayer's clock may stand still before the picture goes ahead without it. Starting the
+/// audio device can take seconds (Bluetooth) or never happen; the sound joins once it's there.
+const STALL_LIMIT: Duration = Duration::from_millis(300);
+/// How long the picture runs alone before we say the sound isn't coming.
+const SOUND_LIMIT: Duration = Duration::from_secs(4);
 const NO_SOUND: &str = "Your Mac's audio output isn't responding, so the preview has no sound. Exports are not affected.";
 
 impl PlayerInner {
@@ -325,7 +329,7 @@ impl PlayerInner {
         }
     }
 
-    fn start_fallback_reader(&self, start_frame: Frame) {
+    fn start_fallback_reader(&self, start_frame: Frame, stalled_at: f64) {
         self.stop_fallback();
         let fps = self.fps.load(Ordering::SeqCst).max(1);
         let dur = self.duration_frames.load(Ordering::SeqCst);
@@ -372,11 +376,59 @@ impl PlayerInner {
             fb.active = true;
             fb.start_instant = Instant::now();
             fb.start_frame = clamped;
+            fb.stalled_at = stalled_at;
             // What was shown before (the last frame, when replaying) must not hold these back.
             self.last_delivered_frame.store(clamped - 1, Ordering::SeqCst);
             fb.reader = Some(reader);
             fb.video_out = Some(vout);
         }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        if self.muted.swap(muted, Ordering::SeqCst) != muted
+            && let Ok(guard) = self.player.lock()
+            && let Some(player) = &guard.0
+        {
+            // SAFETY: a live player, used on our serial queue or from its own completion handler.
+            unsafe { player.setMuted(muted) };
+        }
+    }
+
+    /// While the picture runs alone: brings AVPlayer to it once its clock moves, or says that the
+    /// sound isn't coming. True when AVPlayer is taking over.
+    fn join_sound(self: &Arc<Self>) -> bool {
+        let (stalled_at, alone_for) = match self.fallback.lock() {
+            Ok(fb) if fb.active => (fb.stalled_at, fb.start_instant.elapsed()),
+            _ => return false,
+        };
+        let player = self.player.lock().ok().and_then(|g| g.0.clone());
+        let Some(player) = player else { return false };
+        // SAFETY: a live player, used on our serial queue.
+        let now = unsafe { player.currentTime().seconds() };
+        if !now.is_finite() || now <= stalled_at + 0.02 {
+            if alone_for > SOUND_LIMIT && !self.clock_failed.swap(true, Ordering::SeqCst) {
+                self.set_error(Some(NO_SOUND.into()));
+            }
+            return false;
+        }
+        self.stop_fallback();
+        self.rewinding.store(true, Ordering::SeqCst);
+        let fps = self.fps.load(Ordering::SeqCst).max(1) as f64;
+        let target = cm_time(self.position.load(Ordering::SeqCst) as f64 / fps);
+        let inner = self.clone();
+        let landed = block2::RcBlock::new(move |_| {
+            inner.set_muted(false);
+            inner.rewinding.store(false, Ordering::SeqCst);
+            inner.clock_failed.store(false, Ordering::SeqCst);
+            inner.set_error(None);
+            inner.wake_poller();
+        });
+        // SAFETY: a live player and a valid time, on our serial queue.
+        unsafe {
+            let zero = CMTime::new(0, 600);
+            player.seekToTime_toleranceBefore_toleranceAfter_completionHandler(target, zero, zero, &landed);
+        }
+        true
     }
 
     fn pull_fallback_frame(&self) {
@@ -439,13 +491,19 @@ impl PlayerInner {
             }
             if hit_eof {
                 self.stop_fallback();
+                if let Ok(guard) = self.player.lock()
+                    && let Some(player) = &guard.0
+                {
+                    // SAFETY: a live player, used on our serial queue.
+                    unsafe { player.pause() };
+                }
                 self.position.store(max_f, Ordering::SeqCst);
                 self.set_playing_wake(false);
             }
         });
     }
 
-    fn pull_playing_frame(&self) {
+    fn pull_playing_frame(self: &Arc<Self>) {
         if self.rewinding.load(Ordering::SeqCst) {
             return;
         }
@@ -453,7 +511,9 @@ impl PlayerInner {
         // frames from our wall-clocked AVAssetReader using the exact same BuiltComposition.
         let fallback_active = self.fallback.lock().map(|g| g.active).unwrap_or(false);
         if fallback_active {
-            self.pull_fallback_frame();
+            if !self.join_sound() {
+                self.pull_fallback_frame();
+            }
             return;
         }
 
@@ -488,19 +548,21 @@ impl PlayerInner {
             // Detect AVPlayer clock stall (no main run loop or no CoreAudio HAL route).
             if cur_sec.is_finite() {
                 let mut should_fallback = false;
-                let limit = if self.clock_failed.load(Ordering::SeqCst) { STALL_LIMIT_KNOWN_BAD } else { STALL_LIMIT };
                 if let Ok(mut stall) = self.avp_stall_since.lock() {
                     match *stall {
                         Some((prev_sec, since)) if (cur_sec - prev_sec).abs() < 0.002 => {
-                            if since.elapsed() > limit {
+                            if since.elapsed() > STALL_LIMIT {
                                 should_fallback = true;
                             }
                         }
                         _ => {
                             // A small step forward is the clock running; a big or backward one is a seek.
                             let ran = stall.is_some_and(|(prev, _)| cur_sec > prev && cur_sec - prev < 0.5);
-                            if ran && self.clock_failed.swap(false, Ordering::SeqCst) {
-                                self.set_error(None);
+                            if ran {
+                                self.set_muted(false);
+                                if self.clock_failed.swap(false, Ordering::SeqCst) {
+                                    self.set_error(None);
+                                }
                             }
                             *stall = Some((cur_sec, Instant::now()));
                         }
@@ -508,11 +570,8 @@ impl PlayerInner {
                 }
                 if should_fallback && self.playing.load(Ordering::SeqCst) {
                     let pos = self.position.load(Ordering::SeqCst);
-                    // Otherwise its sound could start late, out of step with the picture.
-                    unsafe { player.pause() };
-                    self.start_fallback_reader(pos);
-                    self.clock_failed.store(true, Ordering::SeqCst);
-                    self.set_error(Some(NO_SOUND.into()));
+                    self.set_muted(true);
+                    self.start_fallback_reader(pos, cur_sec);
                     self.pull_fallback_frame();
                     return;
                 }
@@ -695,10 +754,12 @@ impl PreviewPlayer {
             avp_stall_since: Mutex::new(None),
             rewinding: AtomicBool::new(false),
             clock_failed: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
             fallback: Mutex::new(FallbackClock {
                 active: false,
                 start_instant: Instant::now(),
                 start_frame: 0,
+                stalled_at: 0.0,
                 reader: None,
                 video_out: None,
             }),

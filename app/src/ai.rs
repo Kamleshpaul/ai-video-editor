@@ -25,14 +25,13 @@ pub struct Settings {
     pub spoken: Option<String>,
 }
 
-/// Spoken languages to offer, all recognised on the Mac itself. "hi-IN-translit" is macOS's Hindi
-/// written in Latin letters.
-pub const LANGUAGES: [(Option<&str>, &str); 5] = [
+/// Spoken languages to offer, all recognised on the Mac itself. Indian English writes the Hindi in
+/// mixed speech in Latin letters; "hi-IN-translit" does the opposite, English in Devanagari.
+pub const LANGUAGES: [(Option<&str>, &str); 4] = [
     (None, "Mac's language"),
     (Some("hi-IN"), "Hindi"),
-    (Some("hi-IN-translit"), "Hinglish"),
-    (Some("en-IN"), "English (India)"),
-    (Some("en-US"), "English (US)"),
+    (Some("en-IN"), "Hinglish"),
+    (Some("en-US"), "English"),
 ];
 
 /// What the icons down the side of the picker choose between.
