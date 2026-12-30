@@ -420,15 +420,48 @@ fn preview_player_delivers_advancing_frames_and_exact_seek() {
     std::thread::sleep(Duration::from_millis(80));
     player.play();
     assert!(player.is_playing());
-    std::thread::sleep(Duration::from_millis(900));
+    // Without a working audio device the clock is given a while to start before the fallback.
+    let t2 = Instant::now();
+    while player.position() < 30 && t2.elapsed() < Duration::from_secs(6) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     player.pause();
     assert!(!player.is_playing());
+    let paused_at = player.position();
 
     let seen = frames.lock().unwrap().clone();
     assert!(seen.len() >= 3, "expected multiple frames during playback, got {}", seen.len());
     let max_f = *seen.iter().max().unwrap_or(&0);
     assert!(max_f > 5, "expected playhead to advance, max frame={max_f}, seen={seen:?}");
-    assert!(player.error().is_none(), "unexpected player error: {:?}", player.error());
+    if let Some(e) = player.error() {
+        assert!(e.contains("no sound"), "unexpected player error: {e}");
+    }
+
+    // Resuming carries on from where it paused.
+    std::thread::sleep(Duration::from_millis(300));
+    frames.lock().unwrap().clear();
+    player.play();
+    std::thread::sleep(Duration::from_millis(1100));
+    player.pause();
+    let resumed = frames.lock().unwrap().clone();
+    assert!(resumed.iter().all(|f| *f >= paused_at - 1) && resumed.iter().any(|f| *f > paused_at), "paused at {paused_at}, resumed {resumed:?}");
+
+    // Playing from the last frame starts over instead of stopping where it is.
+    player.seek(119);
+    std::thread::sleep(Duration::from_millis(300));
+    frames.lock().unwrap().clear();
+    player.play();
+    std::thread::sleep(Duration::from_millis(1100));
+    let pos = player.position();
+    assert!(player.is_playing() && pos > 5 && pos < 60, "replay should run from the start, at {pos}");
+
+    // And stops by itself on the last frame.
+    let t3 = Instant::now();
+    while player.is_playing() && t3.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!player.is_playing(), "should stop at the end, at {}", player.position());
+    assert_eq!(player.position(), 119);
 }
 
 #[test]

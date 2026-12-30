@@ -93,7 +93,17 @@ struct PlayerInner {
     last_delivered_item_time: Mutex<f64>,
     avp_stall_since: Mutex<Option<(f64, Instant)>>,
     fallback: Mutex<FallbackClock>,
+    /// Playing again from the end: the clock still reads "finished" until the seek to 0 lands.
+    rewinding: AtomicBool,
+    clock_failed: AtomicBool,
 }
+
+/// How long AVPlayer's clock may stand still before we give up on it. Starting the audio device
+/// from cold (Bluetooth above all) takes a second or more, and the fallback has no sound.
+const STALL_LIMIT: Duration = Duration::from_millis(2500);
+/// Once it has failed, don't make every press of play wait that long again.
+const STALL_LIMIT_KNOWN_BAD: Duration = Duration::from_millis(500);
+const NO_SOUND: &str = "Your Mac's audio output isn't responding, so the preview has no sound. Exports are not affected.";
 
 impl PlayerInner {
     fn set_error(&self, err: Option<String>) {
@@ -362,6 +372,8 @@ impl PlayerInner {
             fb.active = true;
             fb.start_instant = Instant::now();
             fb.start_frame = clamped;
+            // What was shown before (the last frame, when replaying) must not hold these back.
+            self.last_delivered_frame.store(clamped - 1, Ordering::SeqCst);
             fb.reader = Some(reader);
             fb.video_out = Some(vout);
         }
@@ -383,7 +395,8 @@ impl PlayerInner {
                 let elapsed_frames = (fb.start_instant.elapsed().as_secs_f64() * fps).floor() as i64;
                 let target_f = (fb.start_frame + elapsed_frames).clamp(0, max_f);
                 let last_f = self.last_delivered_frame.load(Ordering::SeqCst);
-                if target_f <= last_f && last_f >= fb.start_frame {
+                let finished = fb.start_frame + elapsed_frames > max_f && last_f >= max_f;
+                if !finished && target_f <= last_f && last_f >= fb.start_frame {
                     return;
                 }
                 let Some(vout) = fb.video_out.as_ref() else {
@@ -391,11 +404,11 @@ impl PlayerInner {
                 };
                 // Pull forward until sample PTS catches up to `target_f`.
                 let mut latest: Option<(SharedPixelBuffer, Frame)> = None;
-                let mut hit_eof = false;
-                loop {
+                let mut hit_eof = finished;
+                while !hit_eof {
                     let Some(sb) = (unsafe { vout.0.copyNextSampleBuffer() }) else {
                         hit_eof = true;
-                        break;
+                        continue;
                     };
                     let pts = unsafe { objc2_core_media::CMSampleBuffer::presentation_time_stamp(&sb) };
                     let pts_sec = unsafe { pts.seconds() };
@@ -433,6 +446,9 @@ impl PlayerInner {
     }
 
     fn pull_playing_frame(&self) {
+        if self.rewinding.load(Ordering::SeqCst) {
+            return;
+        }
         // If AVPlayer stalled without a host audio/UI clock (e.g. headless tests/CI), stream
         // frames from our wall-clocked AVAssetReader using the exact same BuiltComposition.
         let fallback_active = self.fallback.lock().map(|g| g.active).unwrap_or(false);
@@ -472,21 +488,31 @@ impl PlayerInner {
             // Detect AVPlayer clock stall (no main run loop or no CoreAudio HAL route).
             if cur_sec.is_finite() {
                 let mut should_fallback = false;
+                let limit = if self.clock_failed.load(Ordering::SeqCst) { STALL_LIMIT_KNOWN_BAD } else { STALL_LIMIT };
                 if let Ok(mut stall) = self.avp_stall_since.lock() {
                     match *stall {
                         Some((prev_sec, since)) if (cur_sec - prev_sec).abs() < 0.002 => {
-                            if since.elapsed() > Duration::from_millis(180) {
+                            if since.elapsed() > limit {
                                 should_fallback = true;
                             }
                         }
                         _ => {
+                            // A small step forward is the clock running; a big or backward one is a seek.
+                            let ran = stall.is_some_and(|(prev, _)| cur_sec > prev && cur_sec - prev < 0.5);
+                            if ran && self.clock_failed.swap(false, Ordering::SeqCst) {
+                                self.set_error(None);
+                            }
                             *stall = Some((cur_sec, Instant::now()));
                         }
                     }
                 }
                 if should_fallback && self.playing.load(Ordering::SeqCst) {
                     let pos = self.position.load(Ordering::SeqCst);
+                    // Otherwise its sound could start late, out of step with the picture.
+                    unsafe { player.pause() };
                     self.start_fallback_reader(pos);
+                    self.clock_failed.store(true, Ordering::SeqCst);
+                    self.set_error(Some(NO_SOUND.into()));
                     self.pull_fallback_frame();
                     return;
                 }
@@ -667,6 +693,8 @@ impl PreviewPlayer {
             last_delivered_frame: AtomicI64::new(-1),
             last_delivered_item_time: Mutex::new(-1.0),
             avp_stall_since: Mutex::new(None),
+            rewinding: AtomicBool::new(false),
+            clock_failed: AtomicBool::new(false),
             fallback: Mutex::new(FallbackClock {
                 active: false,
                 start_instant: Instant::now(),
@@ -836,6 +864,8 @@ impl PreviewPlayer {
         let dur = self.inner.duration_frames.load(Ordering::SeqCst);
         let pos = self.inner.position.load(Ordering::SeqCst);
         let restart_from_zero = dur > 0 && pos >= dur.saturating_sub(1);
+        self.inner.stop_fallback();
+        self.inner.rewinding.store(restart_from_zero, Ordering::SeqCst);
         self.inner.set_playing_wake(true);
 
         let ic = self.inner.clone();
@@ -847,6 +877,7 @@ impl PreviewPlayer {
                     let zero = unsafe { CMTime::new(0, 600) };
                     let ic2 = ic.clone();
                     let blk = block2::RcBlock::new(move |_| {
+                        ic2.rewinding.store(false, Ordering::SeqCst);
                         if ic2.playing.load(Ordering::SeqCst)
                             && let Ok(pg) = ic2.player.lock()
                             && let Some(ref p) = pg.0
@@ -863,6 +894,8 @@ impl PreviewPlayer {
                 } else {
                     unsafe { player.play() };
                 }
+            } else {
+                ic.rewinding.store(false, Ordering::SeqCst);
             }
             ic.wake_poller();
         });
@@ -870,7 +903,12 @@ impl PreviewPlayer {
 
     pub fn pause(&self) {
         self.inner.set_playing_wake(false);
+        let on_fallback = self.inner.fallback.lock().map(|g| g.active).unwrap_or(false);
         self.inner.stop_fallback();
+        if on_fallback {
+            // AVPlayer stayed behind; bring it here so playing again resumes from this frame.
+            self.seek(self.position());
+        }
         let ic = self.inner.clone();
         self.inner.queue.0.exec_async(move || {
             if let Ok(pg) = ic.player.lock()

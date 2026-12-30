@@ -462,6 +462,7 @@ pub struct AppState {
     pub waker: Option<Waker>,
     pub jobs: Option<JobBridge>,
     pub player: Option<PreviewPlayer>,
+    player_error: Option<String>,
     pub tool_server: Option<ToolServer>,
     pub session: Option<Session>,
 }
@@ -553,6 +554,7 @@ impl AppState {
             waker: None,
             jobs: None,
             player: None,
+            player_error: None,
             tool_server: None,
             session: None,
         }
@@ -1262,6 +1264,16 @@ impl AppState {
                         dirty = true;
                     }
             }
+
+        // Say once when the preview has a problem, not on every frame it persists.
+        let player_error = self.player.as_ref().and_then(PreviewPlayer::error);
+        if player_error != self.player_error {
+            if let Some(message) = &player_error {
+                self.push_toast(message.clone(), true);
+            }
+            self.player_error = player_error;
+            dirty = true;
+        }
 
         // Debounced autosave.
         if self.autosave_dirty

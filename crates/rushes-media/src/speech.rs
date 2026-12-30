@@ -627,8 +627,8 @@ pub(crate) fn tighten_words(words: &mut [Word], levels: &[f32], per_second: u32)
         // Stretches of sound, joined across dips too short to be a pause.
         let mut best: Option<(usize, usize)> = None;
         let mut run: Option<(usize, usize)> = None;
-        for i in first..last {
-            if levels[i] < threshold {
+        for (i, level) in levels.iter().enumerate().take(last).skip(first) {
+            if *level < threshold {
                 continue;
             }
             run = match run {

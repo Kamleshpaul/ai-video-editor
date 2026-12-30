@@ -56,6 +56,10 @@ fn setup(s: &mut AppState, waker: Waker) {
 
 fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(secs);
+    // The player stops itself after its last frame, with no further frame to wake us.
+    if s.playing {
+        tx.wake_after(std::time::Duration::from_millis(100));
+    }
     // An idle window draws nothing, so timed work has to ask for its own wake-up.
     let next = s.toasts.iter().map(|t| t.expires_at).chain(s.autosave_due).reduce(f64::min);
     if let Some(due) = next {

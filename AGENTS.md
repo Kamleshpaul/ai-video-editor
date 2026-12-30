@@ -6,7 +6,7 @@ media frameworks. No ffmpeg, no C/C++/Swift, no web view, no async runtime (thre
 - `crates/rushes-core`: project model, edit commands, undo, captions, style packs. Pure, no unsafe.
 - `crates/rushes-media`: probing, thumbnails, waveforms, speech, compositor, preview, export.
 - `crates/rushes-agent`: finds agent CLIs, runs conversations, MCP tool bridge.
-- `app`: the Rune window and the `rushes` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`).
+- `app`: the Rune window and the `rushes` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
 
 Rules
 - Every change to a project is an `EditCommand` through `History`. UI and agents share it.
