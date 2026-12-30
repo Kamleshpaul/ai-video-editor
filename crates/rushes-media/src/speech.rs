@@ -16,6 +16,8 @@ use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const LEVEL_SLICES_PER_SECOND: u32 = 10;
+/// Fine levels for finding where each word really starts and stops.
+const EDGE_SLICES_PER_SECOND: u32 = 100;
 const TARGET_CHUNK_SECS: f64 = 45.0;
 const MAX_CHUNK_SECS: f64 = 55.0;
 const SEARCH_WINDOW_BEFORE_TARGET_SECS: f64 = 10.0;
@@ -249,7 +251,14 @@ pub fn transcribe(
         return Err(err);
     }
 
-    let words = stitch_chunks(&chunk_results);
+    let mut words = stitch_chunks(&chunk_results);
+    // Pause removal relies on true gaps between words. If the levels can't be read, the
+    // recognizer's own timings still make good captions.
+    match waveform_with_cancel(path, EDGE_SLICES_PER_SECOND, cancel) {
+        Ok(levels) => tighten_words(&mut words, &levels, EDGE_SLICES_PER_SECOND),
+        Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+        Err(_) => {}
+    }
     Ok(Transcript {
         locale: resolved_locale,
         words,
@@ -571,6 +580,61 @@ fn find_quietest_time(
 }
 
 /// Normalizes a word token for overlap comparison: lowercase alphanumeric core only.
+/// Shrinks words to the sound they cover. The recognizer stretches words over the pauses (and
+/// unrecognized "um"s) beside them, which would leave pause removal nothing to cut: a word whose
+/// span contains real silence keeps only its longest stretch of sound.
+pub(crate) fn tighten_words(words: &mut [Word], levels: &[f32], per_second: u32) {
+    /// Shorter dips are consonants ("cut", "stop"), not pauses.
+    const MIN_SILENCE_SECS: f64 = 0.15;
+    const MIN_WORD_SECS: f64 = 0.06;
+    if levels.is_empty() || per_second == 0 {
+        return;
+    }
+    let mut sorted = levels.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let percentile = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+    let (floor, speech) = (percentile(0.05), percentile(0.9));
+    // Constant loud audio (music under the voice) has no silence to find.
+    if speech <= 0.0 || floor > speech * 0.5 {
+        return;
+    }
+    let threshold = (floor + (speech - floor) * 0.08).max(0.004);
+    let rate = f64::from(per_second);
+    let min_silence = (MIN_SILENCE_SECS * rate).round().max(1.0) as usize;
+
+    for word in words {
+        let first = ((word.start * rate).floor().max(0.0) as usize).min(levels.len());
+        let last = ((word.end * rate).ceil().max(0.0) as usize).min(levels.len());
+        if last <= first {
+            continue;
+        }
+        // Stretches of sound, joined across dips too short to be a pause.
+        let mut best: Option<(usize, usize)> = None;
+        let mut run: Option<(usize, usize)> = None;
+        for i in first..last {
+            if levels[i] < threshold {
+                continue;
+            }
+            run = match run {
+                Some((a, b)) if i - b <= min_silence => Some((a, i + 1)),
+                _ => Some((i, i + 1)),
+            };
+            if let Some((a, b)) = run
+                && best.is_none_or(|(x, y)| b - a > y - x || a == x)
+            {
+                best = run;
+            }
+        }
+        let Some((a, b)) = best else { continue };
+        let start = (a as f64 / rate).max(word.start);
+        let end = (b as f64 / rate).min(word.end);
+        if end - start >= MIN_WORD_SECS {
+            word.start = start;
+            word.end = end;
+        }
+    }
+}
+
 fn normalize_token(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
@@ -833,5 +897,47 @@ mod tests {
         let stitched = stitch_chunks(&[c1, c2]);
         let texts: Vec<&str> = stitched.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(texts, vec!["one", "two,", "three"]);
+    }
+
+    #[test]
+    fn tighten_words_uncovers_pauses_and_unrecognized_ums() {
+        let w = |text: &str, start, end| Word { text: text.into(), start, end };
+        // Sound 0..0.3, silence, an "um" 0.55..0.7, silence, sound 1.0..1.4 with a 50 ms dip.
+        let levels: Vec<f32> = (0..160)
+            .map(|i| match i {
+                0..30 | 55..70 | 100..120 | 125..140 => 0.5,
+                _ => 0.001,
+            })
+            .collect();
+        let mut words = vec![w("hook", 0.0, 0.75), w("cut", 0.75, 1.6)];
+        tighten_words(&mut words, &levels, 100);
+        assert!((words[0].start - 0.0).abs() < 0.011 && (words[0].end - 0.3).abs() < 0.011, "{words:?}");
+        assert!((words[1].start - 1.0).abs() < 0.011 && (words[1].end - 1.4).abs() < 0.011, "{words:?}");
+
+        let mut loud = vec![w("song", 0.0, 1.0)];
+        tighten_words(&mut loud, &[0.5; 100], 100);
+        assert_eq!(loud[0].end, 1.0, "no silence, no change");
+    }
+
+    #[test]
+    fn tighten_words_finds_the_real_pauses_in_the_sample() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/talk.mp4");
+        if !path.exists() {
+            eprintln!("skipped: no samples/talk.mp4");
+            return;
+        }
+        // As macOS reported them.
+        let mut words: Vec<Word> = [
+            ("videos", 2.79, 3.42), ("first", 3.51, 4.17), ("start", 4.26, 4.68),
+            ("hook", 4.98, 5.73), ("not", 6.0, 6.3), ("name", 6.48, 6.93), ("second", 6.99, 7.71),
+        ]
+        .into_iter()
+        .map(|(t, start, end)| Word { text: t.into(), start, end })
+        .collect();
+        let levels = crate::waveform(&path, EDGE_SLICES_PER_SECOND).unwrap();
+        tighten_words(&mut words, &levels, EDGE_SLICES_PER_SECOND);
+        let gap = |i: usize| words[i + 1].start - words[i].end;
+        assert!(gap(0) > 0.2 && gap(1) > 0.2 && gap(5) > 0.2, "{words:?}");
+        assert!(gap(3) > 0.6, "the um after \"hook\" is outside both words: {words:?}");
     }
 }
