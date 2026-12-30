@@ -195,7 +195,7 @@ impl ExportState {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, Hash)]
 #[allow(dead_code)]
 pub enum ChatRole {
     User,
@@ -208,7 +208,7 @@ pub enum ChatRole {
     },
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
@@ -407,6 +407,8 @@ pub struct AppState {
     pub timeline_x: f64,
     /// The playhead when the timeline last made sure it was in view.
     pub followed: Frame,
+    pub needle: crate::hand::Needle,
+    pub cues: crate::hand::CueCache,
     /// The project with a trim that is still being dragged.
     pub trial: Option<Arc<Project>>,
     pub strip: crate::hand::Strip,
@@ -547,6 +549,8 @@ impl AppState {
             timeline_viewport_w: 900.0,
             timeline_x: 0.0,
             followed: 0,
+            needle: crate::hand::Needle::default(),
+            cues: crate::hand::CueCache::default(),
             trial: None,
             strip: Default::default(),
             copied: Vec::new(),
@@ -1415,10 +1419,9 @@ impl AppState {
                 if let Ok(pos) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     player.position()
                 }))
-                    && pos != self.playhead {
-                        self.playhead = pos;
-                        dirty = true;
-                    }
+                {
+                    self.playhead = pos;
+                }
                 if let Ok(is_playing) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     player.is_playing()
                 }))
@@ -1448,18 +1451,17 @@ impl AppState {
 
         let events = match &self.jobs {
             Some(bridge) => bridge.drain(),
-            None => return dirty,
+            None => return dirty | self.move_needle(),
         };
-        if !events.is_empty() {
-            dirty = true;
-        }
+        // A new frame of video shows itself; nothing around it has changed.
+        dirty |= events.iter().any(|(_, ev)| !matches!(ev, JobEvent::PreviewFrame(_)));
         for (epoch, ev) in events {
             if epoch == self.epoch || !ev.is_about_project() {
                 self.handle_job_event(ev);
             }
         }
         self.load_details();
-        dirty
+        dirty | self.move_needle()
     }
 
     fn handle_job_event(&mut self, ev: JobEvent) {

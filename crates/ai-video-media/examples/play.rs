@@ -1,4 +1,5 @@
-//! Plays a project in the preview player without a window and prints when frames arrive:
+//! Plays a project in the preview player without a window and prints when frames arrive, then how
+//! soon the picture follows a slider and a scrub:
 //! `cargo run -p ai-video-media --example play -- PROJECT [SECONDS]`.
 use ai_video_media::render::PreviewPlayer;
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ fn main() {
             frames.push((Instant::now(), f.frame));
         }
     }));
-    player.set_project(project);
+    player.set_project(Arc::clone(&project));
     std::thread::sleep(Duration::from_millis(800));
     for round in 1..=2 {
         if let Ok(mut frames) = frames.lock() {
@@ -36,12 +37,37 @@ fn main() {
         player.pause();
         let frames = frames.lock().map(|f| f.clone()).unwrap_or_default();
         let gap = frames.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap_or_default();
+        let missed: i64 = frames.windows(2).map(|w| (w[1].1 - w[0].1 - 1).max(0)).sum();
         println!(
-            "press {round}: first frame after {:?}, {} frames, longest gap {gap:.0?}, at frame {at}, error {:?}",
+            "press {round}: first frame after {:.0?}, {} frames, {missed} missed, longest gap {gap:.0?}, at frame {at}, error {:?}",
             frames.first().map(|(t, _)| t.duration_since(start)),
             frames.len(),
             player.error()
         );
         std::thread::sleep(Duration::from_millis(400));
+    }
+    // A slider and a scrub, each moved 90 times at 60 a second.
+    player.seek(100);
+    std::thread::sleep(Duration::from_millis(800));
+    for what in ["slider", "scrub"] {
+        if let Ok(mut frames) = frames.lock() {
+            frames.clear();
+        }
+        for i in 0..90i64 {
+            if what == "slider" {
+                let mut next = ai_video_core::Project::clone(&project);
+                next.style.grade.exposure = i as f32 / 200.0;
+                player.set_project(Arc::new(next));
+            } else {
+                player.seek(100 + i * 2);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let let_go = Instant::now();
+        std::thread::sleep(Duration::from_secs(4));
+        let frames = frames.lock().map(|f| f.clone()).unwrap_or_default();
+        let during = frames.iter().filter(|(t, _)| *t <= let_go).count();
+        let late = frames.last().map(|(t, _)| t.saturating_duration_since(let_go)).unwrap_or_default();
+        println!("{what}: {during} pictures while moving, the last {late:.0?} after letting go");
     }
 }

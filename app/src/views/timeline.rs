@@ -582,10 +582,10 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
     }
 
     // The ruler is drawn over the lanes, so it carries its own piece of the playhead.
-    let ph_x = frame_to_x(s.playhead as f64, scroll, ppf).max(0.0);
     ruler = ruler.child(
         el().key("tl-playhead-cap")
-            .absolute(ph_x, 0.0)
+            .absolute(0.0, 0.0)
+            .live_offset(&s.needle.offset)
             .w(1.5)
             .h(RULER_H)
             .fill(t.playhead)
@@ -619,7 +619,8 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
     // Playhead vertical line
     lanes_col = lanes_col.child(
         el().key("tl-playhead-line")
-            .absolute(ph_x, 0.0)
+            .absolute(0.0, 0.0)
+            .live_offset(&s.needle.offset)
             .w(1.5)
             .h_full()
             .fill(t.playhead),
@@ -1274,81 +1275,41 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
 
 fn captions_lane(s: &AppState, lane_w: f32, t: AiVideoTokens) -> El {
     let p = s.shown();
-    let ppf = s.zoom_ppf;
-    let scroll = s.scroll_frame;
-
     let mut lane = el()
         .key("lane-captions")
         .w(lane_w)
         .h(TRACK_H_CAPTIONS)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline);
-
     if !p.captions.enabled {
         return lane;
     }
 
-    // Derive cue chunks safely (falls back to transcript grouping if core cue helper is still stubbed).
-    let cues = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ai_video_core::captions::caption_cues(p)
-    }))
-    .unwrap_or_default();
-
-    if !cues.is_empty() {
-        for cue in cues {
-            let x = frame_to_x(cue.start as f64, scroll, ppf);
-            let w = ((cue.end - cue.start).max(1) as f64 * ppf).max(18.0) as f32;
-            let text_line = cue
-                .words
-                .iter()
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            lane = lane.child(
-                el().absolute(x, 3.0)
-                    .w(w)
-                    .h(TRACK_H_CAPTIONS - 6.0)
-                    .px(5.0)
-                    .radius(4.0)
-                    .fill(t.surface_clip_caption)
-                    .border(1.0, t.border_hairline)
-                    .center_y()
-                    .child(
-                        text(text_line)
-                            .font(TextStyle::new(9.5, 400.0))
-                            .color(t.text_secondary)
-                            .truncate(),
-                    ),
-            );
+    let (from, to) = s.timeline_window();
+    let ppf = s.zoom_ppf;
+    // An hour of talk has thousands: only those in view are drawn.
+    for cue in s.shown_cues().iter() {
+        let x = frame_to_x(cue.start as f64, s.scroll_frame, ppf);
+        let w = ((cue.end - cue.start).max(1) as f64 * ppf).max(18.0) as f32;
+        if x + w < from {
+            continue;
         }
-    } else if let Some(talk) = p.assets.iter().find(|a| a.transcript.is_some())
-        && let Some(tr) = &talk.transcript {
-            for chunk in tr.words.chunks(4) {
-                let Some(first) = chunk.first() else { continue };
-                let Some(last) = chunk.last() else { continue };
-                let sf = p.frames(first.start);
-                let ef = p.frames(last.end);
-                let x = frame_to_x(sf as f64, scroll, ppf);
-                let w = ((ef - sf).max(12) as f64 * ppf).max(24.0) as f32;
-                let line = chunk.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-                lane = lane.child(
-                    el().absolute(x, 3.0)
-                        .w(w)
-                        .h(TRACK_H_CAPTIONS - 6.0)
-                        .px(5.0)
-                        .radius(4.0)
-                        .fill(t.surface_clip_caption)
-                        .border(1.0, t.border_hairline)
-                        .center_y()
-                        .child(
-                            text(line)
-                                .font(TextStyle::new(9.5, 400.0))
-                                .color(t.text_secondary)
-                                .truncate(),
-                        ),
-                );
-            }
+        if x > to {
+            break;
         }
-
+        let line = cue.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        lane = lane.child(
+            el().key(format!("cue-{}", cue.start))
+                .absolute(x, 3.0)
+                .w(w)
+                .h(TRACK_H_CAPTIONS - 6.0)
+                .px(5.0)
+                .radius(4.0)
+                .fill(t.surface_clip_caption)
+                .border(1.0, t.border_hairline)
+                .center_y()
+                .child(text(line).font(TextStyle::new(9.5, 400.0)).color(t.text_secondary).truncate()),
+        );
+    }
     lane
 }
 

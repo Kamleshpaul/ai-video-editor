@@ -1549,3 +1549,129 @@ fn live_zooming_in_loads_closer_pictures() {
     assert_ne!(a, b);
     assert!(a.is_some() && b.is_some());
 }
+
+/// A long edit: 120 clips, 3,000 spoken words and a long chat.
+fn long_project(s: &mut AppState) {
+    use ai_video_core::Word;
+    scenes::populate_rich_project(s);
+    let words = (0..3000).map(|i| Word { text: format!("word{i}"), start: f64::from(i) * 0.4, end: f64::from(i) * 0.4 + 0.3 }).collect();
+    let mut p = Project::clone(s.history.project());
+    let asset = p.assets.iter_mut().find(|a| a.id == "a1" || a.transcript.is_some()).unwrap();
+    asset.duration = 1300.0;
+    asset.transcript.as_mut().unwrap().words = words;
+    let track = p.tracks.iter_mut().find(|t| t.id == "v1").unwrap();
+    let first = track.clips[0].clone();
+    track.clips = (0..120i64)
+        .map(|i| {
+            let mut clip = first.clone();
+            clip.id = format!("long{i}");
+            (clip.start, clip.duration) = (i * 60, 60);
+            if let ai_video_core::ClipContent::Media { source_in, .. } = &mut clip.content {
+                *source_in = i as f64 * 2.0;
+            }
+            clip
+        })
+        .collect();
+    s.history = ai_video_core::History::new(p);
+    let talk = s.messages.clone();
+    for i in 0..20u64 {
+        s.messages.extend(talk.iter().cloned().map(|mut m| {
+            m.id += (i + 1) * 1000;
+            m
+        }));
+    }
+    s.selected_clips = vec!["long1".into()];
+    // As in a real window, where the player draws the picture.
+    s.preview_composite = None;
+}
+
+#[test]
+fn playing_moves_the_playhead_without_building_the_window_again() {
+    let mut rt = test_runtime(long_project);
+    rt.check_live_only(false);
+    // Between titles, with a clip selected that isn't under the playhead.
+    rt.state.playhead = 200;
+    for _ in 0..5 {
+        rt.frame(0.016);
+    }
+    let from = rect_of(&rt, "tl-playhead-line")[0];
+    let built = rt.stats.commits;
+    for i in 1..=30 {
+        rt.state.playhead = 200 + i;
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.stats.commits, built);
+    let moved = rect_of(&rt, "tl-playhead-line")[0] - from;
+    assert!((moved - 30.0 * rt.state.zoom_ppf as f32).abs() < 1.0, "moved {moved}");
+    assert_eq!(&*rt.state.needle.clock.get(), crate::state::format_tc(230, 30));
+
+    // Reaching the selected clip shows its frame in the preview.
+    rt.state.playhead = 90;
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!(rt.stats.commits > built);
+    rect_of(&rt, "preview-clip-long1");
+}
+
+#[test]
+fn only_captions_and_words_in_view_are_built() {
+    let mut rt = test_runtime(long_project);
+    rt.state.inspector_tab = crate::state::InspectorTab::Captions;
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    let count = |rt: &Runtime<AppState>, what: &str| rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(what))).count();
+    let (words, cues) = (count(&rt, "word-"), count(&rt, "cue-"));
+    assert!((20..1500).contains(&words), "{words} words");
+    assert!((3..200).contains(&cues), "{cues} captions");
+    assert!(rt.state.shown_cues().len() > cues);
+}
+
+/// How long a frame takes while playing, scrolling, zooming and dragging a slider:
+/// `cargo test -p ai-video-editor how_long -- --ignored --nocapture --test-threads 1`.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_frames_take() {
+    use crate::state::InspectorTab;
+    use std::time::Instant;
+    for tab in [InspectorTab::Clip, InspectorTab::Style, InspectorTab::Captions] {
+        let mut rt = test_runtime(long_project);
+        rt.state.inspector_tab = tab;
+        rt.update(|_, _| {});
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        let view = rect_of(&rt, crate::hand::LANES);
+        let mut time = |what: &str, step: &mut dyn FnMut(&mut Runtime<AppState>, i64)| {
+            let mut took: Vec<f64> = (0..60)
+                .map(|i| {
+                    let from = Instant::now();
+                    step(&mut rt, i);
+                    rt.frame(0.016);
+                    from.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!("{tab:?} {what:<10} middle {:>6.2} ms  worst {:>6.2} ms", took[30], took[59]);
+        };
+        time("nothing", &mut |_, _| {});
+        time("playing", &mut |rt, i| rt.state.playhead = 10 + i);
+        time("scrolling", &mut |rt, _| {
+            let mut ev = rune::WheelEvent::new(-30.0, 0.0);
+            (ev.x, ev.y) = (view[0] + 300.0, view[1] + 60.0);
+            rt.wheel_event(ev);
+        });
+        time("zooming", &mut |rt, i| rt.update(|s, tx| s.zoom_at(if i % 20 < 10 { 1.1 } else { 0.9 }, Some(300.0), tx)));
+        time("a slider", &mut |rt, i| {
+            rt.update(|s, _| {
+                s.trying = true;
+                let transform = ai_video_core::Transform { opacity: 0.3 + i as f32 * 0.01, ..Default::default() };
+                let _ = s.apply_edit("Set opacity", &[EditCommand::UpdateClip {
+                    clip: "long1".into(), volume: None, fade_in: None, fade_out: None,
+                    transform: Some(transform), fit: None, motion: None, color: None, text: None, style: None,
+                }]);
+                s.trying = false;
+            })
+        });
+    }
+}

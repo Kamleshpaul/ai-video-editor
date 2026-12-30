@@ -2,8 +2,12 @@
 //! trims that show as they're made, copies, and getting from cut to cut.
 
 use crate::state::AppState;
-use ai_video_core::{Clip, EditCommand, Effect, EffectKind, Frame, Id, Project, TrackKind, Transition, TransitionKind};
-use rune::Tx;
+use ai_video_core::captions::{CaptionCue, caption_cues};
+use ai_video_core::{Clip, ClipContent, EditCommand, Effect, EffectKind, Frame, Id, Project, TrackKind, Transition, TransitionKind};
+use rune::{Live, LiveText, Tx};
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub const LANES: &str = "timeline-lanes-viewport";
@@ -28,6 +32,28 @@ pub enum Strip {
     Transitions,
     Effects,
 }
+
+/// The playhead and the clock as drawn. They move by themselves: building the whole window again
+/// for each frame of video would be most of the work of playing it.
+pub struct Needle {
+    pub offset: Live<[f32; 2]>,
+    pub clock: LiveText,
+    at: Frame,
+    /// What the clips under it were, for what else depends on where it is.
+    over: u64,
+}
+
+impl Default for Needle {
+    fn default() -> Self {
+        Self { offset: Live::new([0.0, 0.0]), clock: LiveText::new(""), at: -1, over: 0 }
+    }
+}
+
+type CuesOf = (Arc<Project>, Rc<Vec<CaptionCue>>);
+
+/// The captions of the project last asked about: finding them reads every spoken word.
+#[derive(Default)]
+pub struct CueCache(RefCell<Option<CuesOf>>);
 
 /// Whether two clips meet at the start of `clips[i]`.
 pub fn is_cut(clips: &[Clip], i: usize) -> bool {
@@ -108,6 +134,46 @@ impl AppState {
         }
         self.scroll_timeline(x - width * 0.1, tx);
         true
+    }
+
+    /// Draws the playhead and the clock where they are now.
+    pub fn place_needle(&self) {
+        self.needle.offset.set([(self.playhead as f64 * self.zoom_ppf).max(0.0) as f32, 0.0]);
+        self.needle.clock.set(crate::state::format_tc(self.playhead, self.history.project().canvas.fps));
+    }
+
+    /// Follows the playhead. True if the view has to be built again: a clip that can be moved in
+    /// the preview has come or gone, or there's more than the playhead to show.
+    pub fn move_needle(&mut self) -> bool {
+        if self.needle.at == self.playhead {
+            return false;
+        }
+        self.needle.at = self.playhead;
+        self.place_needle();
+        let mut over = DefaultHasher::new();
+        for clip in self.history.project().tracks.iter().flat_map(|t| &t.clips) {
+            let movable = matches!(clip.content, ClipContent::Text { .. }) || self.selected_clips.first() == Some(&clip.id);
+            if movable && clip.contains(self.playhead) {
+                clip.id.hash(&mut over);
+            }
+        }
+        let over = over.finish();
+        let changed = std::mem::replace(&mut self.needle.over, over) != over;
+        changed || self.watching || self.preview_composite.is_some()
+    }
+
+    /// The captions on the timeline.
+    pub fn shown_cues(&self) -> Rc<Vec<CaptionCue>> {
+        let project = self.trial.as_ref().unwrap_or(self.history.project());
+        let mut kept = self.cues.0.borrow_mut();
+        if let Some((of, cues)) = &*kept
+            && Arc::ptr_eq(of, project)
+        {
+            return Rc::clone(cues);
+        }
+        let cues = Rc::new(caption_cues(project));
+        *kept = Some((Arc::clone(project), Rc::clone(&cues)));
+        cues
     }
 
     // Changes shown as they're made

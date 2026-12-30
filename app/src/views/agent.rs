@@ -4,7 +4,7 @@
 
 use crate::state::{AppState, ChatMessage, ChatRole};
 use crate::theme::{AiVideoTokens, icons};
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
 };
@@ -68,7 +68,8 @@ pub fn view(
         thread = thread.child(empty_thread(s, k, t));
     } else {
         for msg in &s.messages {
-            thread = thread.child(message_row(msg, s.undoable_message() == Some(msg.id), k, t));
+            let newest = s.undoable_message() == Some(msg.id);
+            thread = thread.child(memo(format!("message-{}", msg.id), (msg, newest), || message_row(msg, newest, k, t)));
         }
         if let Some(edits) = s.undoable_turn() {
             thread = thread.child(

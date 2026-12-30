@@ -478,6 +478,38 @@ fn preview_player_delivers_advancing_frames_and_exact_seek() {
 }
 
 #[test]
+fn preview_keeps_up_with_a_slider() {
+    let Some(talk) = sample_path("talk.mp4") else {
+        eprintln!("skipping: samples/talk.mp4 missing");
+        return;
+    };
+    let mut p = Project::default();
+    p.canvas = Canvas { width: 1080, height: 1920, fps: 30, background: Rgba::BLACK };
+    p.assets.push(video_asset("v", "talk", talk, 1920, 1080, 15.0, true));
+    add_clip(&mut p, "v1", media_clip("c1", "v", 0, 120, 0.0, 1.0, Fit::Fill));
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&shown);
+    let player = PreviewPlayer::new(Arc::new(move |f| sink.lock().unwrap().push((Instant::now(), f.frame))));
+    player.set_preview_size(480);
+    player.set_project(Arc::new(p.clone()));
+    player.seek(60);
+    std::thread::sleep(Duration::from_millis(1200));
+
+    shown.lock().unwrap().clear();
+    for i in 0..200 {
+        p.style.grade.exposure = i as f32 / 400.0;
+        player.set_project(Arc::new(p.clone()));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let let_go = Instant::now();
+    std::thread::sleep(Duration::from_millis(1500));
+    let shown = shown.lock().unwrap().clone();
+    let last = shown.last().expect("pictures while the slider moves").0;
+    assert!(last.saturating_duration_since(let_go) < Duration::from_millis(700), "still catching up {:?} later", last - let_go);
+    assert!(shown.iter().all(|(_, f)| *f == 60), "a change of looks moved the playhead");
+}
+
+#[test]
 fn rotated_video_renders_upright() {
     let Some(rot) = sample_path("rotated.mp4") else {
         eprintln!("skipping: samples/rotated.mp4 missing");

@@ -79,6 +79,10 @@ struct PlayerInner {
     rebuild_gen: AtomicU64,
     seek_in_flight: AtomicBool,
     pending_seek: AtomicI64,
+    /// The rebuild last done; behind `rebuild_gen` while one is due.
+    built_gen: AtomicU64,
+    /// A still is to be drawn, of the project and the frame as they are when its turn comes.
+    still_due: AtomicBool,
 
     last_error: Mutex<Option<String>>,
     timing_sig: Mutex<Option<TimingSignature>>,
@@ -146,6 +150,8 @@ impl PlayerInner {
         if self.rebuild_gen.load(Ordering::SeqCst) != build_gen {
             return;
         }
+        self.built_gen.store(build_gen, Ordering::SeqCst);
+        self.state.let_go();
         autoreleasepool(|_| {
             self.stop_fallback();
             let (out_w, out_h) = self.current_out_size(&project);
@@ -263,6 +269,23 @@ impl PlayerInner {
                 self.render_exact_frame_fallback(target_frame);
             }
             self.wake_poller();
+        });
+    }
+
+    /// Draws the frame being looked at, once however often it is asked for meanwhile: a slider
+    /// moves faster than pictures can be drawn, and only where it is now is worth showing.
+    fn ask_for_still(self: &Arc<Self>) {
+        if self.still_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = Arc::clone(self);
+        self.queue.0.exec_async(move || {
+            inner.still_due.store(false, Ordering::SeqCst);
+            // A rebuild draws it when it's done, and a seek when it lands.
+            let rebuilding = inner.built_gen.load(Ordering::SeqCst) != inner.rebuild_gen.load(Ordering::SeqCst);
+            if !rebuilding && !inner.playing.load(Ordering::SeqCst) {
+                inner.render_exact_frame_fallback(inner.position.load(Ordering::SeqCst));
+            }
         });
     }
 
@@ -552,7 +575,8 @@ impl PlayerInner {
                 if let Ok(mut stall) = self.avp_stall_since.lock() {
                     match *stall {
                         Some((prev_sec, since)) if (cur_sec - prev_sec).abs() < 0.002 => {
-                            if since.elapsed() > STALL_LIMIT {
+                            // Known not to be answering: no use waiting for it at every press.
+                            if since.elapsed() > STALL_LIMIT || self.clock_failed.load(Ordering::SeqCst) {
                                 should_fallback = true;
                             }
                         }
@@ -668,6 +692,13 @@ impl PlayerInner {
         let fps = project.canvas.fps.max(1);
         let f = target_frame.clamp(0, dur.saturating_sub(1).max(0));
 
+        if let Some(pb) = autoreleasepool(|_| self.state.draw_held(f, out_w, out_h)) {
+            self.last_delivered_frame.store(f, Ordering::SeqCst);
+            (self.on_frame)(PlayerFrame { buffer: SharedPixelBuffer(pb), frame: f });
+            return;
+        }
+        self.state.hold(f);
+
         // Reuse the player's already-built composition when available (zero rebuild overhead).
         let (asset, vc) = {
             let bg = self.built.lock().ok();
@@ -741,6 +772,8 @@ impl PreviewPlayer {
             rebuild_gen: AtomicU64::new(0),
             seek_in_flight: AtomicBool::new(false),
             pending_seek: AtomicI64::new(0),
+            built_gen: AtomicU64::new(0),
+            still_due: AtomicBool::new(false),
             last_error: Mutex::new(None),
             timing_sig: Mutex::new(None),
             audio_sig: Mutex::new(None),
@@ -799,7 +832,8 @@ impl PreviewPlayer {
                     }
 
                     let fps = poll_inner.fps.load(Ordering::Relaxed).clamp(1, 120) as f64;
-                    let step = Duration::from_secs_f64((1.0 / fps.max(30.0)).max(1.0 / 60.0));
+                    // Looked for twice a frame, or one that is a moment late waits for the next look.
+                    let step = Duration::from_secs_f64((0.5 / fps.max(30.0)).max(1.0 / 120.0));
                     let ic = poll_inner.clone();
                     poll_inner.queue.0.exec_async(move || {
                         if ic.playing.load(Ordering::SeqCst) {
@@ -874,7 +908,7 @@ impl PreviewPlayer {
                     }
                 }
                 if !ic.playing.load(Ordering::SeqCst) {
-                    ic.render_exact_frame_fallback(cur_pos);
+                    ic.ask_for_still();
                 } else {
                     ic.wake_poller();
                 }
@@ -928,6 +962,7 @@ impl PreviewPlayer {
         let restart_from_zero = dur > 0 && pos >= dur.saturating_sub(1);
         self.inner.stop_fallback();
         self.inner.rewinding.store(restart_from_zero, Ordering::SeqCst);
+        self.inner.state.let_go();
         self.inner.set_playing_wake(true);
 
         let ic = self.inner.clone();

@@ -139,6 +139,7 @@ fn editor_shell(
     t: AiVideoTokens,
     overlays: &mut Vec<El>,
 ) -> El {
+    s.place_needle();
     let win_size = cx.layout_size("aivideo-root").unwrap_or([1360.0, 860.0]);
     let narrow = win_size[0] < 1120.0;
 

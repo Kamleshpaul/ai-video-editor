@@ -537,7 +537,7 @@ fn transport_bar(s: &AppState, room: f32, k: &Kit, t: AiVideoTokens) -> El {
         .key("transport-timecode")
         .gap(4.0)
         .center_y()
-        .child(text(format_tc(s.playhead, fps)).font(mono_medium(11.5)).color(t.text_primary))
+        .child(text(format_tc(s.playhead, fps)).font(mono_medium(11.5)).color(t.text_primary).live_text(&s.needle.clock))
         .child(text("/").font(mono_style(10.5)).color(t.text_muted))
         .child(text(format_tc(total, fps)).font(mono_style(11.5)).color(t.text_muted));
 

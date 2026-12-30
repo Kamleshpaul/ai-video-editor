@@ -6,7 +6,7 @@ use crate::render::ci_util::{
     render_ci_to_pixel_buffer, shared_ci_context, tag_pixel_buffer_rec709, tx_translation,
 };
 use crate::common::transition_halves;
-use crate::render::compositor::draw_frame;
+use crate::render::compositor::draw_frame_with_cues;
 use crate::render::text::TextRasterCache;
 use crate::{MediaError, Result};
 use objc2::rc::{Retained, autoreleasepool};
@@ -22,7 +22,7 @@ use objc2_av_foundation::{
     AVVideoHeightKey, AVVideoTransferFunction_ITU_R_709_2, AVVideoWidthKey,
     AVVideoYCbCrMatrix_ITU_R_709_2,
 };
-use objc2_core_foundation::{CFString, CGAffineTransform, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFRetained, CFString, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_image::CIImage;
 use objc2_core_media::{
     CMPersistentTrackID, CMTime, CMTimeRange, kCMPersistentTrackID_Invalid,
@@ -35,10 +35,12 @@ use objc2_core_video::{
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL, NSValue,
 };
-use ai_video_core::{AssetKind, ClipContent, Frame, Project, TrackKind};
+use ai_video_core::{AssetKind, CaptionCue, ClipContent, Frame, Project, TrackKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+type CuesOf = (Arc<Project>, Arc<Vec<CaptionCue>>);
 
 /// Shared mutable state read on every composited frame so look-only edits avoid rebuilding
 /// the `AVMutableComposition`.
@@ -48,6 +50,16 @@ pub(crate) struct SharedCompositorState {
     pub text_cache: Mutex<TextRasterCache>,
     pub image_cache: Mutex<StillImageCache>,
     pub edge_cache: Mutex<HashMap<(String, i64), SendCIImage>>,
+    cues: Mutex<Option<CuesOf>>,
+    held: Mutex<Held>,
+}
+
+/// The decoded pictures of a still, so that a change of looks draws it again without decoding.
+#[derive(Default)]
+struct Held {
+    /// The frame whose pictures to keep when it is next drawn.
+    wanted: Option<Frame>,
+    pictures: Option<(Frame, HashMap<String, SendCIImage>)>,
 }
 
 impl SharedCompositorState {
@@ -58,7 +70,61 @@ impl SharedCompositorState {
             text_cache: Mutex::new(TextRasterCache::default()),
             image_cache: Mutex::new(StillImageCache::default()),
             edge_cache: Mutex::new(HashMap::new()),
+            cues: Mutex::new(None),
+            held: Mutex::new(Held::default()),
         })
+    }
+
+    /// The captions of `project`, worked out once: it takes reading every spoken word.
+    fn cues(&self, project: &Arc<Project>) -> Arc<Vec<CaptionCue>> {
+        let mut kept = self.cues.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, cues)) = &*kept
+            && Arc::ptr_eq(of, project)
+        {
+            return Arc::clone(cues);
+        }
+        let cues = Arc::new(ai_video_core::caption_cues(project));
+        *kept = Some((Arc::clone(project), Arc::clone(&cues)));
+        cues
+    }
+
+    /// Keeps the decoded pictures of `frame` when it is drawn, until [`Self::let_go`].
+    pub fn hold(&self, frame: Frame) {
+        if let Ok(mut held) = self.held.lock() {
+            *held = Held { wanted: Some(frame), pictures: None };
+        }
+    }
+
+    pub fn let_go(&self) {
+        if let Ok(mut held) = self.held.lock() {
+            *held = Held::default();
+        }
+    }
+
+    /// `frame` as the project looks now, from the pictures kept of it; None if there are none.
+    pub fn draw_held(&self, frame: Frame, w: u32, h: u32) -> Option<CFRetained<CVPixelBuffer>> {
+        let held = self.held.lock().ok()?;
+        let (_, pictures) = held.pictures.as_ref().filter(|(of, _)| *of == frame)?;
+        let composed = self.draw(&self.current_project(), frame, w, h, &|clip| pictures.get(clip).map(|p| p.0.clone())).ok()?;
+        let pb = create_bgra_pixel_buffer(w as usize, h as usize).ok()?;
+        let bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(f64::from(w), f64::from(h)));
+        render_ci_to_pixel_buffer(shared_ci_context(), &composed, &pb, bounds, rec709_color_space());
+        Some(pb)
+    }
+
+    fn draw(
+        &self,
+        project: &Arc<Project>,
+        frame: Frame,
+        w: u32,
+        h: u32,
+        picture: &dyn Fn(&str) -> Option<Retained<CIImage>>,
+    ) -> std::result::Result<Retained<CIImage>, String> {
+        let cues = self.cues(project);
+        let mut text_cache = self.text_cache.lock().map_err(|_| "text cache poisoned".to_string())?;
+        let mut image_cache = self.image_cache.lock().map_err(|_| "image cache poisoned".to_string())?;
+        let source = |clip: &str, _asset: &str| picture(clip);
+        Ok(draw_frame_with_cues(project, frame, w, h, &cues, &source, &mut text_cache, &mut image_cache))
     }
 
     pub fn set_project(&self, project: Arc<Project>) {
@@ -490,24 +556,12 @@ fn handle_composition_request(
         }
     }
 
-    let video_provider = |clip_id: &str, _asset_id: &str| -> Option<Retained<CIImage>> {
-        active_sources.get(clip_id).cloned()
-    };
-
-    let mut text_cache = state.text_cache.lock().map_err(|_| "text cache poisoned".to_string())?;
-    let mut image_cache = state.image_cache.lock().map_err(|_| "image cache poisoned".to_string())?;
-
-    let composed = draw_frame(
-        &project,
-        frame,
-        out_w,
-        out_h,
-        &video_provider,
-        &mut text_cache,
-        &mut image_cache,
-    );
-    drop(text_cache);
-    drop(image_cache);
+    if let Ok(mut held) = state.held.lock()
+        && held.wanted == Some(frame)
+    {
+        held.pictures = Some((frame, active_sources.iter().map(|(id, ci)| (id.clone(), SendCIImage(ci.clone()))).collect()));
+    }
+    let composed = state.draw(&project, frame, out_w, out_h, &|clip| active_sources.get(clip).cloned())?;
 
     let render_ctx = unsafe { request.renderContext() };
     let dst_pb = unsafe { render_ctx.newPixelBuffer() }

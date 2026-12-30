@@ -13,8 +13,9 @@ use rune_kit::{
 };
 use ai_video_core::{
     Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
-    TransitionKind,
+    TransitionKind, Word,
 };
+use std::ops::Range;
 
 pub fn view(
     s: &AppState,
@@ -699,104 +700,14 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
     for asset in transcribed_assets {
         let Some(tr) = &asset.transcript else { continue };
-        let mut word_flow = row().w_full().gap(3.0).flex_wrap();
-        for (i, w) in tr.words.iter().enumerate() {
-            let aid = asset.id.clone();
-            let aid_dbl = asset.id.clone();
-            let is_selected = s
-                .selected_word_range
-                .as_ref()
-                .is_some_and(|(a, lo, hi)| {
-                    let (x, y) = if lo <= hi { (*lo, *hi) } else { (*hi, *lo) };
-                    a == &asset.id && i >= x && i <= y
-                });
-            let is_editing = s
-                .word_edit_target
-                .as_ref()
-                .is_some_and(|(a, idx)| a == &asset.id && *idx == i);
-
-            if is_editing {
-                let aid_sub = asset.id.clone();
-                word_flow = word_flow.child(
-                    el().w(84.0).child(
-                        TextInput::new(&s.word_edit)
-                            .on_edit(|st: &mut AppState| &mut st.word_edit)
-                            .on_submit(move |st: &mut AppState, _| {
-                                let new_text = st.word_edit.text.trim().to_string();
-                                let _ = st.apply_edit(
-                                    "Fix word",
-                                    &[EditCommand::EditWord {
-                                        asset: aid_sub.clone(),
-                                        index: i,
-                                        text: new_text,
-                                    }],
-                                );
-                                st.word_edit_target = None;
-                            })
-                            .build(k),
-                    ),
-                );
-                continue;
-            }
-
-            let word_frame = p.frames(w.start);
-            let w_text = w.text.clone();
-            let is_pause_before = i > 0 && (w.start - tr.words[i - 1].end) >= 0.5;
-            if is_pause_before {
-                let gap_s = w.start - tr.words[i - 1].end;
-                word_flow = word_flow.child(
-                    el().px(4.0)
-                        .py(2.0)
-                        .radius(4.0)
-                        .fill(k.c.layer_03)
-                        .child(
-                            text(format!("{gap_s:.1}s"))
-                                .font(mono_style(9.5))
-                                .color(t.warning),
-                        ),
-                );
-            }
-
-            word_flow = word_flow.child(
-                el().key(format!("word-{}-{i}", asset.id))
-                    .role("button")
-                    .px(3.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .fill(if is_selected {
-                        t.accent_soft
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .border(
-                        1.0,
-                        if is_selected { t.accent } else { Color::TRANSPARENT },
-                    )
-                    .hover(k.c.hover)
-                    .on_press(move |st: &mut AppState| {
-                        st.seek(word_frame);
-                        st.selected_word_range = match &st.selected_word_range {
-                            Some((prev_a, lo, _)) if prev_a == &aid && *lo != i => {
-                                Some((aid.clone(), *lo, i))
-                            }
-                            _ => Some((aid.clone(), i, i)),
-                        };
-                    })
-                    .on_double_press(move |st: &mut AppState| {
-                        st.word_edit_target = Some((aid_dbl.clone(), i));
-                        st.word_edit = rune::TextEdit::new(&w_text);
-                    })
-                    .child(
-                        text(w.text.clone())
-                            .font(TextStyle::new(12.5, if is_selected { 500.0 } else { 400.0 }).lh(17.0))
-                            .color(if is_selected {
-                                t.text_primary
-                            } else {
-                                t.text_secondary
-                            }),
-                    ),
-            );
-        }
+        let parts = paragraphs(&tr.words);
+        let (id, id_key, kit) = (asset.id.clone(), asset.id.clone(), k.clone());
+        let word_flow = col().key(format!("words-{}", asset.id)).w_full().gap(3.0).virtual_rows(
+            parts.len(),
+            150.0,
+            move |_: &AppState, i| format!("part-{id_key}-{i}").into(),
+            move |s: &AppState, i| paragraph(s, &id, parts.get(i).cloned().unwrap_or_default(), &kit, t),
+        );
 
         content = content.child(
             section(&icons::FILM, &asset.name, t)
@@ -811,6 +722,86 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     }
 
     content
+}
+
+/// Words in groups short enough to build only those in view, each ending with a sentence if it can.
+fn paragraphs(words: &[Word]) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (i, word) in words.iter().enumerate() {
+        let long = i + 1 - from;
+        if long >= 60 || long >= 25 && word.text.ends_with(['.', '?', '!', '\u{964}']) {
+            parts.push(from..i + 1);
+            from = i + 1;
+        }
+    }
+    if from < words.len() {
+        parts.push(from..words.len());
+    }
+    parts
+}
+
+fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: AiVideoTokens) -> El {
+    let mut flow = row().w_full().gap(3.0).flex_wrap();
+    let p = s.history.project();
+    let Some(words) = p.asset(asset).and_then(|a| a.transcript.as_ref()).map(|tr| &tr.words) else { return flow };
+    for (i, word) in words.iter().enumerate().take(part.end).skip(part.start) {
+        let pause = if i > 0 { word.start - words[i - 1].end } else { 0.0 };
+        if pause >= 0.5 && s.word_edit_target.as_ref().is_none_or(|(a, at)| a != asset || *at != i) {
+            flow = flow.child(
+                el().px(4.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .fill(k.c.layer_03)
+                    .child(text(format!("{pause:.1}s")).font(mono_style(9.5)).color(t.warning)),
+            );
+        }
+        flow = flow.child(spoken_word(s, asset, i, word, k, t));
+    }
+    flow
+}
+
+fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: AiVideoTokens) -> El {
+    let id = asset.to_string();
+    if s.word_edit_target.as_ref().is_some_and(|(a, at)| a == asset && *at == i) {
+        return el().w(84.0).child(
+            TextInput::new(&s.word_edit)
+                .on_edit(|st: &mut AppState| &mut st.word_edit)
+                .on_submit(move |st: &mut AppState, _| {
+                    let text = st.word_edit.text.trim().to_string();
+                    let _ = st.apply_edit("Fix word", &[EditCommand::EditWord { asset: id.clone(), index: i, text }]);
+                    st.word_edit_target = None;
+                })
+                .build(k),
+        );
+    }
+    let selected = s.selected_word_range.as_ref().is_some_and(|(a, lo, hi)| a == asset && (*lo.min(hi)..=*lo.max(hi)).contains(&i));
+    let frame = s.history.project().frames(word.start);
+    let (id_edit, said) = (id.clone(), word.text.clone());
+    el().key(format!("word-{asset}-{i}"))
+        .role("button")
+        .px(3.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(if selected { t.accent_soft } else { Color::TRANSPARENT })
+        .border(1.0, if selected { t.accent } else { Color::TRANSPARENT })
+        .hover(k.c.hover)
+        .on_press(move |st: &mut AppState| {
+            st.seek(frame);
+            st.selected_word_range = match &st.selected_word_range {
+                Some((before, lo, _)) if *before == id && *lo != i => Some((id.clone(), *lo, i)),
+                _ => Some((id.clone(), i, i)),
+            };
+        })
+        .on_double_press(move |st: &mut AppState| {
+            st.word_edit_target = Some((id_edit.clone(), i));
+            st.word_edit = rune::TextEdit::new(&said);
+        })
+        .child(
+            text(word.text.clone())
+                .font(TextStyle::new(12.5, if selected { 500.0 } else { 400.0 }).lh(17.0))
+                .color(if selected { t.text_primary } else { t.text_secondary }),
+        )
 }
 
 fn language_list(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
