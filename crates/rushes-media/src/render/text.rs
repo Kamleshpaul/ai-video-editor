@@ -460,6 +460,73 @@ fn concat_transform(a: CGAffineTransform, b: CGAffineTransform) -> CGAffineTrans
     }
 }
 
+/// `preferred` if it reads on `background` (WCAG contrast of 3 or more), else near-black or white.
+fn readable_on(background: Rgba, preferred: Rgba) -> Rgba {
+    let luminance = |c: Rgba| {
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    };
+    let contrast = |a: Rgba| {
+        let (x, y) = (luminance(a), luminance(background));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    let ink = Rgba { r: 0.07, g: 0.07, b: 0.07, a: 1.0 };
+    if contrast(preferred) >= 3.0 {
+        preferred
+    } else if contrast(ink) > contrast(Rgba::WHITE) {
+        ink
+    } else {
+        Rgba::WHITE
+    }
+}
+
+/// Breaks words into the fewest lines that fit, then evens them out so no word is left alone.
+fn balanced_lines(
+    words: &[(usize, String)],
+    max_width: f64,
+    measure: &dyn Fn(&str) -> f64,
+) -> Vec<Vec<(usize, String)>> {
+    let fill = |limit: f64| {
+        let mut lines: Vec<Vec<(usize, String)>> = Vec::new();
+        let mut text = String::new();
+        for word in words {
+            let longer = if text.is_empty() { word.1.clone() } else { format!("{text} {}", word.1) };
+            match lines.last_mut() {
+                Some(line) if measure(&longer) <= limit => {
+                    line.push(word.clone());
+                    text = longer;
+                }
+                _ => {
+                    lines.push(vec![word.clone()]);
+                    text = word.1.clone();
+                }
+            }
+        }
+        lines
+    };
+    let mut best = fill(max_width);
+    if best.len() < 2 || words.len() > 40 {
+        return best;
+    }
+    let (mut low, mut high) = (0.0, max_width);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.0;
+        let lines = fill(mid);
+        // A single word wider than `mid` would stick out past the others.
+        let fits = lines.len() == best.len()
+            && lines.iter().all(|l| {
+                l.len() > 1 || measure(&l[0].1) <= mid
+            });
+        if fits {
+            best = lines;
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    best
+}
+
 /// Maps CSS weight 100..=900 to Core Text's `kCTFontWeightTrait` scale (-1..=1).
 fn weight_to_ct(weight: u16) -> f64 {
     match weight {
@@ -527,7 +594,10 @@ fn find_best_font_in_family(
                 };
                 let is_it = (sym & CTFontSymbolicTraits::TraitItalic.0) != 0;
                 let italic_penalty = if is_it == italic { 0.0 } else { 1.5 };
-                let score = (w_val - target_w).abs() + italic_penalty;
+                // "Helvetica Neue 800" means Bold, not Condensed Black.
+                let unusual_width = CTFontSymbolicTraits::TraitCondensed.0 | CTFontSymbolicTraits::TraitExpanded.0;
+                let width_penalty = if sym & unusual_width != 0 { 1.0 } else { 0.0 };
+                let score = (w_val - target_w).abs() + italic_penalty + width_penalty;
                 if score < best_score {
                     best_score = score;
                     best_has_italic = is_it;
@@ -711,24 +781,7 @@ fn wrap_lines(
             raw_lines.push(Vec::new());
             continue;
         }
-        let mut cur: Vec<(usize, String)> = Vec::new();
-        for (idx, w) in para {
-            let mut candidate = cur.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join(" ");
-            if !candidate.is_empty() {
-                candidate.push(' ');
-            }
-            candidate.push_str(&w);
-            let width = measure_line_width(&candidate, font, tracking_px);
-            if !cur.is_empty() && width > max_width_px {
-                raw_lines.push(cur);
-                cur = vec![(idx, w)];
-            } else {
-                cur.push((idx, w));
-            }
-        }
-        if !cur.is_empty() {
-            raw_lines.push(cur);
-        }
+        raw_lines.extend(balanced_lines(&para, max_width_px, &|t| measure_line_width(t, font, tracking_px)));
     }
 
     let mut out = Vec::new();
@@ -1104,6 +1157,10 @@ fn rasterize_text(
             }
             let (word_color, stroke_mul) = match (style.highlight, active_word) {
                 (Highlight::Color, Some(a)) if w.word_idx == a => (style.highlight_color, 1.0),
+                (Highlight::Box, Some(a)) if w.word_idx == a => {
+                    let ink = readable_on(style.highlight_color, style.color);
+                    (ink, if ink == style.color { 1.0 } else { 0.0 })
+                }
                 (Highlight::Pop, Some(a)) if w.word_idx == a => (style.highlight_color, 1.0),
                 (Highlight::Karaoke, Some(a)) if w.word_idx > a => {
                     (Rgba { a: style.color.a * 0.42, ..style.color }, 0.42)
@@ -1127,4 +1184,27 @@ fn rasterize_text(
         width: bmp_w as f64,
         height: bmp_h as f64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_leaves_no_word_alone() {
+        let words: Vec<(usize, String)> =
+            "captions because most people".split(' ').map(String::from).enumerate().collect();
+        let lines = balanced_lines(&words, 22.0, &|t| t.len() as f64);
+        let text: Vec<String> =
+            lines.iter().map(|l| l.iter().map(|w| w.1.as_str()).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(text, ["captions because", "most people"]);
+        assert_eq!(balanced_lines(&words, 100.0, &|t| t.len() as f64).len(), 1);
+    }
+
+    #[test]
+    fn boxed_word_stays_readable() {
+        let yellow = Rgba { r: 1.0, g: 0.84, b: 0.2, a: 1.0 };
+        assert!(readable_on(yellow, Rgba::WHITE).r < 0.2);
+        assert_eq!(readable_on(Rgba { r: 0.8, g: 0.0, b: 0.1, a: 1.0 }, Rgba::WHITE), Rgba::WHITE);
+    }
 }

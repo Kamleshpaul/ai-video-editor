@@ -183,7 +183,6 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             }
             let mut history = History::new(project);
             let files: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
-            let mut placed_first = false;
             for file in files {
                 let abs = std::fs::canonicalize(&file).unwrap_or(file.clone());
                 let info = rushes_media::probe(&abs)
@@ -199,7 +198,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 if let Some(asset_id) = out.first().and_then(|o| o.created.first()).cloned()
-                    && matches!(kind, AssetKind::Video | AssetKind::Image) && !placed_first {
+                    && matches!(kind, AssetKind::Video | AssetKind::Image) {
                         let fit = if landscape { Some(Fit::BlurFit) } else { Some(Fit::Fill) };
                         history
                             .apply(
@@ -207,14 +206,13 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                                 &[EditCommand::AddClip {
                                     asset: asset_id,
                                     track: Some("v1".into()),
-                                    at: Some(0),
+                                    at: None,
                                     source_in: 0.0,
                                     source_out: None,
                                     fit,
                                 }],
                             )
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
-                        placed_first = true;
                     }
             }
             if let Some(parent) = project_path.parent().filter(|p| !p.as_os_str().is_empty()) {
