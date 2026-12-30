@@ -1008,8 +1008,7 @@ impl AppState {
         if let Some(session) = &self.session {
             self.agent_busy = true;
             if let Err(e) = session.send(&full_message) {
-                self.agent_busy = false;
-                self.push_toast(e, true);
+                self.agent_failed(e);
             }
             return;
         }
@@ -1035,7 +1034,7 @@ impl AppState {
             return;
         };
         let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rushes"));
-        let cwd = std::env::temp_dir().join("rushes-agent-cwd");
+        let cwd = jobs::support_dir().join("agent");
         let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
             kind: agent.kind,
@@ -1058,13 +1057,10 @@ impl AppState {
         match created {
             Ok(session) => {
                 self.agent_busy = true;
-                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    session.send(&full_message)
-                })) {
-                    self.agent_busy = false;
-                    self.push_toast(format!("Agent failed: {}", jobs::panic_message(e)), true);
-                } else {
-                    self.session = Some(session);
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.send(&full_message))) {
+                    Ok(Ok(())) => self.session = Some(session),
+                    Ok(Err(e)) => self.agent_failed(e),
+                    Err(e) => self.agent_failed(jobs::panic_message(e)),
                 }
             }
             Err(payload) => {
@@ -1078,9 +1074,19 @@ impl AppState {
 
     pub fn stop_agent(&mut self) {
         if let Some(session) = &self.session {
+            // Still busy until its `Finished` arrives: it can't take a message before that.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.stop()));
+        } else {
+            self.agent_busy = false;
         }
+    }
+
+    /// Ends the turn and says why in the thread, where it stays readable.
+    fn agent_failed(&mut self, why: String) {
         self.agent_busy = false;
+        let id = self.next_msg_id;
+        self.next_msg_id += 1;
+        self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}") });
     }
 
     pub fn starter_prompts(&self) -> Vec<&'static str> {
@@ -1423,10 +1429,7 @@ impl AppState {
             AgentEvent::Finished => {
                 self.agent_busy = false;
             }
-            AgentEvent::Failed(msg) => {
-                self.agent_busy = false;
-                self.push_toast(msg, true);
-            }
+            AgentEvent::Failed(msg) => self.agent_failed(msg),
         }
     }
 

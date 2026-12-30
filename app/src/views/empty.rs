@@ -69,7 +69,7 @@ pub fn view(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                 ),
         )
         .child(
-            text("9:16 canvas by default · Landscape clips use BlurFit")
+            text("9:16 canvas by default · Wide clips get a blurred background")
                 .font(TextStyle::new(11.0, 400.0))
                 .color(t.text_muted),
         );

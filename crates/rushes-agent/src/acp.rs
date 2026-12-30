@@ -1,6 +1,7 @@
 //! Shared Agent Client Protocol (ACP) stdio client for OpenCode, Antigravity, Gemini CLI,
 //! Cursor, and GitHub Copilot.
 use crate::detect::AgentKind;
+use crate::tools::TOOLS;
 use crate::proc::{ManagedProcess, format_failure};
 use crate::prompt::system_prompt;
 use crate::session::{AgentEvent, EventSink, SessionConfig, TurnControl};
@@ -584,21 +585,6 @@ fn antigravity_home(cwd: &std::path::Path) -> std::io::Result<std::path::PathBuf
     std::fs::write(dir.join("settings.json"), settings.to_string())?;
     Ok(home)
 }
-
-const TOOLS: [&str; 12] = [
-    "get_project",
-    "get_transcript",
-    "edit_timeline",
-    "set_style",
-    "list_styles",
-    "apply_style",
-    "list_fonts",
-    "view_frame",
-    "view_asset",
-    "view_reference",
-    "transcribe",
-    "undo",
-];
 
 /// Whether a permission request is for one of Rushes' own tools. Titles are partly written by the
 /// model (a shell command's title is often the command itself), so only an exact tool name counts,

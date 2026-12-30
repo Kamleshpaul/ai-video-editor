@@ -32,6 +32,7 @@ pub enum AgentEvent {
     /// A piece of the reply, in order.
     Text(String),
     Thinking(String),
+    /// `name` is one of [`crate::tools::TOOLS`]; an agent's internal tools aren't reported.
     ToolStarted { id: String, name: String, arguments: String },
     ToolFinished { id: String, ok: bool },
     /// The turn is over; the session can take another message.
@@ -117,11 +118,30 @@ pub struct Session {
     ctrl: Arc<TurnControl>,
 }
 
+/// Reports tool calls under our own names, and leaves out an agent's internal ones.
+fn only_our_tools(on_event: EventSink) -> EventSink {
+    let shown = std::sync::Mutex::new(std::collections::HashSet::new());
+    Arc::new(move |event| {
+        let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+        let event = match event {
+            AgentEvent::ToolStarted { id, name, arguments } => {
+                let Some(name) = crate::tools::canonical_name(&name) else { return };
+                shown.insert(id.clone());
+                AgentEvent::ToolStarted { id, name: name.into(), arguments }
+            }
+            AgentEvent::ToolFinished { ref id, .. } if !shown.remove(id) => return,
+            other => other,
+        };
+        drop(shown);
+        on_event(event);
+    })
+}
+
 impl Session {
     /// Cheap; nothing runs until the first message. `on_event` is called from a background thread.
     pub fn new(config: SessionConfig, on_event: Arc<dyn Fn(AgentEvent) + Send + Sync>) -> Self {
         let ctrl = Arc::new(TurnControl::new(config.resume.clone()));
-        Self { config, on_event, ctrl }
+        Self { config, on_event: only_our_tools(on_event), ctrl }
     }
 
     /// Starts a turn and returns at once. An error if one is running.

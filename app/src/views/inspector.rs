@@ -515,7 +515,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                     section("Framing", t)
                         .child(pill_row(
                             "clip-fit-seg",
-                            &["Fill", "Fit", "BlurFit"],
+                            &["Fill", "Fit", "Blur"],
                             fit_idx,
                             k,
                             t,

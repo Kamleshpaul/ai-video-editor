@@ -389,14 +389,18 @@ struct RecentFile {
     recent: Vec<PathBuf>,
 }
 
-fn recent_file_path() -> PathBuf {
+/// `~/Library/Application Support/Rushes`.
+pub fn support_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     home.join("Library")
         .join("Application Support")
         .join("Rushes")
-        .join("recent.json")
+}
+
+fn recent_file_path() -> PathBuf {
+    support_dir().join("recent.json")
 }
 
 pub fn load_recent_projects() -> (Option<PathBuf>, Vec<PathBuf>) {

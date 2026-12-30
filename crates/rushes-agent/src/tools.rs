@@ -48,6 +48,33 @@ EditCommand examples:
 - remove_reference: {"op":"remove_reference","reference":"r1"}
 - rename: {"op":"rename","name":"Morning Coffee Reel"}"##;
 
+/// Every tool's name.
+pub const TOOLS: [&str; 12] = [
+    "get_project",
+    "get_transcript",
+    "edit_timeline",
+    "set_style",
+    "list_styles",
+    "apply_style",
+    "list_fonts",
+    "view_frame",
+    "view_asset",
+    "view_reference",
+    "transcribe",
+    "undo",
+];
+
+/// Which of our tools an agent means by its own name for the call: Claude says
+/// `mcp__rushes__undo`, OpenCode `rushes_undo`, Antigravity `MCP Tool undo`. None for anything
+/// else, such as an agent reading its own files.
+pub fn canonical_name(name: &str) -> Option<&'static str> {
+    let bare = ["mcp__rushes__", "rushes__", "rushes_", "rushes/", "rushes:", "rushes.", "MCP Tool "]
+        .iter()
+        .find_map(|prefix| name.trim().strip_prefix(prefix))
+        .unwrap_or(name.trim());
+    TOOLS.into_iter().find(|t| *t == bare)
+}
+
 /// MCP `tools/list` entries: `[{name, description, inputSchema}]`. `edit_timeline`'s description
 /// documents every `EditCommand` with a one-line example of each.
 pub fn definitions() -> Vec<Value> {
@@ -275,6 +302,15 @@ mod tests {
     use super::*;
     use rushes_core::edit::EditCommand;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn canonical_name_covers_each_agents_spelling() {
+        for name in ["undo", "mcp__rushes__undo", "rushes_undo", "MCP Tool undo"] {
+            assert_eq!(canonical_name(name), Some("undo"), "{name}");
+        }
+        assert_eq!(canonical_name("File ../undo"), None);
+        assert_eq!(canonical_name("mcp__other__undo"), None);
+    }
 
     #[test]
     fn all_tool_definitions_have_required_mcp_fields() {

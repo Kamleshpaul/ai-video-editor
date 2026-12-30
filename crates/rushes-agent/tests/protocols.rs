@@ -130,7 +130,7 @@ for line in sys.stdin:
         assert!(!ev.contains(&AgentEvent::Text("Hi there".into())), "should not duplicate text from assistant block");
         assert!(ev.contains(&AgentEvent::ToolStarted {
             id: "tu1".into(),
-            name: "mcp__rushes__get_project".into(),
+            name: "get_project".into(),
             arguments: "{}".into()
         }));
         assert!(ev.contains(&AgentEvent::ToolFinished { id: "tu1".into(), ok: true }));
@@ -274,7 +274,7 @@ for line in sys.stdin:
         assert!(ev.contains(&AgentEvent::Thinking("thinking".into())));
         assert!(ev.contains(&AgentEvent::ToolStarted {
             id: "tc1".into(),
-            name: "rushes_get_project".into(),
+            name: "get_project".into(),
             arguments: "{}".into()
         }));
         assert!(ev.contains(&AgentEvent::ToolFinished { id: "tc1".into(), ok: true }));
