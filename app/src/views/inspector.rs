@@ -12,7 +12,7 @@ use rune_kit::{
 };
 use ai_video_core::{
     Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
-    Transition, TransitionKind,
+    TransitionKind,
 };
 
 pub fn view(
@@ -437,10 +437,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                     {
                         let cid = cid.clone();
                         move |st, kind| {
-                            let transition = kind.map(|kind| Transition { kind, frames: 12 });
-                            if let Err(why) = st.apply_edit("Set transition", &[EditCommand::SetTransition { clip: cid.clone(), transition }]) {
-                                st.push_toast(why, true);
-                            }
+                            st.set_transition(&cid, kind);
                         }
                     },
                 )))
@@ -463,7 +460,7 @@ const MOTIONS: [(&str, Motion); 11] = [
     ("From below", Motion::SlideInUp),
 ];
 
-const TRANSITIONS: [(&str, Option<TransitionKind>); 14] = [
+pub const TRANSITIONS: [(&str, Option<TransitionKind>); 14] = [
     ("Cut", None),
     ("Fade", Some(TransitionKind::Crossfade)),
     ("Black", Some(TransitionKind::DipToBlack)),
@@ -480,7 +477,7 @@ const TRANSITIONS: [(&str, Option<TransitionKind>); 14] = [
     ("Circle", Some(TransitionKind::Circle)),
 ];
 
-const EFFECTS: [(&str, EffectKind); 10] = [
+pub const EFFECTS: [(&str, EffectKind); 10] = [
     ("Shake", EffectKind::Shake),
     ("Pulse", EffectKind::Pulse),
     ("Glow", EffectKind::Glow),
@@ -521,7 +518,7 @@ fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
     part
 }
 
-fn chips<T: Copy + 'static>(
+pub fn chips<T: Copy + 'static>(
     key: &'static str,
     choices: &[(&'static str, T)],
     active: impl Fn(T) -> bool,
@@ -887,7 +884,7 @@ fn section(title: &str, t: AiVideoTokens) -> El {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn slider_row(
+pub fn slider_row(
     label: &'static str,
     value: f32,
     min: f32,

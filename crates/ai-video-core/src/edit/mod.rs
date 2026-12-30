@@ -102,6 +102,15 @@ pub enum EditCommand {
         #[serde(default)]
         track: Option<Id>,
     },
+    /// Another of the same clip, look and sound included, at `at` (right after the original unless
+    /// given). On v1 later clips make room; elsewhere it goes to a free track if it doesn't fit.
+    DuplicateClip {
+        clip: Id,
+        #[serde(default)]
+        at: Option<Frame>,
+    },
+    /// Moves a video clip's own sound to an audio track, where it can be cut and moved by itself.
+    DetachAudio { clip: Id },
     /// Keeps the source span, so duration changes; later clips on v1 ripple. 0.1..=8.
     SetSpeed { clip: Id, speed: f32 },
     /// Any subset of a clip's look and sound. Omitted fields are unchanged.
@@ -301,6 +310,8 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             text.as_deref(),
             style.as_ref(),
         ),
+        EditCommand::DuplicateClip { clip, at } => apply_duplicate_clip(project, clip, *at),
+        EditCommand::DetachAudio { clip } => apply_detach_audio(project, clip),
         EditCommand::SetEffects { clip, effects } => apply_set_effects(project, clip, effects),
         EditCommand::SetTransition { clip, transition } => {
             apply_set_transition(project, clip, *transition)
@@ -630,26 +641,7 @@ fn apply_add_clip(
     let is_v1 = project.tracks[target_ti].id == "v1";
     let clip_id = project.fresh_id("c");
     if is_v1 {
-        if insert_at > track_end {
-            insert_at = track_end;
-        }
-        // If `insert_at` sits strictly inside an existing clip on v1, split it first.
-        if let Some(ci) = project.tracks[target_ti]
-            .clips
-            .iter()
-            .position(|c| c.start < insert_at && insert_at < c.end())
-        {
-            split_clip_at(project, target_ti, ci, insert_at)?;
-        }
-        // Push clips at or after `insert_at` right to make room.
-        for c in &mut project.tracks[target_ti].clips {
-            if c.start >= insert_at {
-                c.start = c
-                    .start
-                    .checked_add(duration)
-                    .ok_or_else(|| EditError::new("timeline overflow"))?;
-            }
-        }
+        insert_at = make_room(project, target_ti, insert_at, duration)?;
     } else if has_collision(&project.tracks[target_ti], insert_at, duration, None).is_some() {
         // On non-v1 tracks, try another unlocked track of the same kind (avoiding v1 for overlays).
         let free = project.tracks.iter().position(|t| {
@@ -690,6 +682,96 @@ fn apply_add_clip(
         created: vec![clip_id],
         summary: format!("Added {} to {track_name}", asset.name),
     })
+}
+
+/// Opens a gap of `duration` on v1 at `at`, splitting the clip there. Returns where it opened:
+/// never past the end, so the story stays gapless.
+fn make_room(project: &mut Project, ti: usize, at: Frame, duration: Frame) -> Result<Frame, EditError> {
+    let at = at.min(project.tracks[ti].clips.last().map_or(0, Clip::end));
+    if let Some(ci) = project.tracks[ti].clips.iter().position(|c| c.start < at && at < c.end()) {
+        split_clip_at(project, ti, ci, at)?;
+    }
+    for c in &mut project.tracks[ti].clips {
+        if c.start >= at {
+            c.start = c.start.checked_add(duration).ok_or_else(|| EditError::new("timeline overflow"))?;
+        }
+    }
+    Ok(at)
+}
+
+fn apply_duplicate_clip(project: &mut Project, clip_id: &str, at: Option<Frame>) -> Result<EditOutcome, EditError> {
+    let (mut ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    let mut copy = project.tracks[ti].clips[ci].clone();
+    let mut at = at.unwrap_or(copy.end());
+    check_frame("at", at)?;
+    let length = project.duration().max(at);
+    if length.checked_add(copy.duration).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("clip would exceed maximum timeline length"));
+    }
+    let kind = project.tracks[ti].kind;
+    copy.id = project.fresh_id("c");
+    if project.tracks[ti].id == "v1" {
+        at = make_room(project, ti, at, copy.duration)?;
+    } else if has_collision(&project.tracks[ti], at, copy.duration, None).is_some() {
+        let free = project.tracks.iter().position(|t| {
+            t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, copy.duration, None).is_none()
+        });
+        ti = match free {
+            Some(i) => i,
+            None => insert_new_track(project, kind, None),
+        };
+    }
+    copy.start = at;
+    copy.transition = None;
+    let created = vec![copy.id.clone()];
+    project.tracks[ti].clips.push(copy);
+    project.tracks[ti].clips.sort_by_key(|c| c.start);
+    drop_dangling_transitions(&mut project.tracks[ti]);
+    Ok(EditOutcome { created, summary: format!("Duplicated clip {clip_id} to {} at frame {at}", project.tracks[ti].id) })
+}
+
+fn apply_detach_audio(project: &mut Project, clip_id: &str) -> Result<EditOutcome, EditError> {
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    let clip = &project.tracks[ti].clips[ci];
+    let heard = clip.asset_id().and_then(|id| project.asset(id)).is_some_and(|a| a.kind == AssetKind::Video && a.has_audio);
+    if project.tracks[ti].kind != TrackKind::Video || !heard {
+        return Err(EditError::new(format!("clip {clip_id:?} is not a video with sound")));
+    }
+    if clip.volume <= 0.0 {
+        return Err(EditError::new(format!("clip {clip_id:?} is silent; its sound may already be on an audio track")));
+    }
+    let mut sound = clip.clone();
+    sound.id = project.fresh_id("c");
+    sound.transform = Transform::default();
+    sound.transition = None;
+    sound.motion = Motion::default();
+    sound.color = ColorAdjust::default();
+    sound.effects.clear();
+    // Audio tracks play at the music's level; this should sound as it did.
+    let level = project.style.music_volume;
+    if level > 0.01 {
+        sound.volume = (sound.volume / level).min(4.0);
+    }
+    let free = project.tracks.iter().position(|t| {
+        t.kind == TrackKind::Audio && !t.locked && !t.muted && has_collision(t, sound.start, sound.duration, None).is_none()
+    });
+    let to = match free {
+        Some(i) => i,
+        None => insert_new_track(project, TrackKind::Audio, None),
+    };
+    let created = vec![sound.id.clone()];
+    project.tracks[to].clips.push(sound);
+    project.tracks[to].clips.sort_by_key(|c| c.start);
+    let track = project.tracks[to].id.clone();
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    project.tracks[ti].clips[ci].volume = 0.0;
+    Ok(EditOutcome { created, summary: format!("Moved the sound of {clip_id} to {track}") })
 }
 
 fn apply_add_text(
@@ -912,7 +994,8 @@ fn apply_trim(
         return Err(EditError::new("trim requires start and/or end frame"));
     }
     if let Some(s) = start {
-        check_frame("start", s)?;
+        // Before the beginning is only meaningful for getting back what was cut off a head.
+        check_frame("start", if ripple { s.saturating_abs() } else { s })?;
     }
     if let Some(e) = end {
         check_frame("end", e)?;
@@ -932,8 +1015,13 @@ fn apply_trim(
     let mut new_start = start.unwrap_or(orig_start);
     let mut new_end = end.unwrap_or(orig_end);
 
+    // On v1 a rippling head can go back over footage cut from it: the rest moves right.
+    let extends_head = ripple && is_v1 && new_start < orig_start;
+    if !extends_head {
+        new_start = new_start.max(0);
+    }
     // Clamp to neighbours.
-    if let Some(pe) = prev_end {
+    if let Some(pe) = prev_end.filter(|_| !extends_head) {
         new_start = new_start.max(pe);
     }
     if !ripple
@@ -960,7 +1048,10 @@ fn apply_trim(
                 }
             } else {
                 let max_left = ((source_in / speed_f64) * fps).floor() as Frame;
-                new_start = new_start.max(orig_start - max_left).max(0);
+                new_start = new_start.max(orig_start - max_left);
+                if !extends_head {
+                    new_start = new_start.max(0);
+                }
                 let mut adj_in = source_in + ((new_start - orig_start) as f64 / fps) * speed_f64;
                 if adj_in < 0.0 && adj_in > -EPS {
                     adj_in = 0.0;
@@ -1013,7 +1104,7 @@ fn apply_trim(
         }
         // If head trimmed on v1 with ripple, close the head gap too so v1 stays gapless.
         let head_delta = new_start - orig_start;
-        if is_v1 && head_delta > 0 {
+        if is_v1 && head_delta != 0 {
             for c in &mut project.tracks[ti].clips[ci..] {
                 c.start = (c.start - head_delta).max(0);
             }
@@ -1031,6 +1122,14 @@ fn apply_trim(
                 let mut cuts_to_apply = Vec::new();
                 if head_delta > 0 {
                     cuts_to_apply.push((orig_start, new_start));
+                } else if head_delta < 0 {
+                    for oti in &other_non_audio {
+                        for c in &mut project.tracks[*oti].clips {
+                            if c.start >= orig_start {
+                                c.start = c.start.saturating_sub(head_delta).min(MAX_FRAMES);
+                            }
+                        }
+                    }
                 }
                 if tail_delta < 0 {
                     cuts_to_apply.push((new_end, orig_end));

@@ -250,10 +250,14 @@ pub enum TimelineDragPayload {
         duration: Frame,
         label: String,
     },
+    /// A transition or effect from the strip.
+    Look(crate::hand::Look),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DropPlacement {
+    /// Will give this clip a transition into it, or an effect.
+    Onto { clip: Id, look: crate::hand::Look },
     /// Will insert on `v1` at `frame`, pushing later clips right.
     InsertLine {
         track_id: Id,
@@ -310,16 +314,9 @@ pub enum TimelineDrag {
         placement: Option<DropPlacement>,
         preview_pos: Option<[f32; 2]>,
     },
-    TrimHead {
-        clip_id: Id,
-        origin_start: Frame,
-        origin_end: Frame,
-        accum_px: f32,
-    },
-    TrimTail {
-        clip_id: Id,
-        origin_end: Frame,
-        accum_px: f32,
+    AddLook {
+        look: crate::hand::Look,
+        placement: Option<DropPlacement>,
     },
 }
 
@@ -327,6 +324,8 @@ pub enum TimelineDrag {
 #[allow(dead_code)]
 pub enum ContextMenuKind {
     Clip(Id),
+    /// The cut into this clip.
+    Cut(Id),
     EmptyTimeline { frame: Frame },
 }
 
@@ -404,6 +403,14 @@ pub struct AppState {
     pub zoom_ppf: f64,
     pub scroll_frame: f64,
     pub timeline_viewport_w: f32,
+    /// How far the timeline is scrolled sideways, in points.
+    pub timeline_x: f64,
+    /// The playhead when the timeline last made sure it was in view.
+    pub followed: Frame,
+    /// The project with a trim that is still being dragged.
+    pub trial: Option<Arc<Project>>,
+    pub strip: crate::hand::Strip,
+    pub copied: Vec<Id>,
     pub timeline_drag: TimelineDrag,
     pub context_menu: Option<ContextMenuState>,
     pub drop_hover: bool,
@@ -474,6 +481,7 @@ pub struct AppState {
     // Media caches
     pub asset_posters: HashMap<Id, Pixels>,
     pub clip_thumbs: HashMap<Id, Vec<Option<Pixels>>>,
+    pub filmstrip: crate::filmstrip::Filmstrip,
     pub waveforms: HashMap<Id, Vec<f32>>,
     pub transcription_progress: HashMap<Id, f32>,
     pub transcription_unavailable: Option<String>,
@@ -537,6 +545,11 @@ impl AppState {
             zoom_ppf: 2.2,
             scroll_frame: 0.0,
             timeline_viewport_w: 900.0,
+            timeline_x: 0.0,
+            followed: 0,
+            trial: None,
+            strip: Default::default(),
+            copied: Vec::new(),
             timeline_drag: TimelineDrag::None,
             context_menu: None,
             drop_hover: false,
@@ -590,6 +603,7 @@ impl AppState {
 
             asset_posters: HashMap::new(),
             clip_thumbs: HashMap::new(),
+            filmstrip: Default::default(),
             waveforms: HashMap::new(),
             transcription_progress: HashMap::new(),
             transcription_unavailable: None,
@@ -1036,6 +1050,7 @@ impl AppState {
         self.timeline_drag = TimelineDrag::None;
         self.snap_line_frame = None;
         self.file_drop_preview = None;
+        self.end_trial();
     }
 
     pub fn deselect_all(&mut self) {
@@ -1134,17 +1149,6 @@ impl AppState {
                 }
             }
         }
-    }
-
-    pub fn zoom_by(&mut self, factor: f64) {
-        self.zoom_ppf = (self.zoom_ppf * factor).clamp(0.15, 24.0);
-    }
-
-    pub fn zoom_fit(&mut self) {
-        let dur = self.history.project().duration().max(90) as f64;
-        let w = (self.timeline_viewport_w - 48.0).max(200.0) as f64;
-        self.zoom_ppf = (w / dur).clamp(0.15, 16.0);
-        self.scroll_frame = 0.0;
     }
 
     pub fn start_export(&mut self) {
@@ -1454,6 +1458,7 @@ impl AppState {
                 self.handle_job_event(ev);
             }
         }
+        self.load_details();
         dirty
     }
 
@@ -1601,6 +1606,10 @@ impl AppState {
                     entry[index] = Some(px);
                 }
             }
+            JobEvent::Detail(moment, image) => {
+                self.filmstrip.got(moment, image.as_ref().and_then(thumb_to_pixels));
+            }
+            JobEvent::DetailsDone => self.filmstrip.done(),
             JobEvent::Waveform { asset_id, peaks } => {
                 self.waveforms.insert(asset_id, peaks);
             }

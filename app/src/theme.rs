@@ -337,6 +337,13 @@ pub mod icons {
         body: r#"<rect x="3.5" y="7" width="9" height="6.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5.5 7V4.8A2.5 2.5 0 0 1 10.5 4.8V7" fill="none" stroke="currentColor" stroke-width="1.2"/>"#,
     };
 
+    /// Two shots meeting.
+    pub static TRANSITION: Icon = Icon {
+        name: "aivideo-transition",
+        view: 16.0,
+        body: r#"<path d="M2.5 3.5L8 8L2.5 12.5V3.5ZM13.5 3.5L8 8L13.5 12.5V3.5Z" fill="currentColor"/>"#,
+    };
+
     pub static MAGNET: Icon = Icon {
         name: "aivideo-magnet",
         view: 16.0,

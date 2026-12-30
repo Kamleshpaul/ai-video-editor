@@ -247,6 +247,13 @@ pub enum TransitionKind {
     Circle,
 }
 
+impl TransitionKind {
+    /// Whether it also works on a clip with nothing right before it.
+    pub fn stands_alone(self) -> bool {
+        matches!(self, Self::DipToBlack | Self::Flash | Self::Zoom)
+    }
+}
+
 /// Slow camera move across the whole clip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

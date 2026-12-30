@@ -1,18 +1,21 @@
 //! Bottom resizable dock: media strip (assets + import) and custom painted NLE timeline reusing
 //! `rune_kit::timeline` math (ruler ticks, frame/x mapping, snapping, timecode).
 
+use crate::filmstrip::{TILE, tiles};
+use crate::hand::{LANES, Look, Strip, is_cut};
 use crate::state::{
     AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
     TimelineFileDropPreview, format_secs,
 };
 use crate::theme::{AiVideoTokens, icons, mono_style};
+use crate::views::inspector::{EFFECTS, TRANSITIONS};
 use rune::{
     Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
     ScrollFade, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
 };
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
-use ai_video_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind};
+use ai_video_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind, Transition};
 use std::path::Path;
 
 const HEADER_W: f32 = 138.0;
@@ -31,7 +34,7 @@ pub fn view(
     height: f32,
 ) -> El {
     let lanes_w = cx
-        .layout_size("timeline-lanes-viewport")
+        .layout_size(LANES)
         .map_or(900.0, |[w, _]| w.max(200.0));
     let body_h = cx.layout_size("tl-body").map_or(0.0, |[_, h]| h);
 
@@ -77,7 +80,17 @@ fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(text("Import").font(k.ty.ui_compact).color(t.text_primary));
 
     let mut items = row().gap(6.0).center_y().grow(1.0).min_w(0.0).scroll_x();
-    for asset in &p.assets {
+    match s.strip {
+        Strip::Media => {}
+        Strip::Transitions => {
+            let all = TRANSITIONS.iter().filter_map(|&(name, kind)| Some((name, Look::Transition(kind?))));
+            items = items.children(all.map(|(name, look)| look_chip(s, name, look, k, t)));
+        }
+        Strip::Effects => {
+            items = items.children(EFFECTS.iter().map(|&(name, kind)| look_chip(s, name, Look::Effect(kind), k, t)));
+        }
+    }
+    for asset in p.assets.iter().filter(|_| s.strip == Strip::Media) {
         let aid = asset.id.clone();
         let aid_drag = asset.id.clone();
         let aid_preview = asset.id.clone();
@@ -213,8 +226,92 @@ fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .center_y()
         .fill(t.surface_chrome)
         .child(add_btn)
+        .child(row().gap(2.0).center_y().children([
+            strip_tab(s, "Media", Strip::Media, k, t),
+            strip_tab(s, "Transitions", Strip::Transitions, k, t),
+            strip_tab(s, "Effects", Strip::Effects, k, t),
+        ]))
         .child(el().w(1.0).h(22.0).fill(t.border_hairline))
         .child(items)
+}
+
+fn strip_tab(s: &AppState, name: &'static str, strip: Strip, k: &Kit, t: AiVideoTokens) -> El {
+    let on = s.strip == strip;
+    row()
+        .key(format!("strip-tab-{name}"))
+        .role("button")
+        .label(name)
+        .h(24.0)
+        .px(8.0)
+        .radius(6.0)
+        .center_y()
+        .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
+        .hover(k.c.hover)
+        .on_press(move |st: &mut AppState| st.strip = strip)
+        .child(text(name).font(k.ty.small).color(if on { t.text_primary } else { t.text_muted }))
+}
+
+/// A transition or effect to drag onto the timeline, or press to use where you are.
+fn look_chip(s: &AppState, name: &'static str, look: Look, k: &Kit, t: AiVideoTokens) -> El {
+    let dragged = matches!(&s.timeline_drag, TimelineDrag::AddLook { look: l, .. } if *l == look);
+    row()
+        .key(format!("look-{name}"))
+        .role("button")
+        .label(format!("Use {name}"))
+        .h(30.0)
+        .px(9.0)
+        .gap(6.0)
+        .radius(6.0)
+        .center_y()
+        .fill(k.c.layer_02)
+        .border(1.0, if dragged { t.accent } else { t.border_hairline })
+        .opacity(if dragged { 0.55 } else { 1.0 })
+        .hover(k.c.hover)
+        .on_press(move |st: &mut AppState| st.use_look(look))
+        .drag_threshold(5.0)
+        .on_drag_payload(move |_: &AppState| Some(DragPayload::new(TimelineDragPayload::Look(look))))
+        .drag_preview(move |_: &AppState| {
+            row()
+                .h(28.0)
+                .px(9.0)
+                .gap(6.0)
+                .radius(6.0)
+                .center_y()
+                .fill(Color::srgba(0x18191df0))
+                .border(1.0, t.accent)
+                .child(icon(look_icon(look), 11.0).color(Color::WHITE))
+                .child(text(name).font(TextStyle::new(11.0, 500.0)).color(Color::WHITE))
+        })
+        .on_payload_drag_start(move |st: &mut AppState, _: &DragPayload, tx: &mut Tx| {
+            st.timeline_drag = TimelineDrag::AddLook { look, placement: None };
+            tx.instant();
+        })
+        .on_payload_drag_end(|st: &mut AppState, outcome: PayloadDragOutcome, tx: &mut Tx| {
+            if !matches!(outcome, PayloadDragOutcome::Dropped) {
+                st.cancel_timeline_drag();
+                tx.instant();
+            }
+        })
+        .child(icon(look_icon(look), 11.0).color(t.text_secondary))
+        .child(text(name).font(TextStyle::new(11.0, 500.0)).color(t.text_primary))
+}
+
+fn look_icon(look: Look) -> &'static rune::Icon {
+    match look {
+        Look::Transition(_) => &icons::TRANSITION,
+        Look::Effect(_) => &icons::WAND,
+    }
+}
+
+/// How much to zoom for a turn of the wheel, or None for a sideways scroll.
+fn wheel_zoom(ev: &rune::WheelEvent) -> Option<f64> {
+    if ev.dx.abs() > ev.dy.abs() {
+        return None;
+    }
+    Some(match ev.ticks {
+        Some(ticks) => 1.2f64.powf(f64::from(ticks.clamp(-3.0, 3.0))),
+        None => (f64::from(ev.dy) * 0.01).clamp(-0.7, 0.7).exp(),
+    })
 }
 
 fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) -> El {
@@ -285,21 +382,21 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) ->
         .label("Zoom out")
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Mini)
-        .on_press(|st: &mut AppState| st.zoom_by(0.8))
+        .on_press(|st: &mut AppState, tx: &mut Tx| st.zoom_at(0.8, None, tx))
         .build(k)
         .key("tl-zoom-out");
     let zoom_in = IconButton::new(&icons::PLUS)
         .label("Zoom in")
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Mini)
-        .on_press(|st: &mut AppState| st.zoom_by(1.25))
+        .on_press(|st: &mut AppState, tx: &mut Tx| st.zoom_at(1.25, None, tx))
         .build(k)
         .key("tl-zoom-in");
     let fit_btn = IconButton::new(&icons::FIT)
         .label("Fit timeline")
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Mini)
-        .on_press(|st: &mut AppState| st.zoom_fit())
+        .on_press(|st: &mut AppState, tx: &mut Tx| st.zoom_fit(tx))
         .build(k)
         .key("tl-zoom-fit");
 
@@ -343,19 +440,26 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) ->
         .child(left_tools)
         .child(
             row()
+                .key("tl-zoom")
+                .h_full()
                 .gap(6.0)
                 .center_y()
+                .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
+                    let factor = wheel_zoom(&ev);
+                    if let Some(factor) = factor {
+                        st.zoom_at(factor, None, tx);
+                    }
+                    factor.is_some()
+                })
                 .child(zoom_out)
                 .child(
                     el().w(84.0).child(
-                        Slider::new("tl-zoom-slider", s.zoom_ppf as f32)
+                        Slider::new("tl-zoom-slider", s.zoom_place())
                             .label("Timeline zoom")
                             .hide_label()
-                            .range(0.3..=8.0)
+                            .range(0.0..=1.0)
                             .fill()
-                            .on_change(|st: &mut AppState, v: f32, _| {
-                                st.zoom_ppf = (v as f64).clamp(0.15, 24.0);
-                            })
+                            .on_change_tx(|st: &mut AppState, v: f32, _: bool, tx: &mut Tx| st.zoom_to_place(v, tx))
                             .build(k),
                     ),
                 )
@@ -367,10 +471,11 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) ->
 /// The tracks: names on the left, clips on the right. When there are more than fit, both scroll
 /// up and down together under the ruler, which stays put.
 fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: f32) -> El {
-    let p = s.history.project();
+    let p = s.shown();
     let fps = f64::from(p.canvas.fps.max(1));
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
+    let window = s.timeline_window();
     let content_w = ((p.duration().max(450) + 120) as f64 * ppf) as f32;
     let track_area_w = content_w.max(lanes_w);
 
@@ -420,7 +525,8 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
     );
 
     // Ruler with ticks from rune_kit::timeline::compute_ruler_ticks
-    let ticks = compute_ruler_ticks(scroll, ppf, track_area_w, fps);
+    let from = window.0.max(0.0);
+    let ticks = compute_ruler_ticks(f64::from(from) / ppf, ppf, window.1.min(track_area_w) - from, fps);
     let mut ruler = el()
         .key("tl-ruler")
         .w(track_area_w)
@@ -428,6 +534,12 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
         .sticky_top(0.0)
         .fill(t.surface_chrome)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
+        // A plain scroll here zooms: there is nothing else for it to do.
+        .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
+            let Some(factor) = wheel_zoom(&ev) else { return false };
+            st.zoom_at(factor, Some(ev.x - st.timeline_x as f32), tx);
+            true
+        })
         .on_press(move |st: &mut AppState, _tx: &mut Tx| {
             st.pause();
         })
@@ -442,7 +554,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
         });
 
     for tick in ticks {
-        let tx_pos = tick.x;
+        let tx_pos = from + tick.x;
         let tick_h = if tick.major { 9.0 } else { 4.5 };
         ruler = ruler.child(
             el().absolute(tx_pos, RULER_H - tick_h)
@@ -523,7 +635,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
     }
 
     let lanes_viewport = el()
-        .key("timeline-lanes-viewport")
+        .key(LANES)
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -535,16 +647,21 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
                 .on_pointer_drag(true),
         )
         .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
-            if ev.mods.cmd {
-                let factor = if ev.dy > 0.0 { 1.12 } else { 0.89 };
-                st.zoom_by(factor);
-                tx.instant();
-                return true;
+            let Some(factor) = wheel_zoom(&ev).filter(|_| ev.mods.cmd || ev.mods.alt) else { return false };
+            st.zoom_at(factor, Some(ev.x), tx);
+            true
+        })
+        .on_magnify(|st: &mut AppState, ev: rune::MagnifyEvent, tx: &mut Tx| {
+            st.zoom_at(f64::from(1.0 + ev.delta).max(0.2), Some(ev.x), tx);
+            true
+        })
+        .on_scroll_offset_state(|st: &mut AppState, at: rune::ScrollPos, tx: &mut Tx| {
+            if !st.timeline_scrolled(at.offset[0], at.viewport[0]) {
+                tx.live_only();
             }
-            false
         })
         .on_secondary_press_local(|st: &mut AppState, ev: rune::PointerEvent, _| {
-            let frame = x_to_frame(ev.x, st.scroll_frame, st.zoom_ppf);
+            let frame = x_to_frame(ev.x + st.timeline_x as f32, st.scroll_frame, st.zoom_ppf);
             st.context_menu = Some(ContextMenuState {
                 kind: ContextMenuKind::EmptyTimeline { frame },
                 pos: [ev.window_x, ev.window_y],
@@ -687,6 +804,7 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: AiVideoToke
                 return false;
             }
             match dp {
+                TimelineDragPayload::Look(_) => tr.kind == TrackKind::Video,
                 TimelineDragPayload::Asset { kind, .. } => tr.kind == want_track_kind(*kind),
                 TimelineDragPayload::Clip {
                     origin_track, kind, ..
@@ -793,10 +911,138 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: AiVideoToke
         );
     }
 
-    for clip in &track.clips {
+    let (from, to) = s.timeline_window();
+    let in_view = |clip: &Clip| {
+        let x = frame_to_x(clip.start as f64, s.scroll_frame, s.zoom_ppf);
+        x <= to && x + (clip.duration as f64 * s.zoom_ppf).max(12.0) as f32 >= from
+    };
+    // A dragged clip stays, or its drag would end when the timeline scrolls under it.
+    let dragged = |clip: &Clip| {
+        s.selected_clips.contains(&clip.id) || matches!(&s.timeline_drag, TimelineDrag::MoveClip { clip_id, .. } if *clip_id == clip.id)
+    };
+    for clip in track.clips.iter().filter(|c| in_view(c) || dragged(c)) {
         lane = lane.child(clip_view(s, track, clip, h, t));
     }
+    if track.kind == TrackKind::Video {
+        for i in (0..track.clips.len()).filter(|&i| in_view(&track.clips[i])) {
+            lane = lane.children(cut_marks(s, track, i, h, t));
+        }
+    }
     lane
+}
+
+/// What shows where two clips meet: the transition there, as long as it lasts, or a place to add
+/// one. Transitions can also start a clip that has nothing before it.
+fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: AiVideoTokens) -> Vec<El> {
+    let clip = &track.clips[i];
+    let before = is_cut(&track.clips, i).then(|| &track.clips[i - 1]);
+    if track.locked && clip.transition.is_none() || before.is_none() && clip.transition.is_none() {
+        return Vec::new();
+    }
+    let ppf = s.zoom_ppf;
+    let x = frame_to_x(clip.start as f64, s.scroll_frame, ppf);
+    let mut marks = Vec::new();
+    if let Some(transition) = clip.transition {
+        // As long as it can be drawn: no further than either clip goes.
+        let most = before.map_or(clip.duration, |b| b.duration.min(clip.duration)) * 2;
+        let frames = transition.frames.min(most);
+        let w = (frames as f64 * ppf) as f32;
+        if w >= 6.0 {
+            marks.push(
+                el().key(format!("cut-span-{}", clip.id))
+                    .absolute(x - w / 2.0, 3.0)
+                    .w(w)
+                    .h(lane_h - 6.0)
+                    .radius(4.0)
+                    .fill(Color::srgba(0x4f8cff66))
+                    .border(1.0, Color::srgba(0xffffffb0))
+                    .a11y_hidden(),
+            );
+        }
+        if w >= 44.0 && !track.locked {
+            for (side, end) in [(-1.0f32, "l"), (1.0, "r")] {
+                let id = clip.id.clone();
+                marks.push(
+                    el().key(format!("cut-{end}-{}", clip.id))
+                        .role("slider")
+                        .label("Transition length")
+                        .absolute(x + side * w / 2.0 - 4.0, 3.0)
+                        .w(8.0)
+                        .h(lane_h - 6.0)
+                        .cursor(rune::Cursor::ResizeEw)
+                        .center()
+                        .child(el().w(2.0).h(12.0).radius(1.0).fill(Color::WHITE))
+                        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+                            stretch_transition(st, &id, side, *drag, tx);
+                        }),
+                );
+            }
+        }
+    }
+    // Room for it beside the trim handles.
+    let narrow = before.map_or(clip.duration, |b| b.duration.min(clip.duration)) as f64 * ppf < 40.0;
+    if clip.transition.is_some() || !narrow {
+        let size = if clip.transition.is_some() { 18.0 } else { 14.0 };
+        let id = clip.id.clone();
+        let (mark, name) = if clip.transition.is_some() { (&icons::TRANSITION, "Change transition") } else { (&icons::PLUS, "Add transition") };
+        let open = matches!(&s.context_menu, Some(ContextMenuState { kind: ContextMenuKind::Cut(at), .. }) if *at == clip.id);
+        marks.push(
+            el().key(format!("cut-{}", clip.id))
+                .role("button")
+                .label(name)
+                .absolute(x - size / 2.0, (lane_h - size) / 2.0)
+                .size(size, size)
+                .radius(if clip.transition.is_some() { 5.0 } else { 7.0 })
+                .center()
+                .fill(if open || clip.transition.is_some() { t.accent } else { Color::srgba(0x18191dd8) })
+                .border(1.0, Color::srgba(0xffffffd0))
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                    let pos = tx.press_point().map_or([200.0, 200.0], |p| [p.window_x, p.window_y]);
+                    st.context_menu = Some(ContextMenuState { kind: ContextMenuKind::Cut(id.clone()), pos });
+                })
+                .child(icon(mark, if clip.transition.is_some() { 11.0 } else { 8.0 }).color(Color::WHITE)),
+        );
+    }
+    marks
+}
+
+/// Dragging either end of a transition; it stays centred on the cut.
+fn stretch_transition(st: &mut AppState, clip: &str, side: f32, drag: Drag, tx: &mut Tx) {
+    let p = st.history.project();
+    let Some((track, now)) = p.clip(clip) else { return };
+    let Some(transition) = now.transition else { return };
+    let i = track.clips.iter().position(|c| c.id == clip).unwrap_or(0);
+    let most = if is_cut(&track.clips, i) { track.clips[i - 1].duration.min(now.duration) } else { now.duration } * 2;
+    let by = (f64::from(drag.dx * side) * 2.0 / st.zoom_ppf).round() as Frame;
+    let frames = (transition.frames.min(most) + by).clamp(2, most.clamp(2, 600));
+    let start = now.start;
+    let command = EditCommand::SetTransition { clip: clip.into(), transition: Some(Transition { kind: transition.kind, frames }) };
+    finish_or_try(st, "Transition length", command, frames != transition.frames, drag, move |_| Some(start));
+    tx.instant();
+}
+
+/// Shows an edit while it's dragged, and makes it when let go.
+fn finish_or_try(
+    st: &mut AppState,
+    label: &str,
+    command: EditCommand,
+    changes: bool,
+    drag: Drag,
+    look_at: impl Fn(&Project) -> Option<Frame>,
+) {
+    match drag.phase {
+        Phase::Down => {}
+        Phase::Move if changes => st.try_out(command, look_at),
+        Phase::Move => st.end_trial(),
+        Phase::Up => {
+            st.snap_line_frame = None;
+            st.end_trial();
+            if changes && !drag.escaped {
+                let _ = st.apply_edit(label, &[command]);
+            }
+        }
+    }
 }
 
 fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTokens) -> El {
@@ -812,7 +1058,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
         _ => t.surface_clip_video,
     };
 
-    let p = s.history.project();
+    let p = s.shown();
     let label = match &clip.content {
         ClipContent::Text { text, .. } => text.clone(),
         ClipContent::Media { asset, .. } => p
@@ -839,54 +1085,45 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
             if selected { t.selection_ring } else { t.border_strong },
         );
 
-    // Video filmstrip thumbnails
+    // Pictures along it, each from the moment it stands on.
+    let (from, to) = s.timeline_window();
+    let per_point = |speed: f32| f64::from(speed) / ppf / f64::from(p.canvas.fps.max(1));
     if track.kind == TrackKind::Video
-        && let ClipContent::Media { asset, .. } = &clip.content
-            && let Some(thumbs) = s.clip_thumbs.get(asset) {
-                let mut strip = row().absolute(0.0, 0.0).w_full().h_full();
-                let tile_w = 54.0f32;
-                let count = (w / tile_w).ceil() as usize;
-                for i in 0..count {
-                    let idx = (i * thumbs.len().max(1)) / count.max(1);
-                    if let Some(Some(px)) = thumbs.get(idx) {
-                        strip = strip.child(
-                            el().w(tile_w)
-                                .h_full()
-                                .pixels_fit(px, SurfaceFit::Fill),
-                        );
-                    }
-                }
-                box_el = box_el.child(strip);
-                // Subtle bottom scrim for readable filename label
-                box_el = box_el.child(
-                    el().absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .fill(Color::srgba(0x00000028)),
-                );
+        && let ClipContent::Media { asset, source_in, speed, .. } = &clip.content
+    {
+        let step = per_point(*speed);
+        for i in tiles(x, w, from, to) {
+            let left = i as f32 * TILE;
+            let seconds = source_in + f64::from((left + TILE / 2.0).min(w)) * step;
+            if let Some(picture) = s.picture_at(asset, seconds, f64::from(TILE) * step) {
+                box_el = box_el.child(el().absolute(left, 0.0).w(TILE).h_full().pixels_fit(picture, SurfaceFit::Fill));
             }
+        }
+        // Subtle scrim for a readable filename.
+        box_el = box_el.child(el().absolute(0.0, 0.0).w_full().h_full().fill(Color::srgba(0x00000028)));
+    }
 
-    // Audio waveform bars
+    // Sound, as loud as it is at each place.
     if track.kind == TrackKind::Audio
-        && let ClipContent::Media { asset, .. } = &clip.content
-            && let Some(peaks) = s.waveforms.get(asset)
-                && !peaks.is_empty() {
-                    let bar_step = 4.0f32;
-                    let count = ((w - 8.0) / bar_step).floor().max(1.0) as usize;
-                    let mut bars = row()
-                        .absolute(4.0, 12.0)
-                        .w(w - 8.0)
-                        .h(lane_h - 19.0)
-                        .gap(1.5)
-                        .center_y();
-                    for i in 0..count {
-                        let p_idx = (i * peaks.len()) / count.max(1);
-                        let amp = peaks.get(p_idx).copied().unwrap_or(0.2);
-                        let bh = (amp * (lane_h - 20.0)).max(2.0);
-                        bars = bars.child(el().w(2.5).h(bh).radius(1.0).fill(t.waveform_bar));
-                    }
-                    box_el = box_el.child(bars);
-                }
+        && let ClipContent::Media { asset, source_in, speed, .. } = &clip.content
+        && let Some(peaks) = s.waveforms.get(asset).filter(|peaks| !peaks.is_empty())
+        && let Some(file) = p.asset(asset)
+    {
+        const BAR: f32 = 4.0;
+        let a_second = peaks.len() as f64 / file.duration.max(0.001);
+        let step = per_point(*speed);
+        let count = ((w - 8.0) / BAR).floor().max(1.0) as usize;
+        let first = (((from - x) / BAR).floor().max(0.0) as usize).min(count);
+        let last = (((to - x) / BAR).ceil().max(0.0) as usize).min(count);
+        for i in first..last {
+            let place = |left: f32| ((source_in + f64::from(left) * step) * a_second).max(0.0) as usize;
+            let (a, b) = (place(i as f32 * BAR), place((i + 1) as f32 * BAR));
+            let a = a.min(peaks.len() - 1);
+            let loud = peaks[a..b.clamp(a + 1, peaks.len())].iter().copied().fold(0.0f32, f32::max);
+            let (room, tall) = (lane_h - 19.0, (loud * (lane_h - 20.0)).max(2.0));
+            box_el = box_el.child(el().absolute(4.0 + i as f32 * BAR, 12.0 + (room - tall) / 2.0).w(2.5).h(tall).radius(1.0).fill(t.waveform_bar));
+        }
+    }
 
     // Clip title badge
     let text_color = if track.kind == TrackKind::Video {
@@ -907,25 +1144,17 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
             ),
     );
 
-    // Transition marker pill at head of clip
-    if clip.transition.is_some() {
-        box_el = box_el.child(
-            el().absolute(0.0, 0.0)
-                .w(6.0)
-                .h_full()
-                .fill(t.accent_soft),
-        );
-    }
-
     // Interactions: select, move/reorder across tracks, trim handles, right-click menu.
     let cid_sel = clip.id.clone();
     let cid_ctx = clip.id.clone();
     let cid_move = clip.id.clone();
     let cid_head = clip.id.clone();
     let cid_tail = clip.id.clone();
-    let orig_start = clip.start;
-    let orig_end = clip.end();
-    let orig_dur = clip.duration;
+    // As it was before any trim now being dragged.
+    let whole = s.history.project().clip(&clip.id).map_or(clip, |(_, c)| c);
+    let orig_start = whole.start;
+    let orig_end = whole.end();
+    let orig_dur = whole.duration;
     let orig_track = track.id.clone();
     let track_kind = track.kind;
     let track_locked = track.locked;
@@ -934,12 +1163,17 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
     let label_drag = label.clone();
     let label_prev = label;
 
+    let (cid_shift, cid_cmd) = (clip.id.clone(), clip.id.clone());
     box_el = box_el
         .on_press(move |st: &mut AppState| {
             st.select_clip(cid_sel.clone(), false);
         })
+        .on_press_with(rune::Mods::SHIFT, move |st: &mut AppState| st.select_clip(cid_shift.clone(), true))
+        .on_press_with(rune::Mods::CMD, move |st: &mut AppState| st.select_clip(cid_cmd.clone(), true))
         .on_secondary_press_local(move |st: &mut AppState, ev: rune::PointerEvent, _| {
-            st.selected_clips = vec![cid_ctx.clone()];
+            if !st.selected_clips.contains(&cid_ctx) {
+                st.selected_clips = vec![cid_ctx.clone()];
+            }
             st.context_menu = Some(ContextMenuState {
                 kind: ContextMenuKind::Clip(cid_ctx.clone()),
                 pos: [ev.window_x, ev.window_y],
@@ -1033,7 +1267,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
 }
 
 fn captions_lane(s: &AppState, lane_w: f32, t: AiVideoTokens) -> El {
-    let p = s.history.project();
+    let p = s.shown();
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
 
@@ -1114,7 +1348,7 @@ fn captions_lane(s: &AppState, lane_w: f32, t: AiVideoTokens) -> El {
 
 fn active_drop_placement(s: &AppState) -> Option<&DropPlacement> {
     match &s.timeline_drag {
-        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } => {
+        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } | TimelineDrag::AddLook { placement, .. } => {
             placement.as_ref()
         }
         _ => None,
@@ -1488,6 +1722,7 @@ fn handle_lane_payload_hover(
             DropPlacement::InsertLine { track_id: tid, .. } => tid == track_id,
             DropPlacement::GhostClip { hovered_track, .. } => hovered_track == track_id,
             DropPlacement::Refused { track_id: tid, .. } => tid == track_id,
+            DropPlacement::Onto { clip, .. } => st.history.project().clip(clip).is_some_and(|(tr, _)| tr.id == track_id),
         });
         if matches_lane {
             set_drag_placement(st, None);
@@ -1514,6 +1749,13 @@ fn update_placement_for_payload(
     };
     let prev_snap = st.snap_line_frame;
     let placement = match dp {
+        TimelineDragPayload::Look(look) => {
+            let frame = x_to_frame(local_x, st.scroll_frame, st.zoom_ppf);
+            match st.look_target(*look, track_id, frame) {
+                Ok(clip) => DropPlacement::Onto { clip, look: *look },
+                Err(reason) => DropPlacement::Refused { track_id: track_id.into(), frame: None, duration: None, reason },
+            }
+        }
         TimelineDragPayload::Asset {
             kind,
             duration,
@@ -1560,7 +1802,7 @@ fn update_placement_for_payload(
 
 fn set_drag_placement(st: &mut AppState, next: Option<DropPlacement>) {
     match &mut st.timeline_drag {
-        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } => {
+        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } | TimelineDrag::AddLook { placement, .. } => {
             *placement = next;
         }
         _ => {}
@@ -1579,6 +1821,16 @@ fn commit_timeline_drop(
         return;
     };
     match dp {
+        TimelineDragPayload::Look(look) => {
+            let frame = x_to_frame(point.x, st.scroll_frame, st.zoom_ppf);
+            let target = st.look_target(*look, track_id, frame);
+            st.cancel_timeline_drag();
+            match target {
+                Ok(clip) => st.give_look(*look, &clip),
+                Err(why) => st.push_toast(why, false),
+            }
+            tx.instant();
+        }
         TimelineDragPayload::Asset {
             asset_id,
             kind,
@@ -1591,7 +1843,7 @@ fn commit_timeline_drop(
             let at = match placement {
                 DropPlacement::InsertLine { frame, .. }
                 | DropPlacement::GhostClip { frame, .. } => frame,
-                DropPlacement::Refused { .. } => {
+                DropPlacement::Refused { .. } | DropPlacement::Onto { .. } => {
                     tx.instant();
                     return;
                 }
@@ -1724,6 +1976,30 @@ fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: AiVideoTokens) -> El
 
     if let Some(placement) = active_drop_placement(s) {
         match placement {
+            DropPlacement::Onto { clip, look } => {
+                if let Some((track, clip)) = p.clip(clip)
+                    && let Some((lane_y, lane_h)) = track_y_span(p, &track.id)
+                {
+                    let x = frame_to_x(clip.start as f64, scroll, ppf);
+                    let (x, w) = match look {
+                        // A little over the cut on each side.
+                        Look::Transition(_) => (x - 16.0, 32.0),
+                        Look::Effect(_) => (x, (clip.duration as f64 * ppf).max(12.0) as f32),
+                    };
+                    lanes_col = lanes_col.child(
+                        el().key("tl-drop-onto")
+                            .absolute(x, lane_y + 2.0)
+                            .w(w)
+                            .h(lane_h - 4.0)
+                            .radius(5.0)
+                            .center()
+                            .fill(Color::srgba(0x4f8cff88))
+                            .border(2.0, t.accent)
+                            .a11y_hidden()
+                            .child(icon(look_icon(*look), 13.0).color(Color::WHITE)),
+                    );
+                }
+            }
             DropPlacement::InsertLine {
                 track_id,
                 frame,
@@ -2035,59 +2311,41 @@ fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: AiVideo
         )
 }
 
-fn handle_trim_head(
-    st: &mut AppState,
-    clip_id: &str,
-    origin_start: Frame,
-    origin_end: Frame,
-    drag: Drag,
-    tx: &mut Tx,
-) {
-    if drag.phase == Phase::Up {
-        let delta_f = (drag.dx as f64 / st.zoom_ppf).round() as Frame;
-        let next_start = (origin_start + delta_f).clamp(0, origin_end - 3);
-        st.snap_line_frame = None;
-        if next_start != origin_start {
-            let _ = st.apply_edit(
-                "Trim clip start",
-                &[EditCommand::Trim {
-                    clip: clip_id.to_string(),
-                    start: Some(next_start),
-                    end: None,
-                    ripple: false,
-                }],
-            );
-        }
-    } else if drag.phase == Phase::Move {
-        tx.instant();
+fn handle_trim_head(st: &mut AppState, clip_id: &str, origin_start: Frame, origin_end: Frame, drag: Drag, tx: &mut Tx) {
+    let story = on_story(st, clip_id);
+    let mut start = origin_start + (f64::from(drag.dx) / st.zoom_ppf).round() as Frame;
+    if st.snap_enabled && drag.phase == Phase::Move {
+        start = snap_frame(st, start, origin_start, clip_id);
+    } else if let Some(line) = st.snap_line_frame {
+        start = line;
     }
+    // Only the story can give back what was cut before its first frame: it moves right for it.
+    let start = start.clamp(if story { origin_start - 100_000 } else { 0 }, origin_end - 3);
+    let command = EditCommand::Trim { clip: clip_id.into(), start: Some(start), end: None, ripple: story };
+    let id = clip_id.to_string();
+    finish_or_try(st, "Trim clip start", command, start != origin_start, drag, move |p| p.clip(&id).map(|(_, c)| c.start));
+    tx.instant();
 }
 
-fn handle_trim_tail(
-    st: &mut AppState,
-    clip_id: &str,
-    origin_end: Frame,
-    drag: Drag,
-    tx: &mut Tx,
-) {
-    if drag.phase == Phase::Up {
-        let delta_f = (drag.dx as f64 / st.zoom_ppf).round() as Frame;
-        let next_end = (origin_end + delta_f).max(3);
-        st.snap_line_frame = None;
-        if next_end != origin_end {
-            let _ = st.apply_edit(
-                "Trim clip end",
-                &[EditCommand::Trim {
-                    clip: clip_id.to_string(),
-                    start: None,
-                    end: Some(next_end),
-                    ripple: false,
-                }],
-            );
-        }
-    } else if drag.phase == Phase::Move {
-        tx.instant();
+fn handle_trim_tail(st: &mut AppState, clip_id: &str, origin_end: Frame, drag: Drag, tx: &mut Tx) {
+    let story = on_story(st, clip_id);
+    let mut end = origin_end + (f64::from(drag.dx) / st.zoom_ppf).round() as Frame;
+    if st.snap_enabled && drag.phase == Phase::Move {
+        end = snap_frame(st, end, origin_end, clip_id);
+    } else if let Some(line) = st.snap_line_frame {
+        end = line;
     }
+    let first = st.history.project().clip(clip_id).map_or(0, |(_, c)| c.start) + 3;
+    let end = end.max(first);
+    let command = EditCommand::Trim { clip: clip_id.into(), start: None, end: Some(end), ripple: story };
+    let id = clip_id.to_string();
+    finish_or_try(st, "Trim clip end", command, end != origin_end, drag, move |p| p.clip(&id).map(|(_, c)| (c.end() - 1).max(0)));
+    tx.instant();
+}
+
+/// The story stays without gaps, so what follows a trim there moves with it.
+fn on_story(st: &AppState, clip_id: &str) -> bool {
+    st.history.project().clip(clip_id).is_some_and(|(track, _)| track.id == "v1")
 }
 
 fn snap_frame(st: &mut AppState, raw: Frame, origin: Frame, skip_clip: &str) -> Frame {

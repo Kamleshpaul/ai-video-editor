@@ -21,7 +21,7 @@
 - **Sound included.** The AI makes music and sound effects, or finds free ones on the internet.
 - **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.
 - **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
-- **Stay in control.** There's a full timeline, and everything the AI does can be undone.
+- **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
 - **Export for Reels, Shorts and TikTok.**
 
 ![Comments on the timeline, ready for the AI to fix](assets/screenshots/comments.png)
@@ -46,6 +46,24 @@ Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/ai-
 Preview and export use your graphics card when it can do the work. If the picture looks wrong, set the
 environment variable `AIVIDEO_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
 Mac only for now.
+
+## Editing by hand
+
+Drag transitions and effects from the strip above the timeline onto your clips, or press the mark
+where two clips meet to change what happens there.
+
+| To | Do this |
+| --- | --- |
+| Zoom the timeline | Pinch, or hold ⌘ or ⌥ and scroll. Over the ruler, just scroll |
+| See everything | ⌘0 |
+| Play or pause | Space |
+| Split at the playhead | B |
+| Cut away what's before or after the playhead | Q or W |
+| Copy, paste, duplicate | ⌘C, ⌘V, ⌘D |
+| Select several clips | Shift-click |
+| Go to the next or last cut | ↓ or ↑ |
+
+On Windows use Ctrl for ⌘ and Alt for ⌥. Right-click a clip for more, such as separating its audio.
 
 ## Build it yourself
 

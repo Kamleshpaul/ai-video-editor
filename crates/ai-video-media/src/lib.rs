@@ -30,7 +30,7 @@ pub use pace::{Pace, contact_sheet, pace};
 
 #[cfg(target_os = "macos")]
 pub use {
-    analysis::{load_image, probe, thumbnails, waveform},
+    analysis::{load_image, probe, thumbnails, thumbnails_within, waveform},
     fonts::{families, register_font},
     render::{PlayerFrame, PreviewPlayer, SharedPixelBuffer, export, render_frame, render_png},
     speech::{awaiting_speech_permission, transcribe, transcription_available},
@@ -38,7 +38,7 @@ pub use {
 #[cfg(windows)]
 pub use pc::{
     PlayerFrame, PreviewPlayer, SharedPixelBuffer, awaiting_speech_permission, export, families, load_image, probe,
-    register_font, render_frame, render_png, thumbnails, transcribe, transcription_available, waveform,
+    register_font, render_frame, render_png, thumbnails, thumbnails_within, transcribe, transcription_available, waveform,
 };
 
 #[cfg(target_os = "macos")]

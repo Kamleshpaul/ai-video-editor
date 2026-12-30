@@ -1147,3 +1147,60 @@ fn joined_edits_are_one_step_and_a_preview_is_none() {
     h.undo();
     assert_eq!(h.project().name, before);
 }
+
+#[test]
+fn a_copy_keeps_the_look_and_makes_room() {
+    let mut h = History::new(Project::default());
+    h.apply("setup", &[EditCommand::AddAsset { asset: sample_video("a", "a.mp4", 5.0) }]).unwrap();
+    let add = |h: &mut History| {
+        h.apply("add", &[EditCommand::AddClip { asset: "a".into(), track: None, at: None, source_in: 1.0, source_out: Some(3.0), fit: None }]).unwrap()[0].created[0].clone()
+    };
+    let (first, second) = (add(&mut h), add(&mut h));
+    let look = vec![Effect { kind: EffectKind::Glow, amount: 0.7 }];
+    h.apply("look", &[EditCommand::SetEffects { clip: first.clone(), effects: look.clone() }]).unwrap();
+    let copy = h.apply("copy", &[EditCommand::DuplicateClip { clip: first.clone(), at: None }]).unwrap()[0].created[0].clone();
+    let p = h.project();
+    assert_v1_gapless(p);
+    assert_eq!(p.clip(&copy).unwrap().1.start, 60);
+    assert_eq!(p.clip(&copy).unwrap().1.effects, look);
+    assert_eq!(p.clip(&second).unwrap().1.start, 120);
+
+    // A title pasted over itself goes to a track of its own.
+    let title = h.apply("title", &[EditCommand::AddText { text: "Hi".into(), at: 10, duration: 30, track: None, style: None }]).unwrap()[0].created[0].clone();
+    let copy = h.apply("copy", &[EditCommand::DuplicateClip { clip: title.clone(), at: Some(20) }]).unwrap()[0].created[0].clone();
+    assert_eq!(h.project().clip(&copy).unwrap().1.start, 20);
+    assert_ne!(h.project().clip(&copy).unwrap().0.id, h.project().clip(&title).unwrap().0.id);
+}
+
+#[test]
+fn what_was_cut_off_a_head_can_be_pulled_back_out() {
+    let mut h = History::new(Project::default());
+    h.apply("setup", &[EditCommand::AddAsset { asset: sample_video("a", "a.mp4", 5.0) }]).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        ids.push(h.apply("add", &[EditCommand::AddClip { asset: "a".into(), track: None, at: None, source_in: 1.0, source_out: Some(3.0), fit: None }]).unwrap()[0].created[0].clone());
+    }
+    // Both the very first clip and one with a neighbour before it; a second is all there is.
+    for (id, start) in [(&ids[0], 0), (&ids[1], 90)] {
+        h.apply("out", &[EditCommand::Trim { clip: id.clone(), start: Some(start - 200), end: None, ripple: true }]).unwrap();
+        let clip = h.project().clip(id).unwrap().1.clone();
+        assert_eq!((clip.start, clip.duration), (start, 90));
+        assert_v1_gapless(h.project());
+    }
+}
+
+#[test]
+fn a_clips_sound_moves_to_an_audio_track() {
+    let mut h = History::new(Project::default());
+    h.apply("setup", &[EditCommand::AddAsset { asset: sample_video("a", "a.mp4", 5.0) }]).unwrap();
+    let id = h.apply("add", &[EditCommand::AddClip { asset: "a".into(), track: None, at: None, source_in: 1.0, source_out: Some(3.0), fit: None }]).unwrap()[0].created[0].clone();
+    let sound = h.apply("detach", &[EditCommand::DetachAudio { clip: id.clone() }]).unwrap()[0].created[0].clone();
+    let p = h.project();
+    let (track, heard) = p.clip(&sound).unwrap();
+    assert_eq!(track.kind, TrackKind::Audio);
+    assert_eq!((heard.start, heard.duration), (0, 60));
+    assert!(matches!(heard.content, ClipContent::Media { source_in, .. } if source_in == 1.0));
+    assert!((heard.volume * p.style.music_volume - 1.0).abs() < 1e-3 || heard.volume == 4.0, "as loud as before");
+    assert_eq!(p.clip(&id).unwrap().1.volume, 0.0);
+    assert!(h.apply("again", &[EditCommand::DetachAudio { clip: id }]).is_err());
+}

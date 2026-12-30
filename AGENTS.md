@@ -7,12 +7,11 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
 - `crates/ai-video-media`: probing, thumbnails, waveforms, speech, compositor, preview, export.
   `src/render` is the Mac's engine and `src/pc` the Windows one: a change to how a frame looks goes in both.
   In `src/pc`, `gpu.rs`/`gpu.wgsl` draw on the graphics card and `cpu.rs` without one; only `win.rs` needs Windows.
-  `src/render` is the Mac's engine and `src/pc` the Windows one: a change to how a frame looks goes in both.
-  In `src/pc`, `gpu.rs`/`gpu.wgsl` draw on the graphics card and `cpu.rs` without one; only `win.rs` needs Windows.
 - `crates/ai-video-agent`: finds agent CLIs, runs conversations, MCP tool bridge.
 - `app`: the Rune window and the `ai-video-editor` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
   `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort;
   `brief.rs` is the start screen; `sounds.rs` finds free sounds online; `comments.rs` is notes for the AI to fix;
+  `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `os.rs` holds everything that differs between macOS and Windows.
 
 Rules

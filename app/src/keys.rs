@@ -3,6 +3,7 @@
 use crate::jobs::Zone;
 use crate::projects::Screen;
 use crate::state::AppState;
+use ai_video_core::Frame;
 use rune::{Key, KeyEvent, Tx};
 
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -46,6 +47,23 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                     s.split_at_playhead();
                     return true;
                 }
+                'c' if !text_focused => return s.copy_selected(),
+                'v' if !text_focused && !s.copied.is_empty() => {
+                    s.paste();
+                    return true;
+                }
+                'd' if !text_focused => {
+                    s.duplicate_selected();
+                    return true;
+                }
+                'a' if !text_focused => {
+                    s.select_all();
+                    return true;
+                }
+                '0' => {
+                    s.zoom_fit(tx);
+                    return true;
+                }
                 'e' => {
                     s.export.open = true;
                     return true;
@@ -67,11 +85,11 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                     return true;
                 }
                 '=' | '+' => {
-                    s.zoom_by(1.25);
+                    s.zoom_at(1.25, None, tx);
                     return true;
                 }
                 '-' | '_' => {
-                    s.zoom_by(0.8);
+                    s.zoom_at(0.8, None, tx);
                     return true;
                 }
                 _ => {}
@@ -138,6 +156,20 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
             s.step_frames(step);
             true
         }
+        Key::Up | Key::Down => {
+            s.jump_to_cut(ev.key == Key::Down);
+            true
+        }
+        Key::Home => {
+            s.pause();
+            s.seek(0);
+            true
+        }
+        Key::End => {
+            s.pause();
+            s.seek(Frame::MAX);
+            true
+        }
         Key::Backspace | Key::Delete => {
             s.delete_selected();
             true
@@ -171,12 +203,20 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                 s.split_at_playhead();
                 true
             }
+            "q" | "Q" => {
+                s.keep_side(true);
+                true
+            }
+            "w" | "W" => {
+                s.keep_side(false);
+                true
+            }
             "+" | "=" => {
-                s.zoom_by(1.25);
+                s.zoom_at(1.25, None, tx);
                 true
             }
             "-" | "_" => {
-                s.zoom_by(0.8);
+                s.zoom_at(0.8, None, tx);
                 true
             }
             _ => false,

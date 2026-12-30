@@ -24,7 +24,7 @@ mod platform;
 mod platform;
 
 pub use export::{export, render_frame, render_png};
-pub use files::{load_image, probe, thumbnails, waveform};
+pub use files::{load_image, probe, thumbnails, thumbnails_within, waveform};
 pub use player::PreviewPlayer;
 pub use words::{families, register_font};
 

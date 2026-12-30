@@ -319,6 +319,17 @@ pub fn thumbnails(
     max_height: u32,
     on_image: &mut dyn FnMut(usize, ThumbImage) -> bool,
 ) -> Result<()> {
+    thumbnails_within(path, times, max_height, 0.5, on_image)
+}
+
+/// *Blocking.* [`thumbnails`] that may be off by at most `slack` seconds: less is slower.
+pub fn thumbnails_within(
+    path: &Path,
+    times: &[f64],
+    max_height: u32,
+    slack: f64,
+    on_image: &mut dyn FnMut(usize, ThumbImage) -> bool,
+) -> Result<()> {
     if times.is_empty() {
         return Ok(());
     }
@@ -350,13 +361,14 @@ pub fn thumbnails(
         return Ok(());
     }
 
-    autoreleasepool(|_| thumbnails_av(path, times, max_height, on_image))
+    autoreleasepool(|_| thumbnails_av(path, times, max_height, slack, on_image))
 }
 
 fn thumbnails_av(
     path: &Path,
     times: &[f64],
     max_height: u32,
+    slack: f64,
     on_image: &mut dyn FnMut(usize, ThumbImage) -> bool,
 ) -> Result<()> {
     let asset = open_av_asset(path)?;
@@ -390,7 +402,7 @@ fn thumbnails_av(
             width: max_w,
             height: max_h,
         });
-        let tol = CMTime::with_seconds(0.5, 600);
+        let tol = CMTime::with_seconds(slack.clamp(0.0, 10.0), 600);
         generator.setRequestedTimeToleranceBefore(tol);
         generator.setRequestedTimeToleranceAfter(tol);
     }

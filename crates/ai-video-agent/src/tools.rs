@@ -37,6 +37,8 @@ EditCommand examples:
 - remove_silences: {"op":"remove_silences","min_seconds":0.5,"keep_seconds":0.1}
 - trim: {"op":"trim","clip":"c1","start":15,"end":120,"ripple":true}
 - move_clip: {"op":"move_clip","clip":"c2","start":0,"track":"v1"}
+- duplicate_clip: {"op":"duplicate_clip","clip":"c1","at":240}
+- detach_audio: {"op":"detach_audio","clip":"c1"}
 - set_speed: {"op":"set_speed","clip":"c1","speed":1.25}
 - update_clip: {"op":"update_clip","clip":"c1","volume":0.8,"fade_in":6,"fade_out":12,"motion":"punch_in","transform":{"x":0.0,"y":0.0,"scale":1.15,"rotation":0.0,"opacity":1.0,"corner_radius":0.0},"fit":"blur_fit","color":{"contrast":0.1,"saturation":0.15}}
 - set_effects: {"op":"set_effects","clip":"c1","effects":[{"kind":"glow","amount":0.4},{"kind":"shake","amount":0.3}]}
@@ -59,6 +61,7 @@ EditCommand examples:
 
 What there is to choose from:
 * effects (up to 4 on a video or picture clip, amount 0 to 1): shake, pulse (beats like a heart), glow, blur, focus_in (sharpens at the start), rgb_split, light_leak (warm light drifting), flicker, mirror, pixelate
+* detach_audio silences a video clip and puts its sound on an audio track, to cut or move by itself
 * motion: none, zoom_in, zoom_out, pan_left, pan_right, punch_in, float; and for overlays coming in: pop_in, slide_in_left, slide_in_right, slide_in_up
 * transition kinds: crossfade, dip_to_black, flash, slide_left, slide_right, slide_up, slide_down, zoom, whip, spin, blur, glitch, circle
 * title and caption animation (in a style): none, fade, pop, slide_up, typewriter, bounce, zoom
@@ -157,6 +160,8 @@ pub fn definitions() -> Vec<Value> {
                                         "remove_silences",
                                         "trim",
                                         "move_clip",
+                                        "duplicate_clip",
+                                        "detach_audio",
                                         "set_speed",
                                         "update_clip",
                                         "set_effects",
@@ -501,6 +506,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 33, "expected all 33 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 35, "expected all 35 EditCommand variants documented");
     }
 }

@@ -17,6 +17,7 @@ pub mod welcome;
 use crate::projects::Screen;
 use crate::state::{AppState, ContextMenuKind};
 use crate::theme::AiVideoTokens;
+use ai_video_core::{EditCommand, TrackKind, Transition};
 use rune::{Color, Cx, Drag, El, Tx, col, el, row, text};
 use rune_kit::{Kit, KitCx, Toast, ToastRegion};
 
@@ -53,7 +54,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         // Timeline right-click context menu.
         if let Some(menu) = &s.context_menu {
-            overlays.push(context_menu_overlay(menu, k, t));
+            let window = cx.layout_size("aivideo-root").unwrap_or([1360.0, 860.0]);
+            overlays.push(context_menu_overlay(s, menu, window, k, t));
         }
 
         // Toasts in bottom-right above timeline.
@@ -250,7 +252,9 @@ fn h_resize_handle(
 }
 
 fn context_menu_overlay(
+    s: &AppState,
     menu: &crate::state::ContextMenuState,
+    window: [f32; 2],
     k: &Kit,
     t: AiVideoTokens,
 ) -> El {
@@ -263,10 +267,15 @@ fn context_menu_overlay(
             st.context_menu = None;
         });
 
+    let w = if matches!(menu.kind, ContextMenuKind::Cut(_)) { 264.0 } else { 212.0 };
+    let x = menu.pos[0].min(window[0] - w - 8.0).max(8.0);
+    // Up from the pointer in the lower half of the window, where the timeline is.
+    let (top, bottom) = if menu.pos[1] > window[1] / 2.0 { (None, Some(window[1] - menu.pos[1] + 6.0)) } else { (Some(menu.pos[1].max(48.0)), None) };
+
     let mut card = col()
         .key("ctx-menu-card")
-        .absolute(menu.pos[0].max(8.0), menu.pos[1].max(48.0))
-        .w(188.0)
+        .pin(Some(x), top, None, bottom)
+        .w(w)
         .py(4.0)
         .px(4.0)
         .gap(2.0)
@@ -284,31 +293,71 @@ fn context_menu_overlay(
 
     match &menu.kind {
         ContextMenuKind::Clip(clip_id) => {
-            let cid = clip_id.clone();
-            let cid2 = clip_id.clone();
-            let cid3 = clip_id.clone();
+            let (cid, cid2, cid3) = (clip_id.clone(), clip_id.clone(), clip_id.clone());
+            let p = s.history.project();
+            let found = p.clip(clip_id);
+            let heard = found.is_some_and(|(track, c)| {
+                track.kind == TrackKind::Video && c.volume > 0.0 && c.asset_id().and_then(|id| p.asset(id)).is_some_and(|a| a.has_audio)
+            });
             card = card
                 .child(ctx_item("Split at playhead", "B", k, t, move |st, _| {
                     st.selected_clips = vec![cid.clone()];
                     st.split_at_playhead();
                     st.context_menu = None;
                 }))
+                .child(ctx_item("Cut away before playhead", "Q", k, t, {
+                    let id = clip_id.clone();
+                    move |st, _| {
+                        st.selected_clips = vec![id.clone()];
+                        st.keep_side(true);
+                        st.context_menu = None;
+                    }
+                }))
+                .child(ctx_item("Cut away after playhead", "W", k, t, {
+                    let id = clip_id.clone();
+                    move |st, _| {
+                        st.selected_clips = vec![id.clone()];
+                        st.keep_side(false);
+                        st.context_menu = None;
+                    }
+                }))
+                .child(h_rule("ctx-sep-copy", t))
+                .child(ctx_item("Copy", crate::os::shortcut("C"), k, t, |st, _| {
+                    st.copy_selected();
+                    st.context_menu = None;
+                }))
+                .child(ctx_item("Duplicate", crate::os::shortcut("D"), k, t, |st, _| {
+                    st.duplicate_selected();
+                    st.context_menu = None;
+                }));
+            if heard {
+                card = card.child(ctx_item("Separate audio", "", k, t, move |st, _| {
+                    st.detach_audio(&cid3);
+                    st.context_menu = None;
+                }));
+            }
+            card = card
                 .child(ctx_item("Inspect clip", "", k, t, move |st, _| {
                     st.select_clip(cid2.clone(), false);
                     st.context_menu = None;
                 }))
                 .child(h_rule("ctx-sep", t))
-                .child(ctx_item("Ripple delete", "⌫", k, t, move |st, _| {
-                    st.selected_clips = vec![cid3.clone()];
+                .child(ctx_item("Delete", "⌫", k, t, |st, _| {
                     st.delete_selected();
                     st.context_menu = None;
                 }));
         }
+        ContextMenuKind::Cut(clip_id) => card = cut_card(s, card, clip_id, k, t),
         ContextMenuKind::EmptyTimeline { frame } => {
             let f = *frame;
             card = card
                 .child(ctx_item("Seek here", "", k, t, move |st, _| {
                     st.seek(f);
+                    st.context_menu = None;
+                }))
+                .child(ctx_item("Paste here", crate::os::shortcut("V"), k, t, move |st, _| {
+                    st.seek(f);
+                    st.paste();
                     st.context_menu = None;
                 }))
                 .child(ctx_item("Add title", "", k, t, move |st, _| {
@@ -337,6 +386,57 @@ fn context_menu_overlay(
         .h_full()
         .child(dismiss)
         .child(card)
+}
+
+/// Choosing the transition into a clip, and how long it takes.
+fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: AiVideoTokens) -> El {
+    let p = s.history.project();
+    let Some((track, clip)) = p.clip(clip_id) else { return card };
+    let i = track.clips.iter().position(|c| c.id == clip_id).unwrap_or(0);
+    let between = crate::hand::is_cut(&track.clips, i);
+    let choices: Vec<_> = inspector::TRANSITIONS.iter().copied().filter(|(_, kind)| between || kind.is_none_or(|k| k.stands_alone())).collect();
+    let id = clip_id.to_string();
+    let mut card = card
+        .child(
+            el().px(6.0).pt(4.0).child(text("Transition").font(k.ty.ui_compact).color(t.text_primary)),
+        )
+        .child(el().px(6.0).py(4.0).child(inspector::chips(
+            "cut-kind",
+            &choices,
+            |kind| clip.transition.map(|tr| tr.kind) == kind,
+            k,
+            t,
+            move |st, kind| st.set_transition(&id, kind),
+        )));
+    if let Some(now) = clip.transition {
+        let fps = p.canvas.fps.max(1) as f32;
+        let most = if between { track.clips[i - 1].duration.min(clip.duration) } else { clip.duration } * 2;
+        let longest = (most as f32 / fps).clamp(0.2, 3.0);
+        let seconds = (now.frames as f32 / fps).min(longest);
+        let id = clip_id.to_string();
+        card = card.child(el().px(6.0).py(4.0).child(inspector::slider_row(
+            "Length",
+            seconds,
+            0.1,
+            longest,
+            format!("{seconds:.1} s"),
+            "cut-length",
+            k,
+            t,
+            move |st, seconds| {
+                let frames = ((seconds * fps).round() as i64).max(2);
+                let transition = Some(Transition { kind: now.kind, frames });
+                let _ = st.apply_edit("Transition length", &[EditCommand::SetTransition { clip: id.clone(), transition }]);
+            },
+        )));
+        if track.id == "v1" && track.clips.len() > 2 {
+            card = card.child(ctx_item("Use on every cut", "", k, t, move |st, _| {
+                let _ = st.apply_edit("Set every transition", &[EditCommand::SetAllTransitions { transition: Some(now) }]);
+                st.context_menu = None;
+            }));
+        }
+    }
+    card
 }
 
 fn ctx_item(

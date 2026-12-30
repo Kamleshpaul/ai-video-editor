@@ -35,6 +35,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("title-selected", scene_title_selected),
     ("watching", scene_watching),
     ("many-tracks", many_tracks),
+    ("transitions", scene_transitions),
+    ("zoomed-in", scene_zoomed_in),
     ("welcome", scene_welcome),
     ("home", scene_home),
     ("model-picker", scene_model_picker),
@@ -236,6 +238,21 @@ fn scene_dragging(s: &mut AppState) {
         }),
         preview_pos: Some([ghost_x + 56.0, 25.0]),
     };
+}
+
+fn scene_transitions(s: &mut AppState) {
+    populate_rich_project(s);
+    s.strip = crate::hand::Strip::Transitions;
+    let _ = s.history.apply("split", &[EditCommand::Split { at: 90, clip: Some("c1".into()) }]);
+    s.context_menu = Some(crate::state::ContextMenuState {
+        kind: crate::state::ContextMenuKind::Cut("c2".into()),
+        pos: [500.0, 712.0],
+    });
+}
+
+fn scene_zoomed_in(s: &mut AppState) {
+    populate_rich_project(s);
+    s.zoom_ppf = 9.0;
 }
 
 /// More audio tracks than fit under the video, each with something on it.

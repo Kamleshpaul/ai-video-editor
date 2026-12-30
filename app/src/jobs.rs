@@ -40,6 +40,9 @@ pub enum JobEvent {
         index: usize,
         image: ThumbImage,
     },
+    /// A picture the timeline asked for when zoomed in, or None if it couldn't be made.
+    Detail(crate::filmstrip::Moment, Option<ThumbImage>),
+    DetailsDone,
     Waveform {
         asset_id: Id,
         peaks: Vec<f32>,
@@ -98,6 +101,8 @@ impl JobEvent {
                 | Self::Poster { .. }
                 | Self::Thumbnail { .. }
                 | Self::Waveform { .. }
+                | Self::Detail(..)
+                | Self::DetailsDone
                 | Self::TranscribeProgress { .. }
                 | Self::Transcribed { .. }
                 | Self::FontRegistered { .. }
@@ -363,7 +368,7 @@ pub fn spawn_asset_analysis(
         let id_wave = asset_id.clone();
         let path_wave = path.clone();
         spawn_guarded(s_wave, "Analyzing waveform", move |s| {
-            if let Ok(peaks) = ai_video_media::waveform(&path_wave, 20) {
+            if let Ok(peaks) = ai_video_media::waveform(&path_wave, 100) {
                 s.send(JobEvent::Waveform {
                     asset_id: id_wave,
                     peaks,
@@ -371,6 +376,25 @@ pub fn spawn_asset_analysis(
             }
         });
     }
+}
+
+/// The pictures at `moments` of one file, in order of time.
+pub fn spawn_details(sender: JobSender, path: PathBuf, moments: Vec<crate::filmstrip::Moment>) {
+    spawn_guarded(sender, "Loading thumbnails", move |s| {
+        let times: Vec<f64> = moments.iter().map(|m| m.seconds()).collect();
+        let slack = moments.first().map_or(0.5, |m| m.step() / 2.0).min(0.5);
+        let mut made = 0;
+        let _ = ai_video_media::thumbnails_within(&path, &times, 72, slack, &mut |i, image| {
+            made = i + 1;
+            s.send(JobEvent::Detail(moments[i].clone(), Some(image)));
+            true
+        });
+        // Not asked for again.
+        for moment in &moments[made..] {
+            s.send(JobEvent::Detail(moment.clone(), None));
+        }
+        s.send(JobEvent::DetailsDone);
+    });
 }
 
 pub fn spawn_transcribe(

@@ -13,6 +13,8 @@ mod os;
 mod projects;
 mod questions;
 mod scenes;
+mod filmstrip;
+mod hand;
 mod sounds;
 mod state;
 mod surface;
@@ -64,7 +66,7 @@ fn setup(s: &mut AppState, waker: Waker) {
 }
 
 fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
-    let changed = s.poll(secs);
+    let changed = s.poll(secs) | s.follow_playhead(tx);
     // The player stops itself after its last frame, with no further frame to wake us.
     if s.playing {
         tx.wake_after(std::time::Duration::from_millis(100));

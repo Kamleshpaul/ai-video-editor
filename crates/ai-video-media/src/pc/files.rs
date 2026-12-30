@@ -137,6 +137,17 @@ pub fn thumbnails(path: &Path, times: &[f64], max_height: u32, on_image: &mut dy
     Ok(())
 }
 
+/// *Blocking.* [`thumbnails`] that may be off by at most `slack` seconds. These always are exact.
+pub fn thumbnails_within(
+    path: &Path,
+    times: &[f64],
+    max_height: u32,
+    _slack: f64,
+    on_image: &mut dyn FnMut(usize, ThumbImage) -> bool,
+) -> Result<()> {
+    thumbnails(path, times, max_height, on_image)
+}
+
 /// Every frame of the first `seconds` in turn, squeezed into a square of `side` pixels.
 pub(crate) fn small_frames(path: &Path, side: u32, seconds: f64, on_frame: &mut dyn FnMut(f64, ThumbImage)) -> Result<()> {
     let info = probe(path)?;

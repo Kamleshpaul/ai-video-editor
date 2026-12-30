@@ -210,7 +210,7 @@ pub(crate) fn check_asset(a: &Asset) -> Result<(), EditError> {
 }
 
 pub(crate) fn is_solo_transition(kind: TransitionKind) -> bool {
-    matches!(kind, TransitionKind::DipToBlack | TransitionKind::Flash | TransitionKind::Zoom)
+    kind.stands_alone()
 }
 
 /// Drops transitions that require an immediately preceding adjacent clip whenever that cut no

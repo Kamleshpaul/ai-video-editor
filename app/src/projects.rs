@@ -152,6 +152,10 @@ impl AppState {
         self.playing = false;
         self.asset_posters.clear();
         self.clip_thumbs.clear();
+        self.filmstrip = Default::default();
+        self.trial = None;
+        self.timeline_x = 0.0;
+        self.copied.clear();
         self.waveforms.clear();
         self.transcription_progress.clear();
         self.pending_file_drops.clear();

@@ -13,7 +13,7 @@ fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     init_scene(&mut state);
     let spec = AppSpec {
         setup: Some(|s: &mut AppState, w| s.setup_runtime(w)),
-        poll: Some(|s: &mut AppState, secs, _| s.poll(secs)),
+        poll: Some(|s: &mut AppState, secs, tx| s.poll(secs) | s.follow_playhead(tx)),
         ..AppSpec::without_init("AI Video Editor Test", (1360.0, 860.0), views::view)
     };
     App::new(spec)
@@ -507,6 +507,7 @@ fn finder_drop_on_lane_records_target_track_and_frame() {
     let mut rt = test_runtime(scenes::populate_rich_project);
     rt.frame(0.016);
 
+    rt.frame(0.016);
     let drop_path = PathBuf::from("/tmp/sample_drop.mp4");
     let dst = lane_point_for_frame(&rt, "lane-v2", 240);
 
@@ -1319,4 +1320,232 @@ fn the_tracks_scroll_up_and_down_under_a_ruler_that_stays() {
     rt.pointer_up(x, y);
     rt.frame(0.016);
     assert!(rt.state.selected_clips.contains(&last.1));
+}
+
+/// What is under the pointer stays under it, and a click lands where it looks like it does.
+#[test]
+fn the_wheel_and_a_pinch_zoom_where_the_pointer_is() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips.clear();
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let view = rect_of(&rt, crate::hand::LANES);
+    let ruler = rect_of(&rt, "tl-ruler");
+    let x = view[0] + 500.0;
+    let under = |rt: &Runtime<AppState>| (rt.state.timeline_x + 500.0) / rt.state.zoom_ppf;
+    let turn = |ticks: f32, mods: Mods, y: f32| {
+        let mut ev = rune::WheelEvent::new(0.0, ticks * 20.0).mods(mods).precise(false);
+        (ev.x, ev.y) = (x, y);
+        ev.ticks = Some(ticks);
+        ev
+    };
+    let (frame, before) = (under(&rt), rt.state.zoom_ppf);
+
+    rt.pointer_move(x, view[1] + 60.0);
+    // Plain scrolling is left alone.
+    rt.wheel_event(turn(2.0, Mods::NONE, view[1] + 60.0));
+    rt.frame(0.016);
+    assert_eq!(rt.state.zoom_ppf, before);
+    for mods in [Mods::CMD, Mods { alt: true, ..Mods::NONE }] {
+        let was = rt.state.zoom_ppf;
+        rt.wheel_event(turn(2.0, mods, view[1] + 60.0));
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(rt.state.zoom_ppf > was * 1.3, "{mods:?}: {was} to {}", rt.state.zoom_ppf);
+        assert!((under(&rt) - frame).abs() < 1.0, "{} is not {frame}", under(&rt));
+    }
+    let mut pinch = rune::MagnifyEvent::new(0.5);
+    (pinch.x, pinch.y) = (x, view[1] + 60.0);
+    rt.magnify_event(pinch);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!((under(&rt) - frame).abs() < 1.0);
+    let (at, _) = lane_point_for_frame(&rt, "lane-v1", frame as i64);
+    assert!((at - x).abs() < rt.state.zoom_ppf as f32 + 1.0, "drawn at {at}, not {x}");
+
+    // Over the ruler nothing has to be held.
+    rt.pointer_move(x, ruler[1] + 10.0);
+    let was = rt.state.zoom_ppf;
+    rt.wheel_event(turn(-2.0, Mods::NONE, ruler[1] + 10.0));
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert!(rt.state.zoom_ppf < was);
+    assert!((under(&rt) - frame).abs() < 1.0);
+}
+
+fn transition_into(rt: &Runtime<AppState>, clip: &str) -> Option<ai_video_core::Transition> {
+    rt.state.history.project().clip(clip).unwrap().1.transition
+}
+
+#[test]
+fn a_transition_is_dropped_on_a_cut_changed_there_and_stretched() {
+    use ai_video_core::TransitionKind;
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips.clear();
+    let _ = rt.state.history.apply("clear", &[EditCommand::SetAllTransitions { transition: None }]);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let tab = centre(rect_of(&rt, "strip-tab-Transitions"));
+    click(&mut rt, tab);
+
+    // Anywhere near the cut will do.
+    let from = centre(rect_of(&rt, "look-Spin"));
+    let start = rt.state.history.project().clip("c2").unwrap().1.start;
+    let to = lane_point_for_frame(&rt, "lane-v1", start + 12);
+    let steps = rt.state.history.depth();
+    drag_pointer(&mut rt, from, to, 6);
+    assert!(rt.find("tl-drop-onto").is_some());
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    assert_eq!(transition_into(&rt, "c2").unwrap().kind, TransitionKind::Spin);
+    assert_eq!(rt.state.history.depth(), steps + 1);
+    assert_eq!(rt.state.playhead, start, "the preview shows it");
+
+    // Not on music.
+    let music = lane_point_for_frame(&rt, "lane-a1", start);
+    drag_pointer(&mut rt, from, music, 6);
+    rt.pointer_up(music.0, music.1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.history.depth(), steps + 1);
+    assert!(matches!(rt.state.timeline_drag, TimelineDrag::None));
+
+    let mark = centre(rect_of(&rt, "cut-c2"));
+    click(&mut rt, mark);
+    let blur = centre(rect_of(&rt, "cut-kind-Blur"));
+    click(&mut rt, blur);
+    assert_eq!(transition_into(&rt, "c2").unwrap().kind, TransitionKind::Blur);
+    rt.update(|s, _| {
+        s.context_menu = None;
+        s.zoom_ppf = 6.0;
+    });
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let was = transition_into(&rt, "c2").unwrap().frames;
+    let steps = rt.state.history.depth();
+    rt.state.selected_clips.clear();
+    let edge = centre(rect_of(&rt, "cut-r-c2"));
+    drag_pointer(&mut rt, edge, (edge.0 + 30.0, edge.1), 5);
+    assert_eq!(transition_into(&rt, "c2").unwrap().frames, was, "nothing is changed until it is let go");
+    rt.pointer_up(edge.0 + 30.0, edge.1);
+    rt.frame(0.016);
+    assert_eq!(transition_into(&rt, "c2").unwrap().frames, was + 10);
+    assert_eq!(rt.state.history.depth(), steps + 1);
+}
+
+#[test]
+fn an_effect_is_dropped_on_a_clip() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.strip = crate::hand::Strip::Effects;
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let from = centre(rect_of(&rt, "look-Glow"));
+    let to = centre(rect_of(&rt, "clip-c_ov1"));
+    drag_pointer(&mut rt, from, to, 6);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    let effects = &rt.state.history.project().clip("c_ov1").unwrap().1.effects;
+    assert_eq!(effects.iter().map(|e| e.kind).collect::<Vec<_>>(), [ai_video_core::EffectKind::Glow]);
+}
+
+#[test]
+fn a_trim_shows_as_it_is_dragged_and_can_be_given_up() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips.clear();
+    rt.state.snap_enabled = false;
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let steps = rt.state.history.depth();
+    let before = rect_of(&rt, "clip-c1");
+    let next = rect_of(&rt, "clip-c2");
+    // Below the mark on the cut.
+    let edge = centre(rect_of(&rt, "trim-r-c1"));
+    let edge = (edge.0, edge.1 + 13.0);
+    let to = (edge.0 - 60.0, edge.1);
+    drag_pointer(&mut rt, edge, to, 6);
+    let during = rect_of(&rt, "clip-c1");
+    assert!((before[2] - during[2] - 60.0).abs() < 3.0, "{before:?} {during:?}");
+    assert!((next[0] - rect_of(&rt, "clip-c2")[0] - 60.0).abs() < 3.0, "the story closes up");
+    assert_eq!(rt.state.history.depth(), steps);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.history.depth(), steps + 1);
+    assert!((rect_of(&rt, "clip-c1")[2] - during[2]).abs() < 1.0);
+    assert!(rt.state.trial.is_none());
+}
+
+#[test]
+fn copies_and_cuts_from_the_keyboard() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let press = |rt: &mut Runtime<AppState>, key: Key, mods: Mods| {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.016);
+    };
+    let text = |t: &str| Key::Text(t.into());
+    let titles = |rt: &Runtime<AppState>| rt.state.history.project().tracks.iter().filter(|t| t.id.starts_with('t')).map(|t| t.clips.len()).sum::<usize>();
+    let had = titles(&rt);
+    rt.state.selected_clips = vec!["c_t1".into()];
+    press(&mut rt, Key::Command('c'), Mods::CMD);
+    rt.state.seek(200);
+    press(&mut rt, Key::Command('v'), Mods::CMD);
+    assert_eq!(titles(&rt), had + 1);
+    let copy = rt.state.selected_clip().unwrap();
+    assert_eq!(copy.start, 200);
+    press(&mut rt, Key::Command('d'), Mods::CMD);
+    assert_eq!(titles(&rt), had + 2);
+
+    // Q keeps what is after the playhead, and the playhead stays on the same picture.
+    rt.state.selected_clips.clear();
+    let was = v1_duration(&rt);
+    rt.state.seek(50);
+    press(&mut rt, text("q"), Mods::NONE);
+    assert_eq!(v1_duration(&rt), was - 50);
+    assert_eq!(rt.state.playhead, 0);
+    press(&mut rt, Key::Down, Mods::NONE);
+    assert!(rt.state.playhead > 0);
+    press(&mut rt, Key::Up, Mods::NONE);
+    assert_eq!(rt.state.playhead, 0);
+}
+
+fn click(rt: &mut Runtime<AppState>, (x, y): (f32, f32)) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.frame(0.016);
+}
+
+/// Zoomed in on a real file, every picture is the one from its own moment.
+#[test]
+#[ignore = "needs a video: AIVIDEO_SAMPLE=clip.mp4"]
+fn live_zooming_in_loads_closer_pictures() {
+    let path = PathBuf::from(std::env::var("AIVIDEO_SAMPLE").unwrap());
+    let mut rt = test_runtime(|_| {});
+    rt.frame(0.016);
+    rt.update(|s, _| s.import_paths(std::slice::from_ref(&path)));
+    let wait = |rt: &mut Runtime<AppState>, done: &dyn Fn(&AppState) -> bool| {
+        for i in 0..200 {
+            rt.frame(0.05);
+            if done(&rt.state) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(i < 199, "still waiting");
+        }
+    };
+    wait(&mut rt, &|s| s.clip_thumbs.values().next().is_some_and(|t| t.len() >= 16));
+    rt.update(|s, _| s.zoom_ppf = 54.0);
+    let asset = rt.state.history.project().assets[0].id.clone();
+    let tile = 1.0 / 30.0;
+    let pictures = |rt: &Runtime<AppState>| [0.4f64, 0.6].map(|at| rt.state.picture_at(&asset, at, tile).map(|p| format!("{p:?}")));
+    let [a, b] = pictures(&rt);
+    assert_eq!(a, b, "at first the same one does for both");
+    wait(&mut rt, &|_| true);
+    for _ in 0..60 {
+        rt.frame(0.05);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let [a, b] = pictures(&rt);
+    assert_ne!(a, b);
+    assert!(a.is_some() && b.is_some());
 }
