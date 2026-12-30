@@ -16,7 +16,7 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
 name = "ai-video-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ai-video-core",
  "getrandom",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "ai-video-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "ai-video-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ai-video-agent",
  "ai-video-core",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "ai-video-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ai-video-core",
  "block2",
