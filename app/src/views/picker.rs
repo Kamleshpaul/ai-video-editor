@@ -1,7 +1,7 @@
-//! The model picker: one list, grouped by AI app. The model in use opens up to show how hard it
-//! thinks, so model, version and effort are read in one place.
+//! The model picker: an icon for each AI down the side, its models beside it. The model in use
+//! opens up to show how hard it thinks, so model, version and effort are read in one place.
 
-use crate::ai::{PickerGroup, PickerRow};
+use crate::ai::{PickerGroup, PickerRow, PickerTab};
 use crate::state::AppState;
 use crate::theme::{T3VideoTokens, brands, icons, mono_style};
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
@@ -82,23 +82,33 @@ fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let mut list = col()
         .key("picker-models")
         .w_full()
-        .max_h(420.0)
+        .grow(1.0)
+        .min_h(0.0)
         .px(8.0)
+        .pt(6.0)
         .pb(8.0)
         .gap(2.0)
         .scroll(ScrollSpec { stick_bottom: false });
     if groups.is_empty() {
-        let note = if s.detecting_agents { "Looking for your models…" } else { "No model matches that." };
-        list = list.child(text(note).font(k.ty.ui_compact).color(t.text_muted).px(8.0).py(12.0));
+        let note = if !s.picker.search.text.trim().is_empty() {
+            "No model matches that."
+        } else if s.detecting_agents {
+            "Looking for your models…"
+        } else {
+            "Press the star beside a model to keep it here."
+        };
+        list = list.child(text(note).font(k.ty.ui_compact).color(t.text_muted).wrap().px(8.0).py(12.0));
     }
     let mut index = 0;
     for group in &groups {
-        list = list.child(group_header(group, k, t));
+        if s.picker.tab != PickerTab::Favorites || !s.picker.search.text.trim().is_empty() {
+            list = list.child(group_header(group, t));
+        }
         for item in &group.rows {
             list = list.child(if s.is_current(*item) {
-                current_model(s, index, *item, t)
+                current_model(s, index, *item, k, t)
             } else {
-                model_row(index, *item, k, t)
+                model_row(s, index, *item, k, t)
             });
             index += 1;
         }
@@ -124,9 +134,38 @@ fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
             .child(link("picker-more", "Show older models").on_press(|st: &mut AppState| st.picker.show_older = true));
     }
 
-    col()
+    let search = row()
+        .w_full()
+        .h(42.0)
+        .px(16.0)
+        .gap(4.0)
+        .center_y()
+        .child(icon(&icons::SEARCH, 13.0).color(t.text_muted))
+        .child(
+            TextInput::new(&s.picker.search)
+                .label("Search models")
+                .placeholder("Search models…")
+                .plain()
+                .on_edit(|st: &mut AppState| &mut st.picker.search)
+                .on_submit(|st: &mut AppState, _| st.choose_picker_row(0))
+                .build(k)
+                .key(SEARCH_KEY)
+                .grow(1.0),
+        );
+    let models = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(search)
+        .child(super::h_rule("picker-search-rule", t))
+        .child(list)
+        .child(super::h_rule("picker-footer-rule", t))
+        .child(footer);
+
+    row()
         .key("agent-picker-menu")
-        .w(348.0)
+        .w(404.0)
+        .h(440.0)
         .radius(12.0)
         .clip_rounded(12.0)
         .fill(k.c.layer_02)
@@ -139,28 +178,52 @@ fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
             color: Color::srgba(0x00000055),
             inset: false,
         })
-        .child(
-            row().w_full().h(42.0).px(16.0).gap(4.0).center_y().child(icon(&icons::SEARCH, 13.0).color(t.text_muted)).child(
-                TextInput::new(&s.picker.search)
-                    .label("Search models")
-                    .placeholder("Find a model")
-                    .plain()
-                    .on_edit(|st: &mut AppState| &mut st.picker.search)
-                    .on_submit(|st: &mut AppState, _| st.choose_picker_row(0))
-                    .build(k)
-                    .key(SEARCH_KEY)
-                    .grow(1.0),
-            ),
-        )
-        .child(super::h_rule("picker-search-rule", t))
-        .child(list)
-        .child(super::h_rule("picker-footer-rule", t))
-        .child(footer)
+        .child(rail(s, k, t))
+        .child(super::v_rule("picker-rail-rule", t))
+        .child(models)
+}
+
+/// Favourites, then every AI that can be used.
+fn rail(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    let button = |key: String, label: &'static str, tab: PickerTab, mark: El| {
+        let active = s.picker.tab == tab && s.picker.search.text.trim().is_empty();
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .w(44.0)
+            .h(40.0)
+            .radius(8.0)
+            .center_y()
+            .hover(k.c.hover)
+            .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                st.show_picker_tab(tab);
+                tx.focus(SEARCH_KEY, false);
+            })
+            .child(el().w(4.0))
+            .child(el().grow(1.0).center().child(mark))
+            .child(el().w(3.0).h(20.0).radius(1.5).fill(if active { t.accent } else { Color::TRANSPARENT }))
+            .child(el().w(1.0))
+    };
+    let star = icon(&icons::STAR_FILLED, 18.0).color(t.text_primary);
+    let mut rail = col()
+        .w(52.0)
+        .h_full()
+        .py(6.0)
+        .gap(4.0)
+        .items_center()
+        .fill(t.surface_panel)
+        .child(button("picker-tab-favorites".into(), "Favorites", PickerTab::Favorites, star))
+        .child(el().w(32.0).h(1.0).fill(t.border_hairline));
+    for agent in s.detected_agents.iter().filter(|a| a.ready()) {
+        let tab = PickerTab::Agent(agent.kind);
+        rail = rail.child(button(format!("picker-tab-{:?}", agent.kind), agent.label, tab, brand(agent.kind, 19.0, t)));
+    }
+    rail
 }
 
 /// "Claude Code 2.1.358 … Claude Pro": whose models follow, and which account pays for them.
-/// A long group folds when its header is pressed.
-fn group_header(group: &PickerGroup<'_>, k: &Kit, t: T3VideoTokens) -> El {
+fn group_header(group: &PickerGroup<'_>, t: T3VideoTokens) -> El {
     let agent = group.agent;
     let version = agent.version.as_deref().and_then(|v| v.split_whitespace().find(|w| w.contains('.')));
     // A provider's own name doesn't say which app it comes through.
@@ -171,35 +234,38 @@ fn group_header(group: &PickerGroup<'_>, k: &Kit, t: T3VideoTokens) -> El {
     };
     let mut header = row()
         .w_full()
-        .h(32.0)
-        .mt(4.0)
-        .px(8.0)
+        .h(28.0)
+        .px(10.0)
         .gap(6.0)
-        .radius(7.0)
         .center_y()
-        .child(brand(agent.kind, 13.0, t))
         .child(text(group.name.to_string()).font(TextStyle::new(11.5, 550.0)).color(t.text_secondary))
         .child(text(about).font(SMALL).color(t.text_muted))
         .child(el().grow(1.0));
     if let Some(plan) = &agent.plan {
         header = header.child(text(plan.clone()).font(SMALL).color(t.text_muted));
     }
-    if group.foldable {
-        let (kind, name) = (agent.kind, group.name.to_string());
-        let arrow = if group.open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
-        header = header
-            .key(format!("picker-group-{}", group.name))
-            .role("button")
-            .label(format!("{} {}, {} models", if group.open { "Hide" } else { "Show" }, group.name, group.count))
-            .hover(k.c.hover)
-            .on_press(move |st: &mut AppState| st.fold_group(kind, &name))
-            .child(text(group.count.to_string()).font(SMALL).color(t.text_muted))
-            .child(icon(arrow, 11.0).color(t.text_muted));
-    }
     header
 }
 
-fn model_row(index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
+fn star(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
+    let (kind, id) = (item.agent.kind, item.model_id().unwrap_or_default());
+    let starred = s.is_favorite(kind, &id);
+    el().key(format!("picker-star-{index}"))
+        .role("button")
+        .label(if starred { "Remove from favorites" } else { "Add to favorites" })
+        .size(22.0, 22.0)
+        .radius(5.0)
+        .center()
+        .hover(k.c.hover)
+        .on_press(move |st: &mut AppState| st.toggle_favorite(kind, &id))
+        .child(if starred {
+            icon(&icons::STAR_FILLED, 12.0).color(t.warning)
+        } else {
+            icon(&icons::STAR, 12.0).color(t.text_muted)
+        })
+}
+
+fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
     let kind = item.agent.kind;
     let id = item.model_id();
     let label = item.label();
@@ -208,15 +274,16 @@ fn model_row(index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El
         .role("button")
         .label(label.clone())
         .w_full()
-        .h(32.0)
+        .h(34.0)
         .px(10.0)
         .gap(8.0)
         .radius(7.0)
         .center_y()
-        .justify_between()
         .hover(k.c.hover)
         .on_press(move |st: &mut AppState| st.choose_model(kind, id.clone()))
-        .child(text(label).font(LABEL).color(t.text_primary).truncate());
+        .child(brand(kind, 14.0, t))
+        .child(text(label).font(LABEL).color(t.text_primary).truncate().grow(1.0).min_w(0.0))
+        .child(star(s, index, item, k, t));
     if index < 9 {
         line = line.child(text(format!("⌘{}", index + 1)).font(mono_style(10.5)).color(t.text_muted));
     }
@@ -224,7 +291,7 @@ fn model_row(index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El
 }
 
 /// The model in use, with its effort as a row of steps filled up to the chosen one.
-fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, t: T3VideoTokens) -> El {
+fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
     let efforts = item.model.map_or(&[][..], |m| &m.efforts);
     let chosen = efforts.iter().position(|e| s.settings.effort.as_deref() == Some(e.id.as_str()));
     let mut card = col()
@@ -240,9 +307,11 @@ fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, t: T3VideoToke
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .justify_between()
+                .child(brand(item.agent.kind, 14.0, t))
                 .child(text(item.label()).font(TextStyle::new(13.0, 600.0)).color(t.text_primary).truncate())
-                .child(icon(&icons::CHECK, 12.0).color(t.accent_text)),
+                .child(icon(&icons::CHECK, 12.0).color(t.accent_text))
+                .child(el().grow(1.0))
+                .child(star(s, index, item, k, t)),
         );
     if efforts.is_empty() {
         return card;

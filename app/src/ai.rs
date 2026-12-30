@@ -19,27 +19,29 @@ pub struct Settings {
     pub agent: Option<AgentKind>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Starred models.
+    pub favorites: Vec<(AgentKind, String)>,
+}
+
+/// What the icons down the side of the picker choose between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PickerTab {
+    #[default]
+    Favorites,
+    Agent(AgentKind),
 }
 
 #[derive(Default)]
 pub struct Picker {
+    pub tab: PickerTab,
     pub search: TextEdit,
     pub show_older: bool,
-    /// Long groups that are folded away.
-    pub folded: Vec<(AgentKind, String)>,
 }
-
-/// More models than this and a group can be folded.
-const LONG_GROUP: usize = 6;
 
 /// One agent's models, or those of one provider inside it.
 pub struct PickerGroup<'a> {
     pub agent: &'a AgentInfo,
     pub name: &'a str,
-    pub count: usize,
-    pub foldable: bool,
-    pub open: bool,
-    /// Empty while folded.
     pub rows: Vec<PickerRow<'a>>,
 }
 
@@ -61,6 +63,7 @@ impl<'a> PickerRow<'a> {
 
     pub fn label(&self) -> String {
         match self.model {
+            Some(m) if self.agent.kind == AgentKind::Claude => format!("Claude {}", m.label),
             Some(m) => m.label.clone(),
             None => format!("{} default", self.agent.label),
         }
@@ -109,11 +112,6 @@ impl AppState {
             self.settings.model = self.current_agent().and_then(|a| a.models.first()).map(|m| m.id.clone());
         }
         self.settle_effort();
-        if self.agent_picker_open {
-            let search = std::mem::take(&mut self.picker.search);
-            self.open_picker();
-            self.picker.search = search;
-        }
     }
 
     /// Keeps the effort if the model has it, else falls back to the model's own middle setting.
@@ -160,25 +158,26 @@ impl AppState {
     }
 
     pub fn open_picker(&mut self) {
-        self.picker = Picker::default();
+        let tab = self.current_agent().map_or(PickerTab::Favorites, |a| PickerTab::Agent(a.kind));
+        self.picker = Picker { tab, ..Picker::default() };
         self.agent_picker_open = true;
-        // Only the group in use starts open; it stays as it is while choosing.
-        let folded = self
-            .picker_groups()
-            .0
-            .iter()
-            .filter(|g| g.foldable && !g.rows.iter().any(|r| self.is_current(*r)))
-            .map(|g| (g.agent.kind, g.name.to_string()))
-            .collect();
-        self.picker.folded = folded;
     }
 
-    pub fn fold_group(&mut self, kind: AgentKind, name: &str) {
-        let folded = &mut self.picker.folded;
-        match folded.iter().position(|(k, n)| *k == kind && n == name) {
-            Some(i) => drop(folded.remove(i)),
-            None => folded.push((kind, name.to_string())),
+    pub fn show_picker_tab(&mut self, tab: PickerTab) {
+        self.picker = Picker { tab, ..Picker::default() };
+    }
+
+    pub fn is_favorite(&self, kind: AgentKind, model: &str) -> bool {
+        self.settings.favorites.iter().any(|(k, m)| *k == kind && m == model)
+    }
+
+    pub fn toggle_favorite(&mut self, kind: AgentKind, model: &str) {
+        if self.is_favorite(kind, model) {
+            self.settings.favorites.retain(|(k, m)| !(*k == kind && m == model));
+        } else {
+            self.settings.favorites.push((kind, model.to_string()));
         }
+        self.save_settings();
     }
 
     /// The rows that show, in order: what ⌘1 to ⌘9 choose from.
@@ -197,14 +196,21 @@ impl AppState {
             let models = agent.models.iter().map(Some).chain(agent.models.is_empty().then_some(None));
             for model in models {
                 let row = PickerRow { agent, model };
+                let id = model.map_or("", |m| m.id.as_str());
+                // A search looks everywhere, not just under the open tab.
                 if words.is_empty() {
-                    if model.is_some_and(|m| m.older) && !self.picker.show_older && !self.is_current(row) {
+                    match self.picker.tab {
+                        PickerTab::Agent(kind) if kind != agent.kind => continue,
+                        PickerTab::Favorites if !self.is_favorite(agent.kind, id) => continue,
+                        _ => {}
+                    }
+                    let starred = self.picker.tab == PickerTab::Favorites;
+                    if !starred && model.is_some_and(|m| m.older) && !self.picker.show_older && !self.is_current(row) {
                         hidden = true;
                         continue;
                     }
                 } else {
-                    let id = model.map_or("", |m| m.id.as_str());
-                    let haystack = format!("{} {} {id}", row.label(), row.group()).to_lowercase();
+                    let haystack = format!("{} {} {} {id}", row.label(), row.group(), agent.label).to_lowercase();
                     if !words.iter().all(|w| haystack.contains(w)) {
                         continue;
                     }
@@ -212,26 +218,8 @@ impl AppState {
                 let name = row.group();
                 match groups.iter_mut().find(|g| g.agent.kind == agent.kind && g.name == name) {
                     Some(group) => group.rows.push(row),
-                    None => groups.push(PickerGroup {
-                        agent,
-                        name,
-                        count: 0,
-                        foldable: false,
-                        open: true,
-                        rows: vec![row],
-                    }),
+                    None => groups.push(PickerGroup { agent, name, rows: vec![row] }),
                 }
-            }
-        }
-        for group in &mut groups {
-            group.count = group.rows.len();
-            // Searching shows every match.
-            group.foldable = words.is_empty()
-                && group.rows.iter().filter(|r| r.model.is_some_and(|m| !m.older)).count() > LONG_GROUP;
-            group.open = !group.foldable
-                || !self.picker.folded.iter().any(|(k, n)| *k == group.agent.kind && n == group.name);
-            if !group.open {
-                group.rows.clear();
             }
         }
         (groups, hidden)

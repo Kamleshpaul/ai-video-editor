@@ -110,10 +110,22 @@ pub enum ExportPhase {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportPreset {
+    Reels,
+    Shorts,
+    TikTok,
+    Custom,
+}
+
+impl ExportPreset {
+    pub const ALL: [Self; 4] = [Self::Reels, Self::Shorts, Self::TikTok, Self::Custom];
+}
+
 pub struct ExportState {
     pub open: bool,
     pub phase: ExportPhase,
-    pub more: bool,
+    pub preset: ExportPreset,
     pub filename: TextEdit,
     pub folder: PathBuf,
     pub short_side: u32,
@@ -139,7 +151,7 @@ impl ExportState {
         Self {
             open: false,
             phase: ExportPhase::Configure,
-            more: false,
+            preset: ExportPreset::Reels,
             filename: TextEdit::new(format!("{name}.mp4")),
             folder: dir,
             short_side: 1080,
@@ -161,6 +173,16 @@ impl ExportState {
             raw.push_str(".mp4");
         }
         self.folder.join(raw)
+    }
+
+    /// The platforms all take the same file; Custom starts from it and shows every setting.
+    pub fn apply_preset(&mut self, preset: ExportPreset) {
+        self.preset = preset;
+        if preset != ExportPreset::Custom {
+            self.short_side = 1080;
+            self.fps = 30;
+            self.codec = ExportCodec::H264;
+        }
     }
 
     /// Never writes over an earlier export: "reel.mp4", then "reel 2.mp4".

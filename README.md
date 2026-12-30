@@ -1,12 +1,45 @@
-# T3 Video Editor
+<p align="center">
+  <img src="assets/icon.png" width="128" alt="T3 Video Editor icon">
+</p>
 
-A video editor for macOS that you talk to. Drop in your clips, say what you want, and export a
-reel. Written in Rust with [Rune](https://github.com/anomalyco/rune) and Apple's own media
-frameworks. No ffmpeg, no web view.
+<h1 align="center">T3 Video Editor</h1>
 
-## Run it
+<p align="center">
+  A video editor for Mac that you talk to.<br>
+  Drop in your clips, say what you want, and export a reel.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Kamleshpaul/t3video/actions/workflows/ci.yml"><img src="https://github.com/Kamleshpaul/t3video/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue.svg" alt="MIT licence"></a>
+</p>
+
+![Choosing footage, a style and a length](assets/screenshots/start.png)
+
+- **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Gemini and others.
+- **Copy a look you like.** Drop in reference videos, or pick one of eight ready-made styles.
+- **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
+- **Stay in control.** There's a full timeline, and everything the AI does can be undone.
+- **Export for Reels, Shorts and TikTok.**
+
+![Comments on the timeline, ready for the AI to fix](assets/screenshots/comments.png)
+
+## Install
+
+You need a Mac with Apple silicon and macOS 14 or later.
+
+1. Download the zip from [Releases](https://github.com/Kamleshpaul/t3video/releases) and open it.
+2. Move T3 Video Editor to your Applications folder and open it.
+3. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
+   Privacy & Security, and press "Open Anyway".
+
+## Build it yourself
+
+You need Xcode's command line tools and [Rust](https://rustup.rs) 1.99 or later.
 
 ```sh
+git clone https://github.com/Kamleshpaul/t3video.git
+cd t3video
 cargo run --release -p t3-video-editor -- bundle --out dist
 open "dist/T3 Video Editor.app"
 ```
@@ -46,7 +79,16 @@ t3-video-editor frame reel.t3video --at 3 -o still.png
 t3-video-editor export reel.t3video -o reel.mp4 --size 1080
 ```
 
-Run `t3-video-editor help` for the rest. Rules for working on the code are in [AGENTS.md](AGENTS.md).
+Run `t3-video-editor help` for the rest. In the installed app it is at
+`/Applications/T3 Video Editor.app/Contents/MacOS/t3-video-editor`.
 
-Some AI app logos come from [T3 Code](https://github.com/pingdotgg/t3code) (MIT). This is not an
-official T3 product.
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). It's written in Rust with
+[Rune](https://github.com/anomalyco/rune) and Apple's own media frameworks, with no ffmpeg and no
+web view.
+
+## Licence
+
+[MIT](LICENSE). Some AI app logos come from [T3 Code](https://github.com/pingdotgg/t3code); see
+[third-party notices](THIRD_PARTY_NOTICES.md). This is not an official T3 product.

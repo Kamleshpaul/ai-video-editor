@@ -181,11 +181,15 @@ fn export_window_sets_quality_and_never_overwrites() {
     let mut rt = test_runtime(scenes::populate_rich_project);
     rt.state.export.open = true;
     rt.frame(0.016);
-    rt.click("export-quality-2160");
-    assert_eq!(rt.state.export.short_side, 2160);
-    rt.click("export-more");
+    let shows = |rt: &Runtime<AppState>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    assert!(!shows(&rt, "export-quality-2160"), "a platform needs no settings");
+    rt.click("export-presets-Custom");
     rt.frame(0.016);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("export-fps")));
+    rt.click("export-quality-2160");
+    rt.click("export-fps-60");
+    assert_eq!((rt.state.export.short_side, rt.state.export.fps), (2160, 60));
+    rt.click("export-presets-Shorts");
+    assert_eq!((rt.state.export.short_side, rt.state.export.fps), (1080, 30));
 
     let dir = temp_dir("export");
     rt.state.export.folder = dir.clone();
@@ -756,16 +760,14 @@ fn the_model_choice_is_kept_and_always_named() {
 }
 
 #[test]
-fn picker_lists_searches_and_takes_shortcuts() {
+fn picker_groups_by_ai_searches_and_takes_shortcuts() {
     let labels = |s: &AppState| -> Vec<String> { s.picker_rows().0.iter().map(|r| r.label()).collect() };
-    let mut rt = test_runtime(|s| {
-        scenes::populate_rich_project(s);
-        s.open_picker();
-    });
+    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "model-picker").unwrap().1);
     rt.frame(0.016);
-    assert_eq!(labels(&rt.state), ["Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5", "Gemini Helium"]);
+    let newest = ["Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Fable 5.2", "Claude Haiku 5.5"];
+    assert_eq!(labels(&rt.state), newest, "it opens on the AI in use");
     rt.click("picker-more");
-    assert!(labels(&rt.state).contains(&"Opus 5.5".to_string()));
+    assert_eq!(labels(&rt.state).last().unwrap(), "Claude Opus 5.5");
 
     rt.key(KeyEvent { key: Key::Command('2'), mods: Mods { cmd: true, ..Mods::default() } });
     rt.frame(0.016);
@@ -773,38 +775,21 @@ fn picker_lists_searches_and_takes_shortcuts() {
     rt.click("effort-max");
     assert_eq!(rt.state.current_model_label().as_deref(), Some("Sonnet 5.6 Max"));
 
-    // Searching finds older versions too.
-    rt.state.picker.show_older = false;
+    // Looking at another AI, or starring, chooses nothing.
+    rt.click("picker-tab-OpenCode");
+    rt.frame(0.016);
+    let groups: Vec<_> = rt.state.picker_groups().0.iter().map(|g| (g.name.to_string(), g.rows.len())).collect();
+    assert_eq!(groups, [("OpenCode Go".to_string(), 34), ("OpenCode Zen".to_string(), 9)]);
+    rt.click("picker-star-0");
+    rt.click("picker-tab-favorites");
+    assert_eq!(labels(&rt.state), ["Claude Sonnet 5.6", "Model 1"]);
+    assert_eq!(rt.state.current_model_label().as_deref(), Some("Sonnet 5.6 Max"));
+
+    // A search looks everywhere, older versions included.
     rt.state.picker.search = rune::TextEdit::new("opus 5.5");
-    assert_eq!(labels(&rt.state), ["Opus 5.5"]);
+    assert_eq!(labels(&rt.state), ["Claude Opus 5.5"]);
     rt.state.picker.search = rune::TextEdit::new("helium");
     assert_eq!(labels(&rt.state), ["Gemini Helium"]);
-}
-
-#[test]
-fn long_groups_fold_and_the_one_in_use_starts_open() {
-    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "model-picker").unwrap().1);
-    rt.frame(0.016);
-    let open = |s: &AppState| -> Vec<(String, usize, bool)> {
-        s.picker_groups().0.iter().map(|g| (g.name.to_string(), g.count, g.open)).collect()
-    };
-    let go = |open| ("OpenCode Go".to_string(), 34, open);
-    assert!(open(&rt.state).contains(&go(false)));
-    assert!(open(&rt.state).contains(&("Claude Code".to_string(), 4, true)));
-    rt.click("picker-group-OpenCode Go");
-    rt.frame(0.016);
-    assert!(open(&rt.state).contains(&go(true)));
-
-    // Choosing elsewhere doesn't fold the list under the pointer; opening the picker again does.
-    rt.state.choose_model(t3_video_agent::AgentKind::OpenCode, Some("OpenCode Zen/3".into()));
-    assert!(open(&rt.state).contains(&go(true)));
-    rt.state.open_picker();
-    assert!(open(&rt.state).contains(&go(false)));
-    assert!(open(&rt.state).contains(&("OpenCode Zen".to_string(), 9, true)));
-
-    // A search looks inside folded groups.
-    rt.state.picker.search = rune::TextEdit::new("go model 34");
-    assert_eq!(rt.state.picker_rows().0.len(), 1);
 }
 
 #[test]

@@ -1,0 +1,55 @@
+name: Release
+
+# Publish a release on GitHub with a tag like v0.2.0. This builds the app with that version and
+# attaches it to the release.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  mac:
+    name: Build the Mac app
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - name: Use the version from the tag
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag must look like v1.2.3, but it is '$TAG'."
+            exit 1
+          fi
+          VERSION="$version" perl -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/' Cargo.toml
+          grep -qF "version = \"$version\"" Cargo.toml
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo run --release -p t3-video-editor -- bundle --out dist
+      - name: Check and zip
+        run: |
+          app="dist/T3 Video Editor.app"
+          codesign --verify --deep --strict "$app"
+          built="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+          test "$built" = "${VERSION%%-*}"
+          cd dist
+          zip="T3-Video-Editor-$VERSION-mac-arm64.zip"
+          ditto -c -k --keepParent "T3 Video Editor.app" "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber

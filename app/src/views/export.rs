@@ -1,6 +1,6 @@
 //! The export window: what comes out and where it goes, progress, then what to do with the file.
 
-use crate::state::{AppState, ExportPhase, format_secs};
+use crate::state::{AppState, ExportPhase, ExportPreset, format_secs};
 use crate::theme::{T3VideoTokens, icons, mono_style};
 use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
@@ -26,9 +26,11 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
                 .w_full()
                 .gap(18.0)
                 .child(summary(s, k, t))
-                .child(field_row("Quality", quality_cards(s, k, t), k, t))
-                .child(field_row("Save to", save_to(s, k, t), k, t))
-                .child(more_options(s, k, t));
+                .child(platforms(s, k, t));
+            if s.export.preset == ExportPreset::Custom {
+                form = form.child(field_row("Quality", quality_cards(s, k, t), k, t)).child(fine_settings(s, k, t));
+            }
+            form = form.child(field_row("Save to", save_to(s, k, t), k, t));
             if let Some(err) = &s.export.error {
                 form = form.child(text(err.clone()).font(k.ty.small).color(t.danger).wrap());
             }
@@ -273,44 +275,47 @@ fn save_to(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         )
 }
 
-fn more_options(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
-    let arrow = if s.export.more { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
-    let toggle = row().child(
-        row()
-            .key("export-more")
-            .role("button")
-            .label("More options")
-            .h(22.0)
-            .gap(5.0)
-            .center_y()
-            .on_press(|st: &mut AppState| st.export.more = !st.export.more)
-            .child(icon(arrow, 11.0).color(t.text_muted))
-            .child(text("More options").font(TextStyle::new(12.0, 500.0)).color(t.text_secondary)),
-    );
-    let mut more = col().w_full().gap(12.0).child(toggle);
-    if s.export.more {
-        const RATES: [u32; 3] = [24, 30, 60];
-        let rate = RATES.iter().position(|r| *r == s.export.fps).unwrap_or(1);
-        let rates = export_pills("export-fps", &["24", "30", "60"], rate, k, t, |st, i| st.export.fps = RATES[i]);
-        let hevc = s.export.codec == ExportCodec::Hevc;
-        let codec = export_pills("export-codec", &["H.264", "HEVC"], usize::from(hevc), k, t, |st, i| {
-            st.export.codec = if i == 1 { ExportCodec::Hevc } else { ExportCodec::H264 };
-        });
-        more = more
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(col().grow(1.0).w(0.0).child(field_row("Frames per second", rates, k, t)))
-                    .child(col().grow(1.0).w(0.0).child(field_row("Format", codec, k, t))),
-            )
-            .child(
-                text("H.264 plays everywhere. HEVC makes smaller files for newer devices.")
-                    .font(TextStyle::new(11.5, 400.0))
-                    .color(t.text_muted),
-            );
+fn platforms(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    let chosen = ExportPreset::ALL.iter().position(|p| *p == s.export.preset).unwrap_or(0);
+    let tabs = export_pills("export-presets", &["Reels", "Shorts", "TikTok", "Custom"], chosen, k, t, |st, i| {
+        st.export.apply_preset(ExportPreset::ALL[i]);
+    });
+    let canvas = s.history.project().canvas;
+    let mut part = col().w_full().gap(8.0).child(tabs);
+    if s.export.preset != ExportPreset::Custom && canvas.width >= canvas.height {
+        part = part.child(
+            text("This is made for upright video. Yours isn't: change its shape at the top of the window.")
+                .font(TextStyle::new(11.5, 400.0).lh(16.0))
+                .color(t.warning)
+                .wrap(),
+        );
     }
-    more
+    part
+}
+
+fn fine_settings(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    const RATES: [u32; 3] = [24, 30, 60];
+    let rate = RATES.iter().position(|r| *r == s.export.fps).unwrap_or(1);
+    let rates = export_pills("export-fps", &["24", "30", "60"], rate, k, t, |st, i| st.export.fps = RATES[i]);
+    let hevc = s.export.codec == ExportCodec::Hevc;
+    let codec = export_pills("export-codec", &["H.264", "HEVC"], usize::from(hevc), k, t, |st, i| {
+        st.export.codec = if i == 1 { ExportCodec::Hevc } else { ExportCodec::H264 };
+    });
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(col().grow(1.0).w(0.0).child(field_row("Frames per second", rates, k, t)))
+                .child(col().grow(1.0).w(0.0).child(field_row("Format", codec, k, t))),
+        )
+        .child(
+            text("H.264 plays everywhere. HEVC makes smaller files for newer devices.")
+                .font(TextStyle::new(11.5, 400.0))
+                .color(t.text_muted),
+        )
 }
 
 /// "~/Movies" rather than the whole way from the root.
@@ -332,7 +337,7 @@ fn export_pills(
     row()
         .key(key)
         .w_full()
-        .h(28.0)
+        .h(32.0)
         .padding(2.0)
         .gap(2.0)
         .radius(7.0)
@@ -342,6 +347,7 @@ fn export_pills(
             let active = active_idx == i;
             let cb = on_pick.clone();
             row()
+                .key(format!("{key}-{lbl}"))
                 .role("button")
                 .label(*lbl)
                 .grow(1.0)

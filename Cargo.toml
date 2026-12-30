@@ -6,6 +6,8 @@ members = ["crates/*", "app"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Kamleshpaul/t3video"
+rust-version = "1.99"
 
 [workspace.dependencies]
 t3-video-core = { path = "crates/t3-video-core" }

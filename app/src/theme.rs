@@ -343,6 +343,18 @@ pub mod icons {
         body: r#"<path d="M4 3V8.2A4 4 0 0 0 12 8.2V3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M2.8 5.5H5.2M10.8 5.5H13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
     };
 
+    pub static STAR: Icon = Icon {
+        name: "t3video-star",
+        view: 16.0,
+        body: r#"<path d="M8 1.9L9.85 5.75L14.1 6.3L11 9.25L11.75 13.45L8 11.4L4.25 13.45L5 9.25L1.9 6.3L6.15 5.75Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+    };
+
+    pub static STAR_FILLED: Icon = Icon {
+        name: "t3video-star-filled",
+        view: 16.0,
+        body: r#"<path d="M8 1.9L9.85 5.75L14.1 6.3L11 9.25L11.75 13.45L8 11.4L4.25 13.45L5 9.25L1.9 6.3L6.15 5.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+    };
+
     pub static CHEVRON_RIGHT: Icon = Icon {
         name: "t3video-chevron-right",
         view: 16.0,

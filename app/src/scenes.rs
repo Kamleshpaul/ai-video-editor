@@ -25,6 +25,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("transcript", scene_transcript),
     ("agent-working", scene_agent_working),
     ("export-sheet", scene_export_sheet),
+    ("export-custom", scene_export_custom),
     ("exporting", scene_exporting),
     ("dragging", scene_dragging),
     ("start", scene_start),
@@ -98,6 +99,7 @@ fn scene_model_picker(s: &mut AppState) {
         };
         opencode.models = (1..=34).map(|i| model("OpenCode Go", i)).chain((1..=9).map(|i| model("OpenCode Zen", i))).collect();
     }
+    s.settings.favorites.push((AgentKind::Claude, "claude-sonnet-5-6".into()));
     s.open_picker();
 }
 
@@ -155,6 +157,11 @@ fn scene_agent_working(s: &mut AppState) {
         role: ChatRole::Assistant,
         text: "Trimming the opening pause and adding a subtle punch-in on **\"shot on a pocket camera\"** so the hook lands right away.".into(),
     });
+}
+
+fn scene_export_custom(s: &mut AppState) {
+    scene_export_sheet(s);
+    s.export.apply_preset(crate::state::ExportPreset::Custom);
 }
 
 fn scene_export_sheet(s: &mut AppState) {
