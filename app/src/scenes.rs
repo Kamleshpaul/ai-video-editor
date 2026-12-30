@@ -24,6 +24,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-working", scene_agent_working),
     ("export-sheet", scene_export_sheet),
     ("exporting", scene_exporting),
+    ("dragging", scene_dragging),
 ];
 
 fn scene_empty(s: &mut AppState) {
@@ -101,6 +102,31 @@ fn scene_exporting(s: &mut AppState) {
     s.export.open = true;
     s.export.phase = ExportPhase::Running;
     s.export.progress = 0.64;
+}
+
+fn scene_dragging(s: &mut AppState) {
+    populate_rich_project(s);
+    // Simulate dragging `coffee_pour` (4.8s = 144 frames) from the media strip onto `v2` (Overlay),
+    // snapped right to the end edge of `c_ov1` (frame 195) with the snap line and preview chip visible.
+    let snap_frame = 195;
+    let duration = 144;
+    let ghost_x = (snap_frame as f64 * s.zoom_ppf) as f32;
+    s.snap_line_frame = Some(snap_frame);
+    s.timeline_drag = crate::state::TimelineDrag::AddAsset {
+        asset_id: "a_broll2".into(),
+        kind: AssetKind::Video,
+        duration,
+        name: "coffee_pour".into(),
+        placement: Some(crate::state::DropPlacement::GhostClip {
+            hovered_track: "v2".into(),
+            effective_track: Some("v2".into()),
+            frame: snap_frame,
+            duration,
+            label: "coffee_pour".into(),
+            creates_track: false,
+        }),
+        preview_pos: Some([ghost_x + 56.0, 25.0]),
+    };
 }
 
 pub fn populate_rich_project(s: &mut AppState) {

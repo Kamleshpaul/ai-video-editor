@@ -1,11 +1,12 @@
 //! Runtime-driven headless integration tests for core editor interactions.
 
 use crate::scenes;
-use crate::state::{AppState, ChatRole};
+use crate::state::{AppState, ChatRole, DropPlacement, TimelineDrag};
 use crate::views;
-use rune::{App, AppSpec, Env, Runtime};
+use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 use rushes_agent::AgentEvent;
-use rushes_core::{EditCommand, Frame};
+use rushes_core::{EditCommand, Frame, Project};
+use std::path::PathBuf;
 
 fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     let mut state = AppState::new(Vec::new());
@@ -194,4 +195,446 @@ fn export_sheet_state_and_presets() {
             .ends_with(".mp4")
     );
     rt.frame(0.032);
+}
+
+fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("element '{key}' not found"))
+        .rect
+}
+
+fn drag_pointer(rt: &mut Runtime<AppState>, from: (f32, f32), to: (f32, f32), steps: usize) {
+    rt.pointer_move(from.0, from.1);
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let x = from.0 + (to.0 - from.0) * t;
+        let y = from.1 + (to.1 - from.1) * t;
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+    }
+}
+
+fn lane_point_for_frame(rt: &Runtime<AppState>, lane_key: &str, frame: Frame) -> (f32, f32) {
+    let r = rect_of(rt, lane_key);
+    let x = r[0] + ((frame as f64 - rt.state.scroll_frame) * rt.state.zoom_ppf) as f32;
+    let y = r[1] + r[3] * 0.5;
+    (x, y)
+}
+
+#[test]
+fn drag_asset_onto_v1_inserts_selects_and_undoes() {
+    if !sample_project_ready() {
+        eprintln!("skipping drag asset test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    let dst = lane_point_for_frame(&rt, "lane-v1", 180);
+
+    drag_pointer(&mut rt, src, dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::AddAsset {
+                asset_id,
+                placement: Some(DropPlacement::InsertLine { track_id, frame: 180, .. }),
+                ..
+            } if asset_id == "a_broll2" && track_id == "v1"
+        ),
+        "expected InsertLine on v1 at frame 180, got {:?}",
+        rt.state.timeline_drag
+    );
+
+    rt.pointer_up(dst.0, dst.1);
+    rt.frame(0.016);
+
+    assert!(matches!(rt.state.timeline_drag, TimelineDrag::None));
+    let v1 = rt.state.history.project().track("v1").unwrap();
+    assert_eq!(v1.clips.len(), before.track("v1").unwrap().clips.len() + 1);
+    let inserted = &v1.clips[1];
+    assert_eq!(inserted.start, 180);
+    assert_eq!(inserted.duration, 144);
+    assert_eq!(inserted.asset_id(), Some("a_broll2"));
+    assert_eq!(rt.state.selected_clips, vec![inserted.id.clone()]);
+    assert_eq!(v1.clips[2].id, "c2");
+    assert_eq!(v1.clips[2].start, 324);
+
+    assert!(rt.state.undo().is_some());
+    assert_eq!(rt.state.history.project().track("v1"), before.track("v1"));
+}
+
+#[test]
+fn drag_asset_onto_v2_shows_ghost_places_and_undoes() {
+    if !sample_project_ready() {
+        eprintln!("skipping drag asset v2 test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    let dst = lane_point_for_frame(&rt, "lane-v2", 240);
+
+    drag_pointer(&mut rt, src, dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::AddAsset {
+                placement: Some(DropPlacement::GhostClip {
+                    effective_track: Some(tid),
+                    duration: 144,
+                    ..
+                }),
+                ..
+            } if tid == "v2"
+        ),
+        "expected GhostClip on v2, got {:?}",
+        rt.state.timeline_drag
+    );
+
+    rt.pointer_up(dst.0, dst.1);
+    rt.frame(0.016);
+
+    let v2 = rt.state.history.project().track("v2").unwrap();
+    assert_eq!(v2.clips.len(), before.track("v2").unwrap().clips.len() + 1);
+    let new_clip = v2.clips.iter().find(|c| c.id != "c_ov1").expect("new overlay clip");
+    assert_eq!(new_clip.asset_id(), Some("a_broll2"));
+    assert_eq!(rt.state.selected_clips, vec![new_clip.id.clone()]);
+
+    assert!(rt.state.undo().is_some());
+    assert_eq!(rt.state.history.project().track("v2"), before.track("v2"));
+}
+
+#[test]
+fn drag_asset_refused_lane_and_locked_lane_leave_project_unchanged() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    let audio_dst = lane_point_for_frame(&rt, "lane-a1", 120);
+
+    drag_pointer(&mut rt, src, audio_dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::AddAsset {
+                placement: Some(DropPlacement::Refused { track_id, .. }),
+                ..
+            } if track_id == "a1"
+        ),
+        "expected Refused on a1 for video asset, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(audio_dst.0, audio_dst.1);
+    rt.frame(0.016);
+    assert!(matches!(rt.state.timeline_drag, TimelineDrag::None));
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+
+    // Lock v2 and verify dragging video asset onto it is refused visibly.
+    let _ = rt.state.apply_edit(
+        "Lock v2",
+        &[EditCommand::UpdateTrack {
+            track: "v2".into(),
+            muted: None,
+            hidden: None,
+            locked: Some(true),
+            name: None,
+        }],
+    );
+    rt.frame(0.016);
+    let locked_before: Project = rt.state.history.project().as_ref().clone();
+    let v2_dst = lane_point_for_frame(&rt, "lane-v2", 240);
+    drag_pointer(&mut rt, src, v2_dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::AddAsset {
+                placement: Some(DropPlacement::Refused { track_id, reason: "Track is locked", .. }),
+                ..
+            } if track_id == "v2"
+        ),
+        "expected Refused(locked) on v2, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(v2_dst.0, v2_dst.1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.history.project().tracks, locked_before.tracks);
+}
+
+#[test]
+fn drag_asset_escape_cancels_without_editing() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    let dst = lane_point_for_frame(&rt, "lane-v2", 240);
+
+    drag_pointer(&mut rt, src, dst, 6);
+    assert!(matches!(rt.state.timeline_drag, TimelineDrag::AddAsset { .. }));
+
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    rt.pointer_up(dst.0, dst.1);
+    rt.frame(0.016);
+
+    assert!(matches!(rt.state.timeline_drag, TimelineDrag::None));
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+}
+
+#[test]
+fn plain_click_on_asset_still_appends_to_v1() {
+    if !sample_project_ready() {
+        eprintln!("skipping plain click test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before_count = rt.state.history.project().track("v1").unwrap().clips.len();
+    let before_end = v1_duration(&rt);
+
+    rt.click("asset-chip-a_broll2");
+    let v1 = rt.state.history.project().track("v1").unwrap();
+    assert_eq!(v1.clips.len(), before_count + 1);
+    let last = v1.clips.last().unwrap();
+    assert_eq!(last.start, before_end);
+    assert_eq!(last.asset_id(), Some("a_broll2"));
+}
+
+#[test]
+fn drag_clip_vertically_v1_to_v2_and_refuses_occupied_or_wrong_kind() {
+    if !sample_project_ready() {
+        eprintln!("skipping clip drag test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    // 1. Move c2 from v1 to an occupied spot on v2 (over c_ov1 [105, 195)): must refuse cleanly.
+    let c2_rect = rect_of(&rt, "clip-c2");
+    let c2_grab = (c2_rect[0] + 24.0, c2_rect[1] + c2_rect[3] * 0.5);
+    let occupied_dst = lane_point_for_frame(&rt, "lane-v2", 140);
+    drag_pointer(&mut rt, c2_grab, occupied_dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::MoveClip {
+                placement: Some(DropPlacement::Refused { track_id, reason: "Occupied", .. }),
+                ..
+            } if track_id == "v2"
+        ),
+        "expected Refused(Occupied) on v2, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(occupied_dst.0, occupied_dst.1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+
+    // 2. Move c2 from v1 to a free spot on v2 (start ~240): commits one MoveClip with track="v2".
+    let free_dst = lane_point_for_frame(&rt, "lane-v2", 240);
+    let free_dst_grab = (free_dst.0 + 24.0, free_dst.1);
+    drag_pointer(&mut rt, c2_grab, free_dst_grab, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::MoveClip {
+                clip_id,
+                placement: Some(DropPlacement::GhostClip {
+                    effective_track: Some(tid),
+                    ..
+                }),
+                ..
+            } if clip_id == "c2" && tid == "v2"
+        ),
+        "expected GhostClip on v2 for c2, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(free_dst_grab.0, free_dst_grab.1);
+    rt.frame(0.016);
+
+    let (track, moved) = rt.state.history.project().clip("c2").expect("c2 exists");
+    assert_eq!(track.id, "v2");
+    assert!((moved.start - 240).abs() <= 2, "expected start near 240, got {}", moved.start);
+
+    // One undo restores c2 to v1 and unpacks original order.
+    assert!(rt.state.undo().is_some());
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+
+    // 3. Text clip c_t1 onto video lane v2 must be refused.
+    let ct1_rect = rect_of(&rt, "clip-c_t1");
+    let ct1_grab = (ct1_rect[0] + 20.0, ct1_rect[1] + ct1_rect[3] * 0.5);
+    let v2_pt = lane_point_for_frame(&rt, "lane-v2", 20);
+    drag_pointer(&mut rt, ct1_grab, v2_pt, 5);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::MoveClip {
+                placement: Some(DropPlacement::Refused { track_id, .. }),
+                ..
+            } if track_id == "v2"
+        ),
+        "expected Refused on v2 for text clip, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(v2_pt.0, v2_pt.1);
+    rt.frame(0.016);
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+}
+
+#[test]
+fn finder_drop_on_lane_records_target_track_and_frame() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+
+    let drop_path = PathBuf::from("/tmp/sample_drop.mp4");
+    let dst = lane_point_for_frame(&rt, "lane-v2", 240);
+
+    rt.drag_files(vec![drop_path.clone()], Some(dst));
+    rt.frame(0.016);
+    let preview = rt
+        .state
+        .file_drop_preview
+        .as_ref()
+        .expect("file_drop_preview should be active");
+    assert_eq!(preview.track_id, "v2");
+    assert!((preview.frame - 240).abs() <= 2, "expected frame near 240, got {}", preview.frame);
+
+    rt.drop_files(vec![drop_path.clone()], Some(dst));
+    rt.frame(0.016);
+    assert!(rt.state.file_drop_preview.is_none());
+    let (track, frame) = rt
+        .state
+        .pending_file_drops
+        .get(&drop_path)
+        .expect("pending_file_drops should record lane and frame");
+    assert_eq!(track, "v2");
+    assert!((*frame - 240).abs() <= 2, "expected frame near 240, got {}", frame);
+}
+
+#[test]
+fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
+    if !sample_project_ready() {
+        eprintln!("skipping occupied v2 asset drag test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before_tracks = rt.state.history.project().tracks.len();
+
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    // Drop on v2 right over c_ov1 [105, 195).
+    let dst = lane_point_for_frame(&rt, "lane-v2", 140);
+    drag_pointer(&mut rt, src, dst, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::AddAsset {
+                placement: Some(DropPlacement::GhostClip {
+                    hovered_track,
+                    effective_track: None,
+                    creates_track: true,
+                    ..
+                }),
+                ..
+            } if hovered_track == "v2"
+        ),
+        "expected GhostClip with creates_track=true when v2 is occupied, got {:?}",
+        rt.state.timeline_drag
+    );
+
+    rt.pointer_up(dst.0, dst.1);
+    rt.frame(0.016);
+    assert_eq!(
+        rt.state.history.project().tracks.len(),
+        before_tracks + 1,
+        "core should have created a new video track matching the ghost"
+    );
+
+    assert!(rt.state.undo().is_some());
+    assert_eq!(rt.state.history.project().tracks.len(), before_tracks);
+}
+
+#[test]
+fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
+    if !sample_project_ready() {
+        eprintln!("skipping v2->v1 clip drag test while rushes-core::edit::apply is still stubbed");
+        return;
+    }
+
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    let before: Project = rt.state.history.project().as_ref().clone();
+
+    // Drag c_ov1 from v2 down/up to v1 near frame 180 (cut between c1 and c2).
+    let ov_rect = rect_of(&rt, "clip-c_ov1");
+    let ov_grab = (ov_rect[0] + 20.0, ov_rect[1] + ov_rect[3] * 0.5);
+    let v1_dst = lane_point_for_frame(&rt, "lane-v1", 180);
+    let v1_dst_grab = (v1_dst.0 + 20.0, v1_dst.1);
+    drag_pointer(&mut rt, ov_grab, v1_dst_grab, 6);
+    assert!(
+        matches!(
+            &rt.state.timeline_drag,
+            TimelineDrag::MoveClip {
+                clip_id,
+                placement: Some(DropPlacement::InsertLine { track_id, frame: 180, .. }),
+                ..
+            } if clip_id == "c_ov1" && track_id == "v1"
+        ),
+        "expected InsertLine on v1 at 180 for c_ov1, got {:?}",
+        rt.state.timeline_drag
+    );
+    rt.pointer_up(v1_dst_grab.0, v1_dst_grab.1);
+    rt.frame(0.016);
+
+    let v1 = rt.state.history.project().track("v1").unwrap();
+    assert_eq!(v1.clips.len(), 4);
+    assert_eq!(v1.clips[1].id, "c_ov1");
+    assert_eq!(v1.clips[1].start, 180);
+    assert_eq!(v1.clips[2].id, "c2");
+    assert_eq!(v1.clips[2].start, 270);
+
+    assert!(rt.state.undo().is_some());
+    assert_eq!(rt.state.history.project().tracks, before.tracks);
+
+    // Zoom in so content overflows viewport horizontally, then hold a drag near the right edge.
+    rt.state.zoom_ppf = 6.0;
+    rt.frame(0.016);
+    let vp = rect_of(&rt, "timeline-lanes-viewport");
+    let stack_x_before = rect_of(&rt, "tl-lanes-stack")[0];
+    let src = rt.find("asset-chip-a_broll2").expect("asset chip");
+    let right_edge = (vp[0] + vp[2] - 8.0, vp[1] + 75.0);
+    drag_pointer(&mut rt, src, right_edge, 6);
+    for _ in 0..15 {
+        rt.frame(0.05);
+    }
+    let stack_x_after = rect_of(&rt, "tl-lanes-stack")[0];
+    assert!(
+        stack_x_after < stack_x_before,
+        "expected timeline to auto-scroll left while holding drag near right edge (before={stack_x_before}, after={stack_x_after})"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    rt.pointer_up(right_edge.0, right_edge.1);
+    rt.frame(0.016);
 }

@@ -161,14 +161,13 @@ where
     });
 }
 
-pub fn spawn_probe(sender: JobSender, path: PathBuf, auto_place: bool) {
-    spawn_guarded(sender, "Importing file", move |s| {
-        let result = rushes_media::probe(&path).map_err(|e| e.to_string());
-        s.send(JobEvent::Probed {
-            path,
-            auto_place,
-            result,
-        });
+/// Probes files one after another, so they land in the order they were given.
+pub fn spawn_probe(sender: JobSender, paths: Vec<PathBuf>, auto_place: bool) {
+    spawn_guarded(sender, "Importing files", move |s| {
+        for path in paths {
+            let result = rushes_media::probe(&path).map_err(|e| e.to_string());
+            s.send(JobEvent::Probed { path, auto_place, result });
+        }
     });
 }
 

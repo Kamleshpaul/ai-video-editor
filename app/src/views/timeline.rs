@@ -1,12 +1,19 @@
 //! Bottom resizable dock: media strip (assets + import) and custom painted NLE timeline reusing
 //! `rune_kit::timeline` math (ruler ticks, frame/x mapping, snapping, timecode).
 
-use crate::state::{AppState, ContextMenuKind, ContextMenuState, TimelineDrag, format_secs};
+use crate::state::{
+    AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
+    TimelineFileDropPreview, format_secs,
+};
 use crate::theme::{RushesTokens, icons, mono_style};
-use rune::{Color, Cx, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
+    Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
+};
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
-use rushes_core::{AssetKind, Clip, ClipContent, EditCommand, Frame, Track, TrackKind};
+use rushes_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind};
+use std::path::Path;
 
 const HEADER_W: f32 = 138.0;
 const RULER_H: f32 = 22.0;
@@ -71,13 +78,23 @@ fn media_strip(s: &AppState, k: &Kit, t: RushesTokens) -> El {
     let mut items = row().gap(6.0).center_y().grow(1.0).min_w(0.0).scroll_x();
     for asset in &p.assets {
         let aid = asset.id.clone();
+        let aid_drag = asset.id.clone();
+        let aid_preview = asset.id.clone();
+        let asset_name_drag = asset.name.clone();
         let kind = asset.kind;
+        let dur_frames = asset_duration_frames(p, asset);
         let poster = s.asset_posters.get(&asset.id);
         let dur_text = if kind == AssetKind::Image {
             "IMG".to_string()
         } else {
             format_secs(asset.duration)
         };
+        let dur_text_drag = dur_text.clone();
+        let asset_name_prev = asset.name.clone();
+        let is_dragged_src = matches!(
+            &s.timeline_drag,
+            TimelineDrag::AddAsset { asset_id, .. } if asset_id == &asset.id
+        );
         let thumb_el = if let Some(px) = poster {
             el().size(42.0, 26.0)
                 .radius(4.0)
@@ -113,7 +130,8 @@ fn media_strip(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                 .radius(6.0)
                 .center_y()
                 .fill(k.c.layer_02)
-                .border(1.0, t.border_hairline)
+                .border(1.0, if is_dragged_src { t.accent } else { t.border_hairline })
+                .opacity(if is_dragged_src { 0.55 } else { 1.0 })
                 .hover(k.c.hover)
                 .on_press(move |st: &mut AppState| {
                     let track = if kind == AssetKind::Audio { "a1" } else { "v1" };
@@ -128,6 +146,44 @@ fn media_strip(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                             fit: None,
                         }],
                     );
+                })
+                .drag_threshold(5.0)
+                .on_drag_payload(move |_st: &AppState| {
+                    Some(DragPayload::new(TimelineDragPayload::Asset {
+                        asset_id: aid_drag.clone(),
+                        kind,
+                        duration: dur_frames,
+                        name: asset_name_drag.clone(),
+                    }))
+                })
+                .drag_preview(move |st: &AppState| {
+                    drag_preview_asset_el(st, &aid_preview, kind, &asset_name_prev, &dur_text_drag, t)
+                })
+                .on_payload_drag_start(|st: &mut AppState, payload: &DragPayload, tx: &mut Tx| {
+                    if let Some(TimelineDragPayload::Asset {
+                        asset_id,
+                        kind,
+                        duration,
+                        name,
+                    }) = payload.downcast_ref::<TimelineDragPayload>()
+                    {
+                        st.timeline_drag = TimelineDrag::AddAsset {
+                            asset_id: asset_id.clone(),
+                            kind: *kind,
+                            duration: *duration,
+                            name: name.clone(),
+                            placement: None,
+                            preview_pos: None,
+                        };
+                        st.snap_line_frame = None;
+                        tx.instant();
+                    }
+                })
+                .on_payload_drag_end(|st: &mut AppState, outcome: PayloadDragOutcome, tx: &mut Tx| {
+                    if !matches!(outcome, PayloadDragOutcome::Dropped) {
+                        st.cancel_timeline_drag();
+                        tx.instant();
+                    }
                 })
                 .child(thumb_el)
                 .child(
@@ -397,12 +453,19 @@ fn timeline_body(s: &AppState, k: &Kit, t: RushesTokens, lanes_w: f32) -> El {
     let mut lanes_col = col()
         .key("tl-lanes-stack")
         .w(track_area_w)
+        .on_payload_hover(|st: &mut AppState, hover: &PayloadHover, tx: &mut Tx| {
+            handle_lanes_stack_payload_hover(st, hover, tx);
+        })
         .child(ruler);
 
     for track in &p.tracks {
         lanes_col = lanes_col.child(track_lane(s, track, track_area_w, k, t));
     }
     lanes_col = lanes_col.child(captions_lane(s, track_area_w, t));
+
+    // Drop feedback overlays: insertion line (v1), ghost clip (other tracks), refusal outline,
+    // Finder file drop indicator, and floating preview pill in scene mode.
+    lanes_col = render_drop_overlays(s, lanes_col, t);
 
     // Playhead vertical line + diamond cap
     let ph_x = frame_to_x(s.playhead as f64, scroll, ppf).max(0.0);
@@ -439,6 +502,11 @@ fn timeline_body(s: &AppState, k: &Kit, t: RushesTokens, lanes_w: f32) -> El {
         .h_full()
         .fill(t.surface_canvas)
         .scroll_x()
+        .scroll_drag_auto_scroll(
+            DragAutoScroll::new(48.0, 720.0)
+                .min_speed(60.0)
+                .on_pointer_drag(true),
+        )
         .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
             if ev.mods.cmd {
                 let factor = if ev.dy > 0.0 { 1.12 } else { 0.89 };
@@ -557,11 +625,138 @@ fn track_header(track: &Track, k: &Kit, t: RushesTokens) -> El {
 
 fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: RushesTokens) -> El {
     let h = track_height(track.kind);
+    let tid_accept = track.id.clone();
+    let tid_hover = track.id.clone();
+    let tid_drop = track.id.clone();
+    let tid_faccept = track.id.clone();
+    let tid_fhover = track.id.clone();
+    let tid_fmove = track.id.clone();
+    let tid_fdrop = track.id.clone();
+
+    let (lane_fill, lane_border) = lane_drop_highlight(s, &track.id, t);
+
     let mut lane = el()
         .key(format!("lane-{}", track.id))
         .w(lane_w)
         .h(h)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline);
+        .fill(lane_fill)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
+        .accepts_payload(move |st: &AppState, payload: &DragPayload| {
+            let Some(dp) = payload.downcast_ref::<TimelineDragPayload>() else {
+                return false;
+            };
+            let Some(tr) = st.history.project().track(&tid_accept) else {
+                return false;
+            };
+            if tr.locked {
+                return false;
+            }
+            match dp {
+                TimelineDragPayload::Asset { kind, .. } => tr.kind == want_track_kind(*kind),
+                TimelineDragPayload::Clip {
+                    origin_track, kind, ..
+                } => {
+                    tr.kind == *kind
+                        && st
+                            .history
+                            .project()
+                            .track(origin_track)
+                            .is_some_and(|src| !src.locked)
+                }
+            }
+        })
+        .on_payload_hover(move |st: &mut AppState, hover: &PayloadHover, tx: &mut Tx| {
+            handle_lane_payload_hover(st, &tid_hover, hover, tx);
+        })
+        .on_payload_drop(
+            move |st: &mut AppState, payload: &DragPayload, point: rune::PointerEvent, tx: &mut Tx| {
+                commit_timeline_drop(st, &tid_drop, payload, point, tx);
+            },
+        )
+        .accepts_drag(move |st: &AppState, paths: &[std::path::PathBuf]| {
+            if paths.is_empty() {
+                return false;
+            }
+            let Some(tr) = st.history.project().track(&tid_faccept) else {
+                return false;
+            };
+            if tr.locked {
+                return false;
+            }
+            paths.iter().all(|p| {
+                path_asset_kind(p).is_some_and(|k| want_track_kind(k) == tr.kind)
+            })
+        })
+        .on_drop_hover(move |st: &mut AppState, over: bool, tx: &mut Tx| {
+            if over {
+                let frame = tx
+                    .drop_point()
+                    .map_or(st.playhead, |pt| x_to_frame(pt.x, st.scroll_frame, st.zoom_ppf).max(0));
+                st.file_drop_preview = Some(TimelineFileDropPreview {
+                    track_id: tid_fhover.clone(),
+                    frame,
+                    accepted: true,
+                });
+            } else if st
+                .file_drop_preview
+                .as_ref()
+                .is_some_and(|p| p.track_id == tid_fhover)
+            {
+                st.file_drop_preview = None;
+            }
+            tx.instant();
+        })
+        .on_drop_move(move |st: &mut AppState, pt: rune::PointerEvent, tx: &mut Tx| {
+            let raw = x_to_frame(pt.x, st.scroll_frame, st.zoom_ppf).max(0);
+            let frame = if st.snap_enabled {
+                snap_frame(st, raw, raw, "")
+            } else {
+                st.snap_line_frame = None;
+                raw
+            };
+            st.file_drop_preview = Some(TimelineFileDropPreview {
+                track_id: tid_fmove.clone(),
+                frame,
+                accepted: true,
+            });
+            tx.instant();
+        })
+        .on_drop_files(move |st: &mut AppState, paths: &[std::path::PathBuf], tx: &mut Tx| {
+            st.drop_hover = false;
+            let raw = tx
+                .drop_point()
+                .map_or(st.playhead, |pt| x_to_frame(pt.x, st.scroll_frame, st.zoom_ppf).max(0));
+            let frame = if st.snap_enabled {
+                snap_frame(st, raw, raw, "")
+            } else {
+                st.snap_line_frame = None;
+                raw
+            };
+            let target_frame = if tid_fdrop == "v1" {
+                let end = st
+                    .history
+                    .project()
+                    .track("v1")
+                    .and_then(|tr| tr.clips.last())
+                    .map_or(0, Clip::end);
+                frame.min(end)
+            } else {
+                frame
+            };
+            st.snap_line_frame = None;
+            st.import_paths_at(paths, &tid_fdrop, target_frame);
+            tx.instant();
+        });
+
+    if let Some(bc) = lane_border {
+        lane = lane.child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .border(1.0, bc)
+                .a11y_hidden(),
+        );
+    }
 
     for clip in &track.clips {
         lane = lane.child(clip_view(s, track, clip, h, t));
@@ -590,6 +785,10 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
             .map(|a| a.name.clone())
             .unwrap_or_else(|| "Clip".into()),
     };
+    let is_being_dragged = matches!(
+        &s.timeline_drag,
+        TimelineDrag::MoveClip { clip_id, .. } if clip_id == &clip.id
+    );
 
     let mut box_el = el()
         .key(format!("clip-{}", clip.id))
@@ -598,6 +797,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
         .h(lane_h - 6.0)
         .radius(5.0)
         .clip_rounded(5.0)
+        .opacity(if is_being_dragged { 0.38 } else { 1.0 })
         .fill(bg)
         .border(
             if selected { 1.5 } else { 1.0 },
@@ -665,7 +865,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
             .max_w_full()
             .pr(10.0)
             .child(
-                text(label)
+                text(label.clone())
                     .font(TextStyle::new(10.0, 500.0).lh(11.0))
                     .color(text_color)
                     .truncate(),
@@ -682,7 +882,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
         );
     }
 
-    // Interactions: select, move/reorder, trim handles, right-click menu.
+    // Interactions: select, move/reorder across tracks, trim handles, right-click menu.
     let cid_sel = clip.id.clone();
     let cid_ctx = clip.id.clone();
     let cid_move = clip.id.clone();
@@ -690,7 +890,14 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
     let cid_tail = clip.id.clone();
     let orig_start = clip.start;
     let orig_end = clip.end();
+    let orig_dur = clip.duration;
     let orig_track = track.id.clone();
+    let track_kind = track.kind;
+    let track_locked = track.locked;
+    let fps = p.canvas.fps.max(1);
+    let dur_label = format_secs(orig_dur as f64 / f64::from(fps));
+    let label_drag = label.clone();
+    let label_prev = label;
 
     box_el = box_el
         .on_press(move |st: &mut AppState| {
@@ -703,8 +910,62 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: RushesTok
                 pos: [ev.window_x, ev.window_y],
             });
         })
-        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
-            handle_clip_move(st, &cid_move, &orig_track, orig_start, *drag, tx);
+        .drag_threshold(5.0)
+        .on_drag_payload(move |st: &AppState| {
+            if track_locked
+                || st
+                    .history
+                    .project()
+                    .track(&orig_track)
+                    .is_some_and(|tr| tr.locked)
+            {
+                return None;
+            }
+            Some(DragPayload::new(TimelineDragPayload::Clip {
+                clip_id: cid_move.clone(),
+                origin_track: orig_track.clone(),
+                origin_start: orig_start,
+                kind: track_kind,
+                duration: orig_dur,
+                label: label_drag.clone(),
+            }))
+        })
+        .drag_preview(move |_st: &AppState| {
+            drag_preview_clip_el(track_kind, &label_prev, &dur_label, t)
+        })
+        .on_payload_drag_start(|st: &mut AppState, payload: &DragPayload, tx: &mut Tx| {
+            if let Some(TimelineDragPayload::Clip {
+                clip_id,
+                origin_track,
+                origin_start,
+                kind,
+                duration,
+                label,
+            }) = payload.downcast_ref::<TimelineDragPayload>()
+            {
+                let grab_offset_px = tx
+                    .active_app_drag()
+                    .map_or(0.0, |d| d.grab_offset()[0].max(0.0));
+                st.timeline_drag = TimelineDrag::MoveClip {
+                    clip_id: clip_id.clone(),
+                    origin_start: *origin_start,
+                    origin_track: origin_track.clone(),
+                    kind: *kind,
+                    duration: *duration,
+                    label: label.clone(),
+                    grab_offset_px,
+                    placement: None,
+                    preview_pos: None,
+                };
+                st.snap_line_frame = None;
+                tx.instant();
+            }
+        })
+        .on_payload_drag_end(|st: &mut AppState, outcome: PayloadDragOutcome, tx: &mut Tx| {
+            if !matches!(outcome, PayloadDragOutcome::Dropped) {
+                st.cancel_timeline_drag();
+                tx.instant();
+            }
         });
 
     // Left trim handle
@@ -816,60 +1077,927 @@ fn captions_lane(s: &AppState, lane_w: f32, t: RushesTokens) -> El {
     lane
 }
 
-fn handle_clip_move(
+fn active_drop_placement(s: &AppState) -> Option<&DropPlacement> {
+    match &s.timeline_drag {
+        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } => {
+            placement.as_ref()
+        }
+        _ => None,
+    }
+}
+
+fn lane_drop_highlight(s: &AppState, track_id: &str, t: RushesTokens) -> (Color, Option<Color>) {
+    if let Some(fp) = &s.file_drop_preview
+        && fp.track_id == track_id
+    {
+        return if fp.accepted {
+            (Color::srgba(0x4f8cff1e), Some(t.accent))
+        } else {
+            (Color::srgba(0xe5484d22), Some(Color::srgba(0xe5484daa)))
+        };
+    }
+    let Some(p) = active_drop_placement(s) else {
+        return (Color::TRANSPARENT, None);
+    };
+    match p {
+        DropPlacement::InsertLine { track_id: tid, .. } if tid == track_id => {
+            (Color::srgba(0x4f8cff1e), Some(t.accent))
+        }
+        DropPlacement::GhostClip {
+            hovered_track,
+            effective_track,
+            ..
+        } => {
+            if effective_track.as_deref() == Some(track_id) {
+                (Color::srgba(0x4f8cff1e), Some(t.accent))
+            } else if hovered_track == track_id && effective_track.as_deref() != Some(track_id) {
+                (Color::srgba(0xf5c45114), Some(Color::srgba(0xf5c45177)))
+            } else {
+                (Color::TRANSPARENT, None)
+            }
+        }
+        DropPlacement::Refused { track_id: tid, .. } if tid == track_id => {
+            (Color::srgba(0xe5484d22), Some(Color::srgba(0xe5484daa)))
+        }
+        _ => (Color::TRANSPARENT, None),
+    }
+}
+
+fn track_y_span(project: &Project, track_id: &str) -> Option<(f32, f32)> {
+    let mut y = RULER_H;
+    for tr in &project.tracks {
+        let h = track_height(tr.kind);
+        if tr.id == track_id {
+            return Some((y, h));
+        }
+        y += h;
+    }
+    None
+}
+
+fn track_at_lanes_y(project: &Project, y: f32) -> Option<String> {
+    if y < RULER_H {
+        return None;
+    }
+    let mut cursor = RULER_H;
+    for tr in &project.tracks {
+        let h = track_height(tr.kind);
+        if y < cursor + h {
+            return Some(tr.id.clone());
+        }
+        cursor += h;
+    }
+    None
+}
+
+fn want_track_kind(kind: AssetKind) -> TrackKind {
+    match kind {
+        AssetKind::Audio => TrackKind::Audio,
+        AssetKind::Video | AssetKind::Image => TrackKind::Video,
+    }
+}
+
+fn path_asset_kind(path: &Path) -> Option<AssetKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mov" | "m4v" => Some(AssetKind::Video),
+        "jpg" | "jpeg" | "png" | "heic" | "webp" | "gif" => Some(AssetKind::Image),
+        "mp3" | "m4a" | "wav" | "aiff" | "aif" => Some(AssetKind::Audio),
+        _ => None,
+    }
+}
+
+fn asset_duration_frames(project: &Project, asset: &Asset) -> Frame {
+    let fps = f64::from(project.canvas.fps.max(1));
+    if asset.kind == AssetKind::Image {
+        (3.0 * fps).round().max(1.0) as Frame
+    } else {
+        let max_f = ((asset.duration * fps) + 1e-9).floor() as Frame;
+        let desired = (asset.duration * fps).round() as Frame;
+        desired.clamp(1, max_f.max(1))
+    }
+}
+
+fn has_collision(track: &Track, start: Frame, duration: Frame, ignore_clip: Option<&str>) -> bool {
+    let end = start + duration;
+    track
+        .clips
+        .iter()
+        .any(|c| ignore_clip.is_none_or(|id| c.id != id) && start < c.end() && end > c.start)
+}
+
+fn compute_asset_placement(
+    st: &mut AppState,
+    kind: AssetKind,
+    duration: Frame,
+    name: &str,
+    hovered_track_id: &str,
+    raw_frame: Frame,
+) -> DropPlacement {
+    let want_kind = want_track_kind(kind);
+    let Some(track_info) = st
+        .history
+        .project()
+        .track(hovered_track_id)
+        .map(|tr| (tr.kind, tr.locked, tr.clips.last().map_or(0, Clip::end)))
+    else {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: hovered_track_id.to_string(),
+            frame: None,
+            duration: None,
+            reason: "No track",
+        };
+    };
+    let (track_kind, track_locked, track_end) = track_info;
+    if track_kind != want_kind {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: hovered_track_id.to_string(),
+            frame: None,
+            duration: None,
+            reason: if want_kind == TrackKind::Audio {
+                "Audio track only"
+            } else {
+                "Video track only"
+            },
+        };
+    }
+    if track_locked {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: hovered_track_id.to_string(),
+            frame: Some(raw_frame.max(0)),
+            duration: Some(duration),
+            reason: "Track is locked",
+        };
+    }
+    let clamped_raw = raw_frame.max(0);
+    let snapped = if st.snap_enabled {
+        snap_frame(st, clamped_raw, clamped_raw, "")
+    } else {
+        st.snap_line_frame = None;
+        clamped_raw
+    };
+    if hovered_track_id == "v1" {
+        let insert_at = snapped.clamp(0, track_end);
+        if insert_at != snapped {
+            st.snap_line_frame = if st.snap_line_frame == Some(snapped) {
+                Some(insert_at)
+            } else {
+                None
+            };
+        }
+        return DropPlacement::InsertLine {
+            track_id: "v1".to_string(),
+            frame: insert_at,
+            duration,
+        };
+    }
+    let p = st.history.project();
+    let collides = p
+        .track(hovered_track_id)
+        .is_some_and(|tr| has_collision(tr, snapped, duration, None));
+    if !collides {
+        return DropPlacement::GhostClip {
+            hovered_track: hovered_track_id.to_string(),
+            effective_track: Some(hovered_track_id.to_string()),
+            frame: snapped,
+            duration,
+            label: name.to_string(),
+            creates_track: false,
+        };
+    }
+    // Mirror `apply_add_clip`: pick the first unlocked non-v1 track of matching kind with no collision.
+    let free_id = p
+        .tracks
+        .iter()
+        .find(|tr| {
+            tr.kind == want_kind
+                && !tr.locked
+                && !(want_kind == TrackKind::Video && tr.id == "v1")
+                && !has_collision(tr, snapped, duration, None)
+        })
+        .map(|tr| tr.id.clone());
+    DropPlacement::GhostClip {
+        hovered_track: hovered_track_id.to_string(),
+        creates_track: free_id.is_none(),
+        effective_track: free_id,
+        frame: snapped,
+        duration,
+        label: name.to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_clip_move_placement(
     st: &mut AppState,
     clip_id: &str,
     origin_track: &str,
     origin_start: Frame,
-    drag: Drag,
+    kind: TrackKind,
+    duration: Frame,
+    label: &str,
+    dst_track_id: &str,
+    raw_start: Frame,
+) -> DropPlacement {
+    let src_locked = st
+        .history
+        .project()
+        .track(origin_track)
+        .is_some_and(|tr| tr.locked);
+    if src_locked {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: dst_track_id.to_string(),
+            frame: None,
+            duration: None,
+            reason: "Track is locked",
+        };
+    }
+    let Some((dst_kind, dst_locked)) = st
+        .history
+        .project()
+        .track(dst_track_id)
+        .map(|tr| (tr.kind, tr.locked))
+    else {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: dst_track_id.to_string(),
+            frame: None,
+            duration: None,
+            reason: "No track",
+        };
+    };
+    if dst_kind != kind {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: dst_track_id.to_string(),
+            frame: None,
+            duration: None,
+            reason: match kind {
+                TrackKind::Video => "Video track only",
+                TrackKind::Audio => "Audio track only",
+                TrackKind::Text => "Text track only",
+            },
+        };
+    }
+    if dst_locked {
+        st.snap_line_frame = None;
+        return DropPlacement::Refused {
+            track_id: dst_track_id.to_string(),
+            frame: Some(raw_start.max(0)),
+            duration: Some(duration),
+            reason: "Track is locked",
+        };
+    }
+    let clamped_raw = raw_start.max(0);
+    let snapped = if st.snap_enabled {
+        snap_frame(st, clamped_raw, origin_start, clip_id)
+    } else {
+        st.snap_line_frame = None;
+        clamped_raw
+    };
+    if dst_track_id == "v1" {
+        let insert_frame = {
+            let Some(v1) = st.history.project().track("v1") else {
+                return DropPlacement::Refused {
+                    track_id: dst_track_id.to_string(),
+                    frame: None,
+                    duration: None,
+                    reason: "No track",
+                };
+            };
+            let mut cursor = 0 as Frame;
+            let mut packed = Vec::with_capacity(v1.clips.len());
+            for c in &v1.clips {
+                if c.id == clip_id {
+                    continue;
+                }
+                packed.push((cursor, c.duration));
+                cursor += c.duration;
+            }
+            let idx = packed
+                .iter()
+                .position(|(s, d)| s + d / 2 >= snapped)
+                .unwrap_or(packed.len());
+            if idx < packed.len() {
+                packed[idx].0
+            } else {
+                cursor
+            }
+        };
+        return DropPlacement::InsertLine {
+            track_id: "v1".to_string(),
+            frame: insert_frame,
+            duration,
+        };
+    }
+    let ignore = (origin_track == dst_track_id).then_some(clip_id);
+    let collides = st
+        .history
+        .project()
+        .track(dst_track_id)
+        .is_some_and(|tr| has_collision(tr, snapped, duration, ignore));
+    if collides {
+        return DropPlacement::Refused {
+            track_id: dst_track_id.to_string(),
+            frame: Some(snapped),
+            duration: Some(duration),
+            reason: "Occupied",
+        };
+    }
+    DropPlacement::GhostClip {
+        hovered_track: dst_track_id.to_string(),
+        effective_track: Some(dst_track_id.to_string()),
+        frame: snapped,
+        duration,
+        label: label.to_string(),
+        creates_track: false,
+    }
+}
+
+fn handle_lanes_stack_payload_hover(st: &mut AppState, hover: &PayloadHover, tx: &mut Tx) {
+    if hover.left() {
+        // Don't clear placement if another lane already claimed hover.
+        if let Some(p) = active_drop_placement(st) {
+            let clear = matches!(p, DropPlacement::Refused { .. });
+            if clear {
+                set_drag_placement(st, None);
+                st.snap_line_frame = None;
+                tx.instant();
+            }
+        }
+        return;
+    }
+    let Some(pt) = hover.point() else {
+        return;
+    };
+    let Some(tid) = track_at_lanes_y(st.history.project(), pt.y) else {
+        set_drag_placement(st, None);
+        st.snap_line_frame = None;
+        tx.instant();
+        return;
+    };
+    update_placement_for_payload(st, &tid, hover.payload(), pt.x, tx);
+}
+
+fn handle_lane_payload_hover(
+    st: &mut AppState,
+    track_id: &str,
+    hover: &PayloadHover,
     tx: &mut Tx,
 ) {
-    match drag.phase {
-        Phase::Down => {
-            st.timeline_drag = TimelineDrag::MoveClip {
-                clip_id: clip_id.to_string(),
-                origin_start,
-                origin_track: origin_track.to_string(),
-                accum_px: 0.0,
-            };
-        }
-        Phase::Move => {
-            let delta_f = (drag.dx as f64 / st.zoom_ppf).round() as Frame;
-            let raw_start = (origin_start + delta_f).max(0);
-            let snapped = if st.snap_enabled {
-                snap_frame(st, raw_start, origin_start, clip_id)
-            } else {
-                st.snap_line_frame = None;
-                raw_start
-            };
-            st.timeline_drag = TimelineDrag::MoveClip {
-                clip_id: clip_id.to_string(),
-                origin_start: snapped,
-                origin_track: origin_track.to_string(),
-                accum_px: drag.dx,
-            };
+    if hover.left() {
+        let matches_lane = active_drop_placement(st).is_some_and(|p| match p {
+            DropPlacement::InsertLine { track_id: tid, .. } => tid == track_id,
+            DropPlacement::GhostClip { hovered_track, .. } => hovered_track == track_id,
+            DropPlacement::Refused { track_id: tid, .. } => tid == track_id,
+        });
+        if matches_lane {
+            set_drag_placement(st, None);
+            st.snap_line_frame = None;
             tx.instant();
         }
-        Phase::Up => {
-            let target = if let TimelineDrag::MoveClip { origin_start: s, .. } = st.timeline_drag {
-                s
-            } else {
-                origin_start
+        return;
+    }
+    let Some(pt) = hover.point() else {
+        return;
+    };
+    update_placement_for_payload(st, track_id, hover.payload(), pt.x, tx);
+}
+
+fn update_placement_for_payload(
+    st: &mut AppState,
+    track_id: &str,
+    payload: &DragPayload,
+    local_x: f32,
+    tx: &mut Tx,
+) {
+    let Some(dp) = payload.downcast_ref::<TimelineDragPayload>() else {
+        return;
+    };
+    let prev_snap = st.snap_line_frame;
+    let placement = match dp {
+        TimelineDragPayload::Asset {
+            kind,
+            duration,
+            name,
+            ..
+        } => {
+            let raw = x_to_frame(local_x, st.scroll_frame, st.zoom_ppf);
+            compute_asset_placement(st, *kind, *duration, name, track_id, raw)
+        }
+        TimelineDragPayload::Clip {
+            clip_id,
+            origin_track,
+            origin_start,
+            kind,
+            duration,
+            label,
+        } => {
+            let grab_px = match &st.timeline_drag {
+                TimelineDrag::MoveClip { grab_offset_px, .. } => *grab_offset_px,
+                _ => 0.0,
             };
-            st.timeline_drag = TimelineDrag::None;
-            st.snap_line_frame = None;
-            if target != origin_start {
+            let raw = x_to_frame(local_x - grab_px, st.scroll_frame, st.zoom_ppf);
+            compute_clip_move_placement(
+                st,
+                clip_id,
+                origin_track,
+                *origin_start,
+                *kind,
+                *duration,
+                label,
+                track_id,
+                raw,
+            )
+        }
+    };
+    let changed = active_drop_placement(st) != Some(&placement) || st.snap_line_frame != prev_snap;
+    if changed {
+        set_drag_placement(st, Some(placement));
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
+}
+
+fn set_drag_placement(st: &mut AppState, next: Option<DropPlacement>) {
+    match &mut st.timeline_drag {
+        TimelineDrag::AddAsset { placement, .. } | TimelineDrag::MoveClip { placement, .. } => {
+            *placement = next;
+        }
+        _ => {}
+    }
+}
+
+fn commit_timeline_drop(
+    st: &mut AppState,
+    track_id: &str,
+    payload: &DragPayload,
+    point: rune::PointerEvent,
+    tx: &mut Tx,
+) {
+    let Some(dp) = payload.downcast_ref::<TimelineDragPayload>() else {
+        st.cancel_timeline_drag();
+        return;
+    };
+    match dp {
+        TimelineDragPayload::Asset {
+            asset_id,
+            kind,
+            duration,
+            name,
+        } => {
+            let raw = x_to_frame(point.x, st.scroll_frame, st.zoom_ppf);
+            let placement = compute_asset_placement(st, *kind, *duration, name, track_id, raw);
+            st.cancel_timeline_drag();
+            let at = match placement {
+                DropPlacement::InsertLine { frame, .. }
+                | DropPlacement::GhostClip { frame, .. } => frame,
+                DropPlacement::Refused { .. } => {
+                    tx.instant();
+                    return;
+                }
+            };
+            if let Ok(outcomes) = st.apply_edit(
+                "Add clip",
+                &[EditCommand::AddClip {
+                    asset: asset_id.clone(),
+                    track: Some(track_id.to_string()),
+                    at: Some(at),
+                    source_in: 0.0,
+                    source_out: None,
+                    fit: None,
+                }],
+            ) && let Some(new_id) = outcomes.first().and_then(|o| o.created.first()).cloned()
+            {
+                st.select_clip(new_id, false);
+            }
+            tx.instant();
+        }
+        TimelineDragPayload::Clip {
+            clip_id,
+            origin_track,
+            origin_start,
+            kind,
+            duration,
+            label,
+        } => {
+            let grab_px = match &st.timeline_drag {
+                TimelineDrag::MoveClip { grab_offset_px, .. } => *grab_offset_px,
+                _ => 0.0,
+            };
+            let raw = x_to_frame(point.x - grab_px, st.scroll_frame, st.zoom_ppf);
+            let placement = compute_clip_move_placement(
+                st,
+                clip_id,
+                origin_track,
+                *origin_start,
+                *kind,
+                *duration,
+                label,
+                track_id,
+                raw,
+            );
+            let snapped_start = if st.snap_enabled {
+                snap_frame(st, raw.max(0), *origin_start, clip_id)
+            } else {
+                raw.max(0)
+            };
+            st.cancel_timeline_drag();
+            if matches!(placement, DropPlacement::Refused { .. }) {
+                tx.instant();
+                return;
+            }
+            // Skip no-op drops so undo history stays clean.
+            let same_spot = if track_id == "v1" && origin_track == "v1" {
+                v1_packed_order_unchanged(st.history.project(), clip_id, snapped_start)
+            } else {
+                origin_track == track_id && snapped_start == *origin_start
+            };
+            if !same_spot {
                 let _ = st.apply_edit(
                     "Move clip",
                     &[EditCommand::MoveClip {
-                        clip: clip_id.to_string(),
-                        start: target,
-                        track: Some(origin_track.to_string()),
+                        clip: clip_id.clone(),
+                        start: snapped_start,
+                        track: Some(track_id.to_string()),
                     }],
                 );
             }
+            tx.instant();
         }
     }
+}
+
+fn v1_packed_order_unchanged(project: &Project, clip_id: &str, start: Frame) -> bool {
+    let Some(v1) = project.track("v1") else {
+        return false;
+    };
+    let Some(orig_idx) = v1.clips.iter().position(|c| c.id == clip_id) else {
+        return false;
+    };
+    let mut cursor = 0 as Frame;
+    let mut packed = Vec::with_capacity(v1.clips.len());
+    for c in &v1.clips {
+        if c.id == clip_id {
+            continue;
+        }
+        packed.push((cursor, c.duration));
+        cursor += c.duration;
+    }
+    let insert_idx = packed
+        .iter()
+        .position(|(s, d)| s + d / 2 >= start)
+        .unwrap_or(packed.len());
+    insert_idx == orig_idx
+}
+
+fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: RushesTokens) -> El {
+    let p = s.history.project();
+    let ppf = s.zoom_ppf;
+    let scroll = s.scroll_frame;
+    let fps = p.canvas.fps.max(1);
+
+    // Finder file drop indicator on lane
+    if let Some(fp) = &s.file_drop_preview
+        && let Some((lane_y, lane_h)) = track_y_span(p, &fp.track_id)
+    {
+        let fx = frame_to_x(fp.frame as f64, scroll, ppf).max(0.0);
+        let bar_color = if fp.accepted {
+            t.accent
+        } else {
+            Color::srgba(0xe5484dff)
+        };
+        lanes_col = lanes_col.child(
+            el().key("tl-file-drop-line")
+                .absolute(fx - 1.25, lane_y)
+                .w(2.5)
+                .h(lane_h)
+                .fill(bar_color)
+                .a11y_hidden()
+                .child(
+                    el().absolute(-2.5, -2.0)
+                        .size(7.5, 7.5)
+                        .radius(2.0)
+                        .fill(bar_color),
+                ),
+        );
+    }
+
+    if let Some(placement) = active_drop_placement(s) {
+        match placement {
+            DropPlacement::InsertLine {
+                track_id,
+                frame,
+                duration,
+            } => {
+                if let Some((lane_y, lane_h)) = track_y_span(p, track_id) {
+                    let ix = frame_to_x(*frame as f64, scroll, ppf).max(0.0);
+                    let dur_lbl = format!("+{}", format_secs(*duration as f64 / f64::from(fps)));
+                    lanes_col = lanes_col.child(
+                        el().key("tl-drop-insert-line")
+                            .absolute(ix - 1.5, lane_y)
+                            .w(3.0)
+                            .h(lane_h)
+                            .radius(1.5)
+                            .fill(t.accent)
+                            .a11y_hidden()
+                            .child(
+                                el().absolute(-2.5, -3.0)
+                                    .size(8.0, 8.0)
+                                    .radius(2.0)
+                                    .fill(t.accent),
+                            )
+                            .child(
+                                el().absolute(-2.5, lane_h - 5.0)
+                                    .size(8.0, 8.0)
+                                    .radius(2.0)
+                                    .fill(t.accent),
+                            )
+                            .child(
+                                row()
+                                    .absolute(7.0, 3.0)
+                                    .h(16.0)
+                                    .px(5.0)
+                                    .radius(4.0)
+                                    .center_y()
+                                    .fill(t.accent)
+                                    .child(
+                                        text(dur_lbl)
+                                            .font(mono_style(9.0))
+                                            .color(Color::WHITE),
+                                    ),
+                            ),
+                    );
+                }
+            }
+            DropPlacement::GhostClip {
+                hovered_track,
+                effective_track,
+                frame,
+                duration,
+                label,
+                creates_track,
+            } => {
+                let target_tid = effective_track.as_deref().unwrap_or(hovered_track.as_str());
+                if let Some((lane_y, lane_h)) = track_y_span(p, target_tid) {
+                    let gx = frame_to_x(*frame as f64, scroll, ppf).max(0.0);
+                    let gw = ((*duration as f64) * ppf).max(20.0) as f32;
+                    let kind = p
+                        .track(target_tid)
+                        .map_or(TrackKind::Video, |tr| tr.kind);
+                    let base_fill = match kind {
+                        TrackKind::Audio => Color::srgba(0x2d6b5666),
+                        TrackKind::Text => Color::srgba(0x7c5ca666),
+                        TrackKind::Video => Color::srgba(0x4f8cff44),
+                    };
+                    let dur_lbl = format_secs(*duration as f64 / f64::from(fps));
+                    let mut ghost = row()
+                        .key("tl-drop-ghost")
+                        .absolute(gx, lane_y + 3.0)
+                        .w(gw)
+                        .h(lane_h - 6.0)
+                        .px(6.0)
+                        .gap(6.0)
+                        .radius(5.0)
+                        .center_y()
+                        .justify_between()
+                        .fill(base_fill)
+                        .border(1.5, t.accent)
+                        .border_dash(4.0, 3.0)
+                        .a11y_hidden()
+                        .child(
+                            text(label.clone())
+                                .font(TextStyle::new(10.0, 600.0).lh(11.0))
+                                .color(Color::WHITE)
+                                .truncate(),
+                        );
+                    if *creates_track {
+                        ghost = ghost.child(
+                            row()
+                                .h(16.0)
+                                .px(5.0)
+                                .radius(4.0)
+                                .center_y()
+                                .fill(Color::srgba(0x00000088))
+                                .child(
+                                    text("+ New track")
+                                        .font(TextStyle::new(9.0, 600.0))
+                                        .color(t.accent_text),
+                                ),
+                        );
+                    } else {
+                        ghost = ghost.child(
+                            text(dur_lbl)
+                                .font(mono_style(9.0))
+                                .color(Color::srgba(0xffffffcc)),
+                        );
+                    }
+                    lanes_col = lanes_col.child(ghost);
+                }
+            }
+            DropPlacement::Refused {
+                track_id,
+                frame,
+                duration,
+                reason,
+            } => {
+                if let Some((lane_y, lane_h)) = track_y_span(p, track_id) {
+                    let red = Color::srgba(0xe5484dff);
+                    if let (Some(f), Some(d)) = (frame, duration) {
+                        let gx = frame_to_x(*f as f64, scroll, ppf).max(0.0);
+                        let gw = ((*d as f64) * ppf).max(48.0) as f32;
+                        lanes_col = lanes_col.child(
+                            row()
+                                .key("tl-drop-refused")
+                                .absolute(gx, lane_y + 3.0)
+                                .w(gw)
+                                .h(lane_h - 6.0)
+                                .px(6.0)
+                                .radius(5.0)
+                                .center_y()
+                                .fill(Color::srgba(0xe5484d2a))
+                                .border(1.5, red)
+                                .border_dash(4.0, 3.0)
+                                .a11y_hidden()
+                                .child(
+                                    text(*reason)
+                                        .font(TextStyle::new(9.5, 600.0))
+                                        .color(Color::srgba(0xffb4b7ff))
+                                        .truncate(),
+                                ),
+                        );
+                    } else {
+                        lanes_col = lanes_col.child(
+                            row()
+                                .key("tl-drop-refused")
+                                .absolute(10.0, lane_y + (lane_h - 18.0) * 0.5)
+                                .h(18.0)
+                                .px(7.0)
+                                .gap(4.0)
+                                .radius(4.0)
+                                .center_y()
+                                .fill(Color::srgba(0x3a1416ee))
+                                .border(1.0, red)
+                                .a11y_hidden()
+                                .child(icon(&icons::CLOSE, 9.5).color(Color::srgba(0xffb4b7ff)))
+                                .child(
+                                    text(*reason)
+                                        .font(TextStyle::new(9.5, 600.0))
+                                        .color(Color::srgba(0xffd0d2ff)),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // In headless scene mode, also render the floating preview pill at `preview_pos`.
+    if s.scene_mode {
+        match &s.timeline_drag {
+            TimelineDrag::AddAsset {
+                asset_id,
+                kind,
+                duration,
+                name,
+                preview_pos: Some([px, py]),
+                ..
+            } => {
+                let dur_lbl = if *kind == AssetKind::Image {
+                    "IMG".to_string()
+                } else {
+                    format_secs(*duration as f64 / f64::from(fps))
+                };
+                lanes_col = lanes_col.child(
+                    el().key("tl-scene-drag-preview")
+                        .absolute(*px, *py)
+                        .a11y_hidden()
+                        .child(drag_preview_asset_el(s, asset_id, *kind, name, &dur_lbl, t)),
+                );
+            }
+            TimelineDrag::MoveClip {
+                kind,
+                duration,
+                label,
+                preview_pos: Some([px, py]),
+                ..
+            } => {
+                let dur_lbl = format_secs(*duration as f64 / f64::from(fps));
+                lanes_col = lanes_col.child(
+                    el().key("tl-scene-drag-preview")
+                        .absolute(*px, *py)
+                        .a11y_hidden()
+                        .child(drag_preview_clip_el(*kind, label, &dur_lbl, t)),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    lanes_col
+}
+
+fn drag_preview_asset_el(
+    s: &AppState,
+    asset_id: &str,
+    kind: AssetKind,
+    name: &str,
+    dur_text: &str,
+    t: RushesTokens,
+) -> El {
+    let thumb = if let Some(px) = s.asset_posters.get(asset_id) {
+        el().size(34.0, 22.0)
+            .radius(3.0)
+            .clip_rounded(3.0)
+            .pixels_fit(px, SurfaceFit::Fill)
+    } else {
+        el().size(24.0, 22.0)
+            .radius(3.0)
+            .fill(Color::srgba(0xffffff14))
+            .center()
+            .child(
+                icon(
+                    match kind {
+                        AssetKind::Audio => &icons::MUSIC,
+                        AssetKind::Image => &icons::IMAGE,
+                        AssetKind::Video => &icons::FILM,
+                    },
+                    11.0,
+                )
+                .color(t.accent_text),
+            )
+    };
+    row()
+        .h(30.0)
+        .pl(4.0)
+        .pr(9.0)
+        .gap(6.0)
+        .radius(6.0)
+        .center_y()
+        .fill(Color::srgba(0x18191df0))
+        .border(1.0, t.accent)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 6.0,
+            blur: 18.0,
+            spread: 0.0,
+            color: Color::srgba(0x00000088),
+            inset: false,
+        })
+        .child(thumb)
+        .child(
+            text(name.to_string())
+                .font(TextStyle::new(11.0, 500.0).lh(12.0))
+                .color(Color::WHITE)
+                .truncate(),
+        )
+        .child(
+            el().pl(2.0).child(
+                text(dur_text.to_string())
+                    .font(mono_style(9.5))
+                    .color(Color::srgba(0xffffffaa)),
+            ),
+        )
+}
+
+fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: RushesTokens) -> El {
+    let kind_icon = match kind {
+        TrackKind::Video => &icons::FILM,
+        TrackKind::Audio => &icons::MUSIC,
+        TrackKind::Text => &icons::TYPE_T,
+    };
+    row()
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .center_y()
+        .fill(Color::srgba(0x18191df0))
+        .border(1.0, t.accent)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 6.0,
+            blur: 18.0,
+            spread: 0.0,
+            color: Color::srgba(0x00000088),
+            inset: false,
+        })
+        .child(icon(kind_icon, 11.0).color(t.accent_text))
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(10.5, 500.0).lh(11.0))
+                .color(Color::WHITE)
+                .truncate(),
+        )
+        .child(
+            text(dur_text.to_string())
+                .font(mono_style(9.5))
+                .color(Color::srgba(0xffffffaa)),
+        )
 }
 
 fn handle_trim_head(

@@ -250,16 +250,81 @@ pub struct ToastItem {
     pub expires_at: f64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimelineDragPayload {
+    Asset {
+        asset_id: Id,
+        kind: AssetKind,
+        duration: Frame,
+        name: String,
+    },
+    Clip {
+        clip_id: Id,
+        origin_track: Id,
+        origin_start: Frame,
+        kind: TrackKind,
+        duration: Frame,
+        label: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropPlacement {
+    /// Will insert on `v1` at `frame`, pushing later clips right.
+    InsertLine {
+        track_id: Id,
+        frame: Frame,
+        duration: Frame,
+    },
+    /// Will place a clip of `duration` starting at `frame` on `effective_track`.
+    /// When `effective_track` is `None`, `creates_track` is `true` (core creates a new track).
+    GhostClip {
+        hovered_track: Id,
+        effective_track: Option<Id>,
+        frame: Frame,
+        duration: Frame,
+        label: String,
+        creates_track: bool,
+    },
+    /// Lane cannot accept the dragged item (wrong kind, locked track, or occupied non-v1 move).
+    Refused {
+        track_id: Id,
+        frame: Option<Frame>,
+        duration: Option<Frame>,
+        reason: &'static str,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TimelineFileDropPreview {
+    pub track_id: Id,
+    pub frame: Frame,
+    pub accepted: bool,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub enum TimelineDrag {
     None,
     Scrub,
+    AddAsset {
+        asset_id: Id,
+        kind: AssetKind,
+        duration: Frame,
+        name: String,
+        placement: Option<DropPlacement>,
+        preview_pos: Option<[f32; 2]>,
+    },
     MoveClip {
         clip_id: Id,
         origin_start: Frame,
         origin_track: Id,
-        accum_px: f32,
+        kind: TrackKind,
+        duration: Frame,
+        label: String,
+        grab_offset_px: f32,
+        placement: Option<DropPlacement>,
+        preview_pos: Option<[f32; 2]>,
     },
     TrimHead {
         clip_id: Id,
@@ -336,6 +401,8 @@ pub struct AppState {
     pub timeline_drag: TimelineDrag,
     pub context_menu: Option<ContextMenuState>,
     pub drop_hover: bool,
+    pub pending_file_drops: HashMap<PathBuf, (Id, Frame)>,
+    pub file_drop_preview: Option<TimelineFileDropPreview>,
 
     // Preview
     pub preview_surface: NativeSurface,
@@ -435,6 +502,8 @@ impl AppState {
             timeline_drag: TimelineDrag::None,
             context_menu: None,
             drop_hover: false,
+            pending_file_drops: HashMap::new(),
+            file_drop_preview: None,
 
             preview_surface: NativeSurface::new(),
             preview_frame_seq: 0,
@@ -535,9 +604,7 @@ impl AppState {
             if let Some(p) = proj_files.first() {
                 jobs::spawn_load_project(sender.clone(), p.clone());
             } else {
-                for m in media_files {
-                    jobs::spawn_probe(sender.clone(), m, true);
-                }
+                jobs::spawn_probe(sender.clone(), media_files, true);
             }
         } else if !self.open_empty_window {
             let (last, recent) = load_recent_projects();
@@ -700,6 +767,9 @@ impl AppState {
         self.asset_posters.clear();
         self.clip_thumbs.clear();
         self.waveforms.clear();
+        self.pending_file_drops.clear();
+        self.file_drop_preview = None;
+        self.cancel_timeline_drag();
         self.export = ExportState::new(&self.history.project().name);
         self.rename_edit = TextEdit::new(&self.history.project().name);
         self.after_project_change();
@@ -821,6 +891,12 @@ impl AppState {
         }
     }
 
+    pub fn cancel_timeline_drag(&mut self) {
+        self.timeline_drag = TimelineDrag::None;
+        self.snap_line_frame = None;
+        self.file_drop_preview = None;
+    }
+
     pub fn deselect_all(&mut self) {
         self.selected_clips.clear();
         self.selected_word_range = None;
@@ -830,6 +906,7 @@ impl AppState {
         self.recent_menu_open = false;
         self.agent_picker_open = false;
         self.font_picker_open = false;
+        self.cancel_timeline_drag();
     }
 
     pub fn selected_clip(&self) -> Option<&Clip> {
@@ -837,11 +914,33 @@ impl AppState {
         self.history.project().clip(id).map(|(_, c)| c)
     }
 
+    pub fn import_paths_at(&mut self, paths: &[PathBuf], track_id: &str, frame: Frame) {
+        let target_frame = frame.max(0);
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if matches!(
+                ext.as_str(),
+                "mp4" | "mov" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" | "aif" | "jpg" | "jpeg"
+                    | "png" | "heic" | "webp" | "gif"
+            ) {
+                self.pending_file_drops
+                    .insert(path.clone(), (track_id.to_string(), target_frame));
+            }
+        }
+        self.file_drop_preview = None;
+        self.import_paths(paths);
+    }
+
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
         let mut any = false;
+        let mut media = Vec::new();
         for path in paths {
             let ext = path
                 .extension()
@@ -859,12 +958,14 @@ impl AppState {
                 }
                 "mp4" | "mov" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" | "aif" | "jpg" | "jpeg"
                 | "png" | "heic" | "webp" | "gif" => {
-                    let was_empty = self.is_empty();
-                    jobs::spawn_probe(sender.clone(), path.clone(), was_empty);
+                    media.push(path.clone());
                     any = true;
                 }
                 _ => {}
             }
+        }
+        if !media.is_empty() {
+            jobs::spawn_probe(sender, media, self.is_empty());
         }
         if !any && !paths.is_empty() {
             self.push_toast("Unsupported file type", true);
@@ -1185,7 +1286,58 @@ impl AppState {
                         && let Some(asset_id) =
                             outcomes.first().and_then(|o| o.created.first()).cloned()
                         {
-                            if auto_place && matches!(kind, AssetKind::Video | AssetKind::Image) {
+                            if let Some((drop_track, drop_at)) =
+                                self.pending_file_drops.remove(&path)
+                            {
+                                let want_kind = match kind {
+                                    AssetKind::Audio => TrackKind::Audio,
+                                    AssetKind::Video | AssetKind::Image => TrackKind::Video,
+                                };
+                                let track_ok = self
+                                    .history
+                                    .project()
+                                    .track(&drop_track)
+                                    .is_some_and(|t| t.kind == want_kind && !t.locked);
+                                if track_ok {
+                                    let fit = if matches!(kind, AssetKind::Video | AssetKind::Image)
+                                    {
+                                        if landscape {
+                                            Some(Fit::BlurFit)
+                                        } else {
+                                            Some(Fit::Fill)
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Ok(placed) = self.apply_edit(
+                                        &format!("Place {asset_name}"),
+                                        &[EditCommand::AddClip {
+                                            asset: asset_id.clone(),
+                                            track: Some(drop_track.clone()),
+                                            at: Some(drop_at.max(0)),
+                                            source_in: 0.0,
+                                            source_out: None,
+                                            fit,
+                                        }],
+                                    )
+                                        && let Some(cid) = placed
+                                            .first()
+                                            .and_then(|o| o.created.first())
+                                            .cloned()
+                                    {
+                                        // Files dropped together follow each other.
+                                        let end = self.history.project().clip(&cid).map(|(_, c)| c.end());
+                                        for (track, at) in self.pending_file_drops.values_mut() {
+                                            if *track == drop_track && *at == drop_at {
+                                                *at = end.unwrap_or(*at);
+                                            }
+                                        }
+                                        self.select_clip(cid, false);
+                                    }
+                                }
+                            } else if auto_place
+                                && matches!(kind, AssetKind::Video | AssetKind::Image)
+                            {
                                 let fit = if landscape {
                                     Some(Fit::BlurFit)
                                 } else {
@@ -1196,7 +1348,7 @@ impl AppState {
                                     &[EditCommand::AddClip {
                                         asset: asset_id.clone(),
                                         track: Some("v1".into()),
-                                        at: Some(0),
+                                        at: None,
                                         source_in: 0.0,
                                         source_out: None,
                                         fit,
@@ -1227,6 +1379,7 @@ impl AppState {
                         }
                 }
                 Err(e) => {
+                    self.pending_file_drops.remove(&path);
                     self.push_toast(format!("Couldn't import file: {e}"), true);
                 }
             },
