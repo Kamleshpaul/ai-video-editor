@@ -225,6 +225,18 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             println!("Created {}", project_path.display());
             Ok(LaunchMode::Done)
         }
+        "prompt" => {
+            let usage = "usage: rushes prompt PROJECT \"what to do\" [--agent claude] [--model sonnet]";
+            let path = PathBuf::from(args.get(2).context(usage)?);
+            let text = args.get(3).context(usage)?;
+            run_prompt(
+                &path,
+                text,
+                optional_flag(&args[4..], "--agent").as_deref(),
+                optional_flag(&args[4..], "--model"),
+            )?;
+            Ok(LaunchMode::Done)
+        }
         "bundle" => {
             let out = optional_flag(&args[2..], "--out").map(PathBuf::from);
             let app = crate::bundle::build_app_bundle(out.as_deref())?;
@@ -242,7 +254,8 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                    rushes transcribe FILE               Run speech-to-text\n  \
                    rushes frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
                    rushes export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
-                   rushes mcp --socket PATH             MCP stdio proxy\n  \
+                   rushes prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet]
+  rushes mcp --socket PATH             MCP stdio proxy\n  \
                    rushes bundle [--out DIR]            Build dist/Rushes.app"
             );
             Ok(LaunchMode::Done)
@@ -266,6 +279,60 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
 
 /// Loads a `.rushes` file and resolves relative asset, font, and reference paths against the
 /// project file's parent directory.
+/// One agent turn on a project without a window: the same state, tools and session the app uses.
+fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String>) -> Result<()> {
+    use crate::state::{AppState, ChatRole};
+    use std::time::{Duration, Instant};
+
+    let mut state = AppState::new(Vec::new());
+    state.history = History::new(load_project_resolved(path)?);
+    state.open_empty_window = true;
+    state.setup_runtime(Arc::new(|| {}));
+
+    let started = Instant::now();
+    let mut turn = |state: &mut AppState| {
+        state.poll(started.elapsed().as_secs_f64());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    while state.detected_agents.is_empty() {
+        if started.elapsed() > Duration::from_secs(30) {
+            bail!("couldn't find any coding agents");
+        }
+        turn(&mut state);
+    }
+    if let Some(name) = agent {
+        let found = state
+            .detected_agents
+            .iter()
+            .find(|a| a.path.is_some() && format!("{:?}", a.kind).eq_ignore_ascii_case(name))
+            .with_context(|| format!("{name} isn't installed"))?;
+        state.selected_agent = Some(found.kind);
+        state.selected_model = found.models.first().map(|m| m.id.clone());
+    }
+    if model.is_some() {
+        state.selected_model = model;
+    }
+    println!("{}", state.current_agent_label());
+
+    state.send_prompt(text);
+    while state.agent_busy {
+        turn(&mut state);
+    }
+    for message in &state.messages {
+        match &message.role {
+            ChatRole::User => {}
+            ChatRole::Assistant => println!("{}", message.text),
+            ChatRole::Tool { label, ok, .. } => {
+                println!("  {} {label}", if *ok == Some(false) { "x" } else { "-" });
+            }
+        }
+    }
+    for toast in &state.toasts {
+        println!("  ! {}", toast.message);
+    }
+    state.history.project().save(path).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 pub fn load_project_resolved(path: &Path) -> Result<Project> {
     let mut project = Project::load(path).map_err(|e| anyhow::anyhow!("{e}"))?;
     let base = path

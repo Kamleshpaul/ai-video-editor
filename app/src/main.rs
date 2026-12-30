@@ -54,6 +54,12 @@ fn setup(s: &mut AppState, waker: Waker) {
     s.setup_runtime(waker);
 }
 
-fn poll(s: &mut AppState, secs: f64, _tx: &mut Tx) -> bool {
-    s.poll(secs)
+fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
+    let changed = s.poll(secs);
+    // An idle window draws nothing, so timed work has to ask for its own wake-up.
+    let next = s.toasts.iter().map(|t| t.expires_at).chain(s.autosave_due).reduce(f64::min);
+    if let Some(due) = next {
+        tx.wake_after(std::time::Duration::from_secs_f64((due - secs).clamp(0.01, 60.0)));
+    }
+    changed
 }
