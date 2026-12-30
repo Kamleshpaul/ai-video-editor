@@ -3,7 +3,7 @@
 use crate::comments::INPUT_KEY;
 use crate::state::{AppState, format_tc};
 use crate::theme::{AiVideoTokens, icons, mono_medium};
-use rune::{El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
 /// In the transport bar.
@@ -53,6 +53,7 @@ pub fn draft_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
             )
             .child(
                 Button::new("Add")
+                    .leading(icon(&icons::PLUS, 12.0).color(Color::WHITE))
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Small)
                     .on_press(|st: &mut AppState| st.finish_comment())
@@ -81,6 +82,7 @@ pub fn list(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
         )
         .child(
             Button::new(if count == 1 { "Fix it" } else { "Fix all" })
+                .leading(icon(&icons::WAND, 12.0).color(Color::WHITE))
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .disabled(s.agent_busy)

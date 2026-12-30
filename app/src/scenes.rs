@@ -36,6 +36,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("watching", scene_watching),
     ("many-tracks", many_tracks),
     ("transitions", scene_transitions),
+    ("clip-menu", scene_clip_menu),
     ("zoomed-in", scene_zoomed_in),
     ("welcome", scene_welcome),
     ("home", scene_home),
@@ -247,6 +248,15 @@ fn scene_transitions(s: &mut AppState) {
     s.context_menu = Some(crate::state::ContextMenuState {
         kind: crate::state::ContextMenuKind::Cut("c2".into()),
         pos: [500.0, 712.0],
+    });
+}
+
+fn scene_clip_menu(s: &mut AppState) {
+    populate_rich_project(s);
+    s.strip = crate::hand::Strip::Effects;
+    s.context_menu = Some(crate::state::ContextMenuState {
+        kind: crate::state::ContextMenuKind::Clip("c1".into()),
+        pos: [420.0, 520.0],
     });
 }
 

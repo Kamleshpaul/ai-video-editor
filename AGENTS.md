@@ -12,6 +12,7 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort;
   `brief.rs` is the start screen; `sounds.rs` finds free sounds online; `comments.rs` is notes for the AI to fix;
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
+  `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;
   `os.rs` holds everything that differs between macOS and Windows.
 
 Rules

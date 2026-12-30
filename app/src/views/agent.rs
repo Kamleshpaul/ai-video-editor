@@ -44,10 +44,12 @@ pub fn view(
                 .label("Footage and references")
                 .h(24.0)
                 .px(7.0)
+                .gap(5.0)
                 .radius(6.0)
                 .center_y()
                 .hover(k.c.hover)
                 .on_press(|st: &mut AppState| st.brief.open = true)
+                .child(icon(&icons::FOLDER, 12.0).color(t.text_muted))
                 .child(text("Footage and references").font(k.ty.small).color(t.text_secondary))
         });
 
@@ -72,6 +74,7 @@ pub fn view(
             thread = thread.child(
                 row().child(
                     Button::new(format!("Undo all {edits} changes"))
+                        .leading(icon(&icons::UNDO, 12.0).color(t.text_secondary))
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .on_press(|st: &mut AppState| st.undo_ai_turn())
@@ -238,6 +241,7 @@ fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: AiVideoTokens) 
                         .role("button")
                         .label("Undo")
                         .px(6.0)
+                        .gap(4.0)
                         .h(20.0)
                         .radius(4.0)
                         .center_y()
@@ -245,6 +249,7 @@ fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: AiVideoTokens) 
                         .on_press(|st: &mut AppState| {
                             st.undo();
                         })
+                        .child(icon(&icons::UNDO, 11.0).color(t.text_muted))
                         .child(
                             text("Undo")
                                 .font(TextStyle::new(11.0, 500.0))

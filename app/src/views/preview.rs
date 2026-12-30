@@ -8,7 +8,8 @@ use rune::{Color, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
 use ai_video_core::{AssetKind, Clip, ClipContent, EditCommand, Fit, Project, Rgba, Transform};
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+/// `room` is how wide the pane is.
+pub fn view(s: &AppState, room: f32, k: &Kit, t: AiVideoTokens) -> El {
     let proj = s.history.project();
     let ratio = (proj.canvas.width.max(1) as f32) / (proj.canvas.height.max(1) as f32);
 
@@ -71,7 +72,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .child(canvas_inner),
         );
 
-    let transport = transport_bar(s, k, t);
+    let transport = transport_bar(s, room, k, t);
 
     let mut pane = col()
         .key("preview-pane")
@@ -486,7 +487,7 @@ fn drag_clip(st: &mut AppState, id: &str, drag: Drag, scaling: bool, tx: &mut Tx
     }
 }
 
-fn transport_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn transport_bar(s: &AppState, room: f32, k: &Kit, t: AiVideoTokens) -> El {
     let p = s.history.project();
     let fps = p.canvas.fps;
     let total = p.duration();
@@ -587,7 +588,7 @@ fn transport_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .child(play_btn)
                 .child(step_fwd),
         )
-        .child(right.child(dims).child(safe_btn).child(full_btn))
+        .child(right.children((room >= 480.0).then_some(dims)).child(safe_btn).child(full_btn))
 }
 
 pub fn rgba_to_color(c: Rgba) -> Color {

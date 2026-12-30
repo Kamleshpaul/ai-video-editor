@@ -1,5 +1,6 @@
 //! Where an AI edit begins: footage, videos to edit it like, and a few words.
 
+use crate::glyphs;
 use crate::brief::{LENGTHS};
 use crate::jobs::Zone;
 use crate::state::{AppState, AspectPreset, format_secs};
@@ -49,10 +50,11 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> 
         .child(footer(s, k, t, overlays))
 }
 
-fn section(title: &'static str, note: &'static str, t: AiVideoTokens) -> El {
+fn section(mark: &'static Icon, title: &'static str, note: &'static str, t: AiVideoTokens) -> El {
     row()
         .gap(8.0)
         .center_y()
+        .child(icon(mark, 14.0).color(t.text_secondary))
         .child(text(title).font(HEADING).color(t.text_primary))
         .child(text(note).font(SMALL).color(t.text_muted))
 }
@@ -112,19 +114,20 @@ fn zone(
     let name = if zone == Zone::References { "references" } else { "footage" };
     let button = |label: &'static str, folder: bool| {
         Button::new(label)
+            .leading(icon(if folder { &icons::FOLDER } else { &icons::PLUS }, 12.0).color(t.text_secondary))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |_: &mut AppState, tx: &mut Tx| crate::keys::open_zone_dialog(zone, folder, tx))
             .build(k)
             .key(format!("start-{name}-{}", if folder { "folder" } else { "files" }))
     };
-    let mut head = row().w_full().h(24.0).gap(8.0).center_y().child(text(title).font(HEADING).color(t.text_primary));
+    let mut head = row().w_full().h(24.0).gap(8.0).center_y().child(icon(if zone == Zone::References { &icons::STAR } else { &icons::FILM }, 14.0).color(t.text_secondary)).child(text(title).font(HEADING).color(t.text_primary));
     if zone == Zone::Footage && s.brief.reading > 0 {
         head = head
             .child(Spinner::new().size(11.0).build(k))
             .child(text("Reading files…").font(SMALL).color(t.text_muted));
     }
-    let buttons = row().gap(6.0).child(button("Choose files…", false)).child(button("Choose folder…", true));
+    let buttons = row().gap(6.0).child(button("Files…", false)).child(button("Folder…", true));
     let body = if tiles.is_empty() {
         col()
             .w_full()
@@ -222,18 +225,20 @@ fn tile(
 }
 
 fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
-    let chip = |key: String, label: String, active: bool| {
+    let chip = |key: String, mark: Option<&'static Icon>, label: String, active: bool| {
         row()
             .key(key)
             .role("button")
             .label(label.clone())
             .h(28.0)
             .px(11.0)
+            .gap(6.0)
             .radius(7.0)
             .center_y()
             .fill(if active { t.accent_soft } else { t.surface_panel })
             .border(1.0, if active { t.accent } else { t.border_hairline })
             .hover(k.c.hover)
+            .children(mark.map(|m| icon(m, 13.0).color(if active { t.accent_text } else { t.text_muted })))
             .child(text(label).font(TextStyle::new(12.0, 500.0)).color(if active { t.text_primary } else { t.text_secondary }))
     };
     let mut lengths = row().gap(6.0);
@@ -241,7 +246,7 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         let label = length.map_or("AI decides".into(), |n| format!("{n} s"));
         let key = format!("start-length-{}", length.unwrap_or(0));
         lengths = lengths.child(
-            chip(key, label, s.brief.length == length).on_press(move |st: &mut AppState| st.brief.length = length),
+            chip(key, length.is_none().then_some(&icons::SPARKLE), label, s.brief.length == length).on_press(move |st: &mut AppState| st.brief.length = length),
         );
     }
     let canvas = s.history.project().canvas;
@@ -250,7 +255,7 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     for aspect in AspectPreset::ALL {
         let (w, h) = aspect.size();
         shapes = shapes.child(
-            chip(format!("start-shape-{}", aspect.short_label()), aspect.label().into(), aspect == current).on_press(
+            chip(format!("start-shape-{}", aspect.short_label()), Some(glyphs::shape(aspect)), aspect.label().into(), aspect == current).on_press(
                 move |st: &mut AppState| {
                     let canvas = EditCommand::SetCanvas { width: Some(w), height: Some(h), fps: None, background: None };
                     let _ = st.apply_edit("Set shape", &[canvas]);
@@ -262,7 +267,7 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     for (language, label) in crate::ai::LANGUAGES {
         let active = s.settings.spoken.as_deref() == language;
         languages = languages.child(
-            chip(format!("start-language-{}", language.unwrap_or("mac")), label.into(), active)
+            chip(format!("start-language-{}", language.unwrap_or("mac")), language.is_none().then_some(&glyphs::COMPUTER), label.into(), active)
                 .on_press(move |st: &mut AppState| st.choose_language(language)),
         );
     }
@@ -273,10 +278,10 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
             row()
                 .w_full()
                 .gap(32.0)
-                .child(col().gap(10.0).child(section("Length", "", t)).child(lengths))
-                .child(col().gap(10.0).child(section("Shape", "", t)).child(shapes)),
+                .child(col().gap(10.0).child(section(&glyphs::CLOCK, "Length", "", t)).child(lengths))
+                .child(col().gap(10.0).child(section(&glyphs::CROP, "Shape", "", t)).child(shapes)),
         )
-        .child(col().gap(10.0).child(section("Spoken language", "For captions", t)).child(languages))
+        .child(col().gap(10.0).child(section(&glyphs::GLOBE, "Spoken language", "For captions", t)).child(languages))
 }
 
 fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
@@ -288,7 +293,7 @@ fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .build(k)
         .key("start-about")
         .w_full();
-    col().w_full().gap(10.0).child(section("What do you want?", "In any language", t)).child(about)
+    col().w_full().gap(10.0).child(section(&icons::COMMENT, "What do you want?", "In any language", t)).child(about)
 }
 
 fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
@@ -296,6 +301,7 @@ fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El
     if !s.is_empty() {
         right = right.child(
             Button::new("Go to timeline")
+                .leading(icon(&icons::FILM, 14.0).color(t.text_secondary))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Large)
                 .on_press(|st: &mut AppState| st.brief.open = false)

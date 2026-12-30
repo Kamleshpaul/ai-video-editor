@@ -1,6 +1,7 @@
 //! Bottom resizable dock: media strip (assets + import) and custom painted NLE timeline reusing
 //! `rune_kit::timeline` math (ruler ticks, frame/x mapping, snapping, timecode).
 
+use crate::glyphs;
 use crate::filmstrip::{TILE, tiles};
 use crate::hand::{LANES, Look, Strip, is_cut};
 use crate::state::{
@@ -227,15 +228,15 @@ fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .fill(t.surface_chrome)
         .child(add_btn)
         .child(row().gap(2.0).center_y().children([
-            strip_tab(s, "Media", Strip::Media, k, t),
-            strip_tab(s, "Transitions", Strip::Transitions, k, t),
-            strip_tab(s, "Effects", Strip::Effects, k, t),
+            strip_tab(s, &icons::FILM, "Media", Strip::Media, k, t),
+            strip_tab(s, &icons::TRANSITION, "Transitions", Strip::Transitions, k, t),
+            strip_tab(s, &icons::WAND, "Effects", Strip::Effects, k, t),
         ]))
         .child(el().w(1.0).h(22.0).fill(t.border_hairline))
         .child(items)
 }
 
-fn strip_tab(s: &AppState, name: &'static str, strip: Strip, k: &Kit, t: AiVideoTokens) -> El {
+fn strip_tab(s: &AppState, mark: &'static rune::Icon, name: &'static str, strip: Strip, k: &Kit, t: AiVideoTokens) -> El {
     let on = s.strip == strip;
     row()
         .key(format!("strip-tab-{name}"))
@@ -243,11 +244,13 @@ fn strip_tab(s: &AppState, name: &'static str, strip: Strip, k: &Kit, t: AiVideo
         .label(name)
         .h(24.0)
         .px(8.0)
+        .gap(5.0)
         .radius(6.0)
         .center_y()
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover(k.c.hover)
         .on_press(move |st: &mut AppState| st.strip = strip)
+        .child(icon(mark, 12.0).color(if on { t.accent_text } else { t.text_muted }))
         .child(text(name).font(k.ty.small).color(if on { t.text_primary } else { t.text_muted }))
 }
 
@@ -279,7 +282,7 @@ fn look_chip(s: &AppState, name: &'static str, look: Look, k: &Kit, t: AiVideoTo
                 .center_y()
                 .fill(Color::srgba(0x18191df0))
                 .border(1.0, t.accent)
-                .child(icon(look_icon(look), 11.0).color(Color::WHITE))
+                .child(icon(look_icon(look), 13.0).color(Color::WHITE))
                 .child(text(name).font(TextStyle::new(11.0, 500.0)).color(Color::WHITE))
         })
         .on_payload_drag_start(move |st: &mut AppState, _: &DragPayload, tx: &mut Tx| {
@@ -292,14 +295,14 @@ fn look_chip(s: &AppState, name: &'static str, look: Look, k: &Kit, t: AiVideoTo
                 tx.instant();
             }
         })
-        .child(icon(look_icon(look), 11.0).color(t.text_secondary))
+        .child(icon(look_icon(look), 13.0).color(t.text_secondary))
         .child(text(name).font(TextStyle::new(11.0, 500.0)).color(t.text_primary))
 }
 
 fn look_icon(look: Look) -> &'static rune::Icon {
     match look {
-        Look::Transition(_) => &icons::TRANSITION,
-        Look::Effect(_) => &icons::WAND,
+        Look::Transition(kind) => glyphs::transition(Some(kind)),
+        Look::Effect(kind) => glyphs::effect(kind),
     }
 }
 
@@ -984,7 +987,10 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: AiVideoToken
     if clip.transition.is_some() || !narrow {
         let size = if clip.transition.is_some() { 18.0 } else { 14.0 };
         let id = clip.id.clone();
-        let (mark, name) = if clip.transition.is_some() { (&icons::TRANSITION, "Change transition") } else { (&icons::PLUS, "Add transition") };
+        let (mark, name) = match clip.transition {
+            Some(now) => (glyphs::transition(Some(now.kind)), "Change transition"),
+            None => (&icons::PLUS, "Add transition"),
+        };
         let open = matches!(&s.context_menu, Some(ContextMenuState { kind: ContextMenuKind::Cut(at), .. }) if *at == clip.id);
         marks.push(
             el().key(format!("cut-{}", clip.id))
@@ -1001,7 +1007,7 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: AiVideoToken
                     let pos = tx.press_point().map_or([200.0, 200.0], |p| [p.window_x, p.window_y]);
                     st.context_menu = Some(ContextMenuState { kind: ContextMenuKind::Cut(id.clone()), pos });
                 })
-                .child(icon(mark, if clip.transition.is_some() { 11.0 } else { 8.0 }).color(Color::WHITE)),
+                .child(icon(mark, if clip.transition.is_some() { 12.0 } else { 8.0 }).color(Color::WHITE)),
         );
     }
     marks

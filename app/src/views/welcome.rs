@@ -1,11 +1,12 @@
 //! Connect an AI, or carry on by hand. Shown once at first, then whenever it's asked for.
 
 use super::picker::brand;
+use crate::glyphs;
 use crate::jobs;
 use crate::projects::Screen;
 use crate::state::AppState;
 use crate::theme::{AiVideoTokens, icons};
-use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 use ai_video_agent::AgentInfo;
 
@@ -28,6 +29,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let first_time = !s.settings.welcomed;
     let mut actions = row().w_full().pt(6.0).gap(8.0).center_y().justify_between().child(
         Button::new("Edit by hand")
+            .leading(icon(&glyphs::PENCIL, 14.0).color(t.text_secondary))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Large)
             .on_press(|st: &mut AppState| st.finish_welcome(None))
@@ -36,6 +38,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     );
     let mut right = row().gap(8.0).center_y().child(
         Button::new(if s.detecting_agents { "Checking…" } else { "Check again" })
+            .leading(icon(&glyphs::SPIN, 14.0).color(t.text_secondary))
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Large)
             .disabled(s.detecting_agents)
@@ -46,6 +49,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     if !first_time {
         right = right.child(
             Button::new(if s.welcome_from == Screen::Editor { "Back to project" } else { "Back" })
+                .leading(icon(&glyphs::LEFT, 14.0).color(t.text_secondary))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Large)
                 .on_press(|st: &mut AppState| st.close_welcome())
@@ -113,6 +117,7 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: AiVideoTokens) -> El {
     if let Some(program) = agent.path.clone().filter(|_| agent.signed_in != Some(true)) {
         right = right.child(
             Button::new("Sign in…")
+                .leading(icon(&glyphs::SIGN_IN, 12.0).color(if agent.signed_in == Some(false) { Color::WHITE } else { t.text_secondary }))
                 .variant(if agent.signed_in == Some(false) { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
                 .control_size(ControlSize::Small)
                 .on_press(move |st: &mut AppState| {
@@ -127,6 +132,7 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: AiVideoTokens) -> El {
     if agent.ready() {
         right = right.child(
             Button::new(if using { "In use" } else { "Use" })
+                .leading(icon(&icons::CHECK, 12.0).color(if using { t.text_secondary } else { Color::WHITE }))
                 .variant(if using { ButtonVariant::Neutral } else { ButtonVariant::Contrast })
                 .control_size(ControlSize::Small)
                 .on_press(move |st: &mut AppState| st.finish_welcome(Some(kind)))

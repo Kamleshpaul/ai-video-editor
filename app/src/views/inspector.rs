@@ -3,10 +3,11 @@
 //! - Clip: contextual media/text parameters
 //! - Captions: flowing transcript words (click seeks, Shift+click selects range, Delete cuts, double-click edits)
 
+use crate::glyphs;
 use crate::state::{AppState, InspectorTab};
 use crate::theme::{AiVideoTokens, icons, mono_style, section_label_style};
 use crate::views::preview::rgba_to_color;
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
@@ -31,7 +32,7 @@ pub fn view(
         .radius(7.0)
         .fill(k.c.layer_02)
         .border(1.0, t.border_hairline)
-        .children(["Style", "Clip", "Captions"].into_iter().enumerate().map(|(i, lbl)| {
+        .children([(&icons::FONT, "Style"), (&icons::SLIDERS, "Clip"), (&icons::CAPTIONS, "Captions")].into_iter().enumerate().map(|(i, (mark, lbl))| {
             let active = s.inspector_tab.index() == i;
             row()
                 .key(format!("inspector-tab-{lbl}"))
@@ -40,6 +41,7 @@ pub fn view(
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
+                .gap(5.0)
                 .radius(5.0)
                 .center()
                 .fill(if active { k.c.layer_04 } else { Color::TRANSPARENT })
@@ -47,6 +49,7 @@ pub fn view(
                 .on_press(move |st: &mut AppState| {
                     st.inspector_tab = InspectorTab::from_index(i);
                 })
+                .child(icon(mark, 12.0).color(if active { t.accent_text } else { t.text_muted }))
                 .child(
                     text(lbl)
                         .font(TextStyle::new(12.0, if active { 600.0 } else { 400.0 }))
@@ -178,7 +181,7 @@ fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     };
     let hi_seg = pill_row(
         "style-highlight-mode",
-        &["Off", "Color", "Box", "Pop"],
+        &[(&glyphs::NONE, "Off"), (&glyphs::PALETTE, "Color"), (&glyphs::BOXED, "Box"), (&glyphs::POP, "Pop")],
         hi_idx.min(3),
         k,
         t,
@@ -206,7 +209,7 @@ fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .padding(12.0)
         .gap(16.0)
         .child(
-            section("Font", t)
+            section(&icons::FONT, "Font", t)
                 .child(
                     TextInput::new(&s.font_search)
                         .placeholder("Search fonts…")
@@ -229,24 +232,24 @@ fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 ),
         )
         .child(
-            section("Captions", t)
-                .child(slider_row("Size", p.style.caption.size, 36.0, 128.0, format!("{:.0} pt", p.style.caption.size), "cap-size", k, t, |st, v| {
+            section(&icons::CAPTIONS, "Captions", t)
+                .child(slider_row(&glyphs::TEXT_SIZE, "Size", p.style.caption.size, 36.0, 128.0, format!("{:.0} pt", p.style.caption.size), "cap-size", k, t, |st, v| {
                     let _ = st.apply_edit("Caption size", &[EditCommand::PatchStyle { patch: serde_json::json!({ "caption": { "size": v } }) }]);
                 }))
-                .child(slider_row("Position", p.style.caption.y, 0.15, 0.90, format!("{:.0}%", p.style.caption.y * 100.0), "cap-pos", k, t, |st, v| {
+                .child(slider_row(&glyphs::HEIGHT, "Position", p.style.caption.y, 0.15, 0.90, format!("{:.0}%", p.style.caption.y * 100.0), "cap-pos", k, t, |st, v| {
                     let _ = st.apply_edit("Caption position", &[EditCommand::PatchStyle { patch: serde_json::json!({ "caption": { "y": v } }) }]);
                 }))
-                .child(col().gap(5.0).child(text("Highlight").font(k.ty.small).color(t.text_secondary)).child(hi_seg))
-                .child(col().gap(5.0).child(text("Accent color").font(k.ty.small).color(t.text_secondary)).child(swatches)),
+                .child(col().gap(5.0).child(caption(&icons::STAR, "Highlight", k, t)).child(hi_seg))
+                .child(col().gap(5.0).child(caption(&glyphs::PALETTE, "Accent color", k, t)).child(swatches)),
         )
         .child(
-            section("Color grade", t)
-                .child(grade_slider("Exposure", grade.exposure, -1.0, 1.0, "grade-exp", k, t, |mut g, v| { g.exposure = v; g }))
-                .child(grade_slider("Contrast", grade.contrast, -1.0, 1.0, "grade-con", k, t, |mut g, v| { g.contrast = v; g }))
-                .child(grade_slider("Saturation", grade.saturation, -1.0, 1.0, "grade-sat", k, t, |mut g, v| { g.saturation = v; g }))
-                .child(grade_slider("Warmth", grade.temperature, -1.0, 1.0, "grade-temp", k, t, |mut g, v| { g.temperature = v; g }))
-                .child(grade_slider("Vignette", grade.vignette, 0.0, 1.0, "grade-vig", k, t, |mut g, v| { g.vignette = v; g }))
-                .child(grade_slider("Grain", grade.grain, 0.0, 1.0, "grade-grain", k, t, |mut g, v| { g.grain = v; g })),
+            section(&glyphs::SPLIT, "Color grade", t)
+                .child(grade_slider(&glyphs::SUN, "Exposure", grade.exposure, -1.0, 1.0, "grade-exp", k, t, |mut g, v| { g.exposure = v; g }))
+                .child(grade_slider(&glyphs::CONTRAST, "Contrast", grade.contrast, -1.0, 1.0, "grade-con", k, t, |mut g, v| { g.contrast = v; g }))
+                .child(grade_slider(&glyphs::DROP, "Saturation", grade.saturation, -1.0, 1.0, "grade-sat", k, t, |mut g, v| { g.saturation = v; g }))
+                .child(grade_slider(&glyphs::WARMTH, "Warmth", grade.temperature, -1.0, 1.0, "grade-temp", k, t, |mut g, v| { g.temperature = v; g }))
+                .child(grade_slider(&glyphs::VIGNETTE, "Vignette", grade.vignette, 0.0, 1.0, "grade-vig", k, t, |mut g, v| { g.vignette = v; g }))
+                .child(grade_slider(&glyphs::GRAIN, "Grain", grade.grain, 0.0, 1.0, "grade-grain", k, t, |mut g, v| { g.grain = v; g })),
         )
 }
 
@@ -284,7 +287,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .padding(12.0)
                 .gap(16.0)
                 .child(
-                    section("Title text", t).child(
+                    section(&icons::TYPE_T, "Title text", t).child(
                         TextInput::new(&s.caption_edit_cache)
                             .placeholder(txt.clone())
                             .on_edit(|st: &mut AppState| &mut st.caption_edit_cache)
@@ -294,8 +297,8 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                     ),
                 )
                 .child(
-                    section("Appearance", t)
-                        .child(slider_row("Size", style.size, 32.0, 180.0, format!("{:.0} pt", style.size), "title-size", k, t, move |st, v| {
+                    section(&icons::EYE, "Appearance", t)
+                        .child(slider_row(&glyphs::TEXT_SIZE, "Size", style.size, 32.0, 180.0, format!("{:.0} pt", style.size), "title-size", k, t, move |st, v| {
                             let mut next = st_copy.clone();
                             next.size = v;
                             let _ = st.apply_edit("Title size", &[EditCommand::UpdateClip {
@@ -311,7 +314,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                                 style: Some(next),
                             }]);
                         }))
-                        .child(slider_row("Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "title-opacity", k, t, move |st, v| {
+                        .child(slider_row(&glyphs::OPACITY, "Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "title-opacity", k, t, move |st, v| {
                             let mut tr = clip_copy.transform;
                             tr.opacity = v;
                             let _ = st.apply_edit("Title opacity", &[EditCommand::UpdateClip {
@@ -374,11 +377,11 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         ),
                 )
                 .child(
-                    section("Timing & sound", t)
-                        .child(slider_row("Speed", *speed, 0.25, 4.0, format!("{:.2}×", speed), "clip-speed", k, t, move |st, v| {
+                    section(&glyphs::CLOCK, "Timing & sound", t)
+                        .child(slider_row(&glyphs::SPEED, "Speed", *speed, 0.25, 4.0, format!("{:.2}×", speed), "clip-speed", k, t, move |st, v| {
                             let _ = st.apply_edit("Set speed", &[EditCommand::SetSpeed { clip: cid_spd.clone(), speed: v }]);
                         }))
-                        .child(slider_row("Volume", clip.volume, 0.0, 2.0, format!("{:.0}%", clip.volume * 100.0), "clip-vol", k, t, move |st, v| {
+                        .child(slider_row(&icons::VOLUME, "Volume", clip.volume, 0.0, 2.0, format!("{:.0}%", clip.volume * 100.0), "clip-vol", k, t, move |st, v| {
                             let _ = st.apply_edit("Set volume", &[EditCommand::UpdateClip {
                                 clip: cid_vol.clone(), volume: Some(v), fade_in: None, fade_out: None,
                                 transform: None, fit: None, motion: None, color: None, text: None, style: None,
@@ -386,10 +389,10 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         })),
                 )
                 .child(
-                    section("Framing", t)
+                    section(&glyphs::CROP, "Framing", t)
                         .child(pill_row(
                             "clip-fit-seg",
-                            &["Fill", "Fit", "Blur"],
+                            &[(&glyphs::FILL, "Fill"), (&glyphs::WHOLE, "Fit"), (&glyphs::DROP, "Blur")],
                             fit_idx,
                             k,
                             t,
@@ -401,7 +404,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                                 }]);
                             },
                         ))
-                        .child(slider_row("Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "clip-opacity", k, t, move |st, v| {
+                        .child(slider_row(&glyphs::OPACITY, "Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "clip-opacity", k, t, move |st, v| {
                             let mut tr = tr_copy;
                             tr.opacity = v;
                             let _ = st.apply_edit("Set opacity", &[EditCommand::UpdateClip {
@@ -411,9 +414,10 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         })),
                 )
                 .child(
-                    section("Camera move", t).child(chips(
+                    section(&glyphs::CAMERA, "Camera move", t).child(chips(
                         "clip-motion",
                         &MOTIONS,
+                        glyphs::motion,
                         |m| clip.motion == m,
                         k,
                         t,
@@ -428,9 +432,10 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         },
                     )),
                 )
-                .child(section("Transition into it", t).child(chips(
+                .child(section(&icons::TRANSITION, "Transition into it", t).child(chips(
                     "clip-transition",
                     &TRANSITIONS,
+                    glyphs::transition,
                     |kind| clip.transition.map(|tr| tr.kind) == kind,
                     k,
                     t,
@@ -446,7 +451,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     }
 }
 
-const MOTIONS: [(&str, Motion); 11] = [
+pub const MOTIONS: [(&str, Motion); 11] = [
     ("None", Motion::None),
     ("Zoom in", Motion::ZoomIn),
     ("Zoom out", Motion::ZoomOut),
@@ -493,7 +498,7 @@ pub const EFFECTS: [(&str, EffectKind); 10] = [
 /// Press to add or remove; each one on gets a strength.
 fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
     let (id, now) = (clip.id.clone(), clip.effects.clone());
-    let mut part = section("Effects", t).child(chips("clip-effect", &EFFECTS, |kind| clip.effects.iter().any(|e| e.kind == kind), k, t, move |st, kind| {
+    let mut part = section(&icons::WAND, "Effects", t).child(chips("clip-effect", &EFFECTS, glyphs::effect, |kind| clip.effects.iter().any(|e| e.kind == kind), k, t, move |st, kind| {
         let mut next = now.clone();
         if next.iter().any(|e| e.kind == kind) {
             next.retain(|e| e.kind != kind);
@@ -509,7 +514,7 @@ fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
         let Some(at) = clip.effects.iter().position(|e| e.kind == kind).filter(|_| kind != EffectKind::Mirror) else { continue };
         let (id, now) = (clip.id.clone(), clip.effects.clone());
         let amount = now[at].amount;
-        part = part.child(slider_row(label, amount, 0.0, 1.0, format!("{:.0}%", amount * 100.0), label, k, t, move |st, v| {
+        part = part.child(slider_row(glyphs::effect(kind), label, amount, 0.0, 1.0, format!("{:.0}%", amount * 100.0), label, k, t, move |st, v| {
             let mut next = now.clone();
             next[at].amount = v;
             let _ = st.apply_edit("Effect strength", &[EditCommand::SetEffects { clip: id.clone(), effects: next }]);
@@ -521,6 +526,7 @@ fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
 pub fn chips<T: Copy + 'static>(
     key: &'static str,
     choices: &[(&'static str, T)],
+    mark: impl Fn(T) -> &'static Icon,
     active: impl Fn(T) -> bool,
     k: &Kit,
     t: AiVideoTokens,
@@ -533,13 +539,15 @@ pub fn chips<T: Copy + 'static>(
             .role("button")
             .label(label)
             .h(24.0)
-            .px(8.0)
+            .px(7.0)
+            .gap(5.0)
             .radius(6.0)
             .center_y()
             .fill(if on { t.accent_soft } else { k.c.layer_02 })
             .border(1.0, if on { t.accent } else { t.border_hairline })
             .hover(k.c.hover)
             .on_press(move |st: &mut AppState| pick(st, value))
+            .child(icon(mark(value), 12.0).color(if on { t.accent_text } else { t.text_muted }))
             .child(text(label).font(TextStyle::new(11.0, 500.0)).color(if on { t.text_primary } else { t.text_secondary }))
     }))
 }
@@ -561,6 +569,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .gap(6.0)
         .child(
             Button::new("Transcribe")
+                .leading(icon(&glyphs::MIC, 13.0).color(t.text_secondary))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|st: &mut AppState| {
@@ -585,6 +594,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         )
         .child(
             Button::new("Remove pauses")
+                .leading(icon(&glyphs::PAUSES, 13.0).color(t.text_secondary))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|st: &mut AppState| {
@@ -610,7 +620,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
             col()
                 .w_full()
                 .gap(5.0)
-                .child(text("Spoken language").font(k.ty.small).color(t.text_secondary))
+                .child(caption(&glyphs::GLOBE, "Spoken language", k, t))
                 .child(language_list(s, k, t)),
         )
         .child(actions);
@@ -641,6 +651,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         .h(22.0)
                         .radius(4.0)
                         .fill(t.accent)
+                        .gap(4.0)
                         .center_y()
                         .on_press(move |st: &mut AppState| {
                             let _ = st.apply_edit(
@@ -652,6 +663,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                             );
                             st.selected_word_range = None;
                         })
+                        .child(icon(&icons::SCISSORS, 11.0).color(Color::WHITE))
                         .child(text("Cut").font(TextStyle::new(11.0, 500.0)).color(Color::WHITE)),
                 ),
         );
@@ -672,6 +684,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .py(20.0)
                 .gap(6.0)
                 .items_center()
+                .child(icon(&icons::CAPTIONS, 20.0).color(t.text_muted))
                 .child(text("No transcript yet").font(k.ty.ui_medium).color(t.text_primary))
                 .child(
                     text("Click Transcribe to get word-timed captions you can click to seek or delete to cut.")
@@ -786,7 +799,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         }
 
         content = content.child(
-            section(&asset.name, t)
+            section(&icons::FILM, &asset.name, t)
                 .child(word_flow)
                 .child(
                     text("Click seeks · Select a range then Delete cuts · Double-click fixes a word")
@@ -835,7 +848,7 @@ fn language_list(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
 fn pill_row(
     key: &'static str,
-    labels: &[&'static str],
+    labels: &[(&'static Icon, &'static str)],
     active_idx: usize,
     k: &Kit,
     t: AiVideoTokens,
@@ -850,41 +863,55 @@ fn pill_row(
         .radius(6.0)
         .fill(k.c.layer_02)
         .border(1.0, t.border_hairline)
-        .children(labels.iter().enumerate().map(|(i, lbl)| {
+        .children(labels.iter().enumerate().map(|(i, &(mark, lbl))| {
             let active = active_idx == i;
             let cb = on_pick.clone();
             row()
                 .role("button")
-                .label(*lbl)
+                .label(lbl)
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
+                .gap(4.0)
                 .radius(4.0)
                 .center()
                 .fill(if active { k.c.layer_04 } else { Color::TRANSPARENT })
                 .hover(k.c.hover)
                 .on_press(move |st: &mut AppState| cb(st, i))
+                .child(icon(mark, 12.0).color(if active { t.accent_text } else { t.text_muted }))
                 .child(
-                    text(*lbl)
+                    text(lbl)
                         .font(TextStyle::new(11.0, if active { 600.0 } else { 400.0 }))
                         .color(if active { t.text_primary } else { t.text_secondary }),
                 )
         }))
 }
 
-fn section(title: &str, t: AiVideoTokens) -> El {
+/// The name of a control, above it.
+fn caption(mark: &'static Icon, label: &'static str, k: &Kit, t: AiVideoTokens) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(icon(mark, 12.0).color(t.text_muted))
+        .child(text(label).font(k.ty.small).color(t.text_secondary))
+}
+
+fn section(mark: &'static Icon, title: &str, t: AiVideoTokens) -> El {
     col()
         .w_full()
         .gap(8.0)
         .child(
-            text(title.to_uppercase())
-                .font(section_label_style())
-                .color(t.text_muted),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(icon(mark, 12.0).color(t.text_muted))
+                .child(text(title.to_uppercase()).font(section_label_style()).color(t.text_muted)),
         )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn slider_row(
+    mark: &'static Icon,
     label: &'static str,
     value: f32,
     min: f32,
@@ -903,7 +930,13 @@ pub fn slider_row(
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(text(label).font(k.ty.small).color(t.text_secondary))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(icon(mark, 12.0).color(t.text_muted))
+                        .child(text(label).font(k.ty.small).color(t.text_secondary)),
+                )
                 .child(text(readout).font(mono_style(10.5)).color(t.text_muted)),
         )
         .child(
@@ -924,6 +957,7 @@ pub fn slider_row(
 
 #[allow(clippy::too_many_arguments)]
 fn grade_slider(
+    mark: &'static Icon,
     label: &'static str,
     value: f32,
     min: f32,
@@ -934,7 +968,7 @@ fn grade_slider(
     update: impl Fn(ColorAdjust, f32) -> ColorAdjust + 'static,
 ) -> El {
     let readout = format!("{value:+.2}");
-    slider_row(label, value, min, max, readout, key, k, t, move |st, v| {
+    slider_row(mark, label, value, min, max, readout, key, k, t, move |st, v| {
         let next = update(st.history.project().style.grade, v);
         if let Ok(val) = serde_json::to_value(next) {
             let _ = st.apply_edit(

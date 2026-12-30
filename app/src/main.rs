@@ -14,6 +14,7 @@ mod projects;
 mod questions;
 mod scenes;
 mod filmstrip;
+mod glyphs;
 mod hand;
 mod sounds;
 mod state;

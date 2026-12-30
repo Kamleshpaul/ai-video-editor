@@ -85,6 +85,7 @@ pub fn card(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
                 .center_y()
                 .child(
                     Button::new("You decide")
+                        .leading(icon(&icons::SPARKLE, 12.0).color(t.text_secondary))
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .on_press(|st: &mut AppState| st.let_ai_decide())
@@ -93,6 +94,7 @@ pub fn card(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
                 )
                 .child(
                     Button::new("Answer")
+                        .leading(icon(&icons::ARROW_UP, 12.0).color(Color::WHITE))
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
                         .disabled(!s.may_answer())

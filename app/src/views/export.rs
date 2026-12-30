@@ -1,5 +1,6 @@
 //! The export window: what comes out and where it goes, progress, then what to do with the file.
 
+use crate::glyphs;
 use crate::state::{AppState, ExportPhase, ExportPreset, format_secs};
 use crate::theme::{AiVideoTokens, icons, mono_style};
 use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
@@ -105,6 +106,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
             .justify_end()
             .child(
                 Button::new("Cancel")
+                    .leading(icon(&icons::CLOSE, 13.0).color(t.text_secondary))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
                     .on_press(|st: &mut AppState| st.export.open = false)
@@ -125,6 +127,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
             .justify_end()
             .child(
                 Button::new("Cancel export")
+                    .leading(icon(&icons::STOP, 13.0).color(t.text_secondary))
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Regular)
                     .on_press(|st: &mut AppState| st.cancel_export())
@@ -203,6 +206,7 @@ fn credits_box(credits: String, k: &Kit, t: AiVideoTokens) -> El {
                 .child(text("Add this to your post's description").font(k.ty.ui_medium).color(t.text_primary))
                 .child(
                     Button::new("Copy")
+                        .leading(icon(&icons::COPY, 12.0).color(t.text_secondary))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
                         .on_press({
@@ -308,6 +312,7 @@ fn save_to(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         )
         .child(
             Button::new("Change…")
+                .leading(icon(&glyphs::PENCIL, 12.0).color(t.text_secondary))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(|_: &mut AppState, tx: &mut Tx| crate::keys::open_export_folder_dialog(tx))
@@ -318,7 +323,7 @@ fn save_to(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
 fn platforms(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let chosen = ExportPreset::ALL.iter().position(|p| *p == s.export.preset).unwrap_or(0);
-    let tabs = export_pills("export-presets", &["Reels", "Shorts", "TikTok", "Custom"], chosen, k, t, |st, i| {
+    let tabs = export_pills("export-presets", &[(Some(&icons::BRAND_REEL), "Reels"), (Some(&icons::PLAY), "Shorts"), (Some(&icons::MUSIC), "TikTok"), (Some(&icons::SLIDERS), "Custom")], chosen, k, t, |st, i| {
         st.export.apply_preset(ExportPreset::ALL[i]);
     });
     let canvas = s.history.project().canvas;
@@ -337,9 +342,9 @@ fn platforms(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 fn fine_settings(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     const RATES: [u32; 3] = [24, 30, 60];
     let rate = RATES.iter().position(|r| *r == s.export.fps).unwrap_or(1);
-    let rates = export_pills("export-fps", &["24", "30", "60"], rate, k, t, |st, i| st.export.fps = RATES[i]);
+    let rates = export_pills("export-fps", &[(None, "24"), (None, "30"), (None, "60")], rate, k, t, |st, i| st.export.fps = RATES[i]);
     let hevc = s.export.codec == ExportCodec::Hevc;
-    let codec = export_pills("export-codec", &["H.264", "HEVC"], usize::from(hevc), k, t, |st, i| {
+    let codec = export_pills("export-codec", &[(None, "H.264"), (None, "HEVC")], usize::from(hevc), k, t, |st, i| {
         st.export.codec = if i == 1 { ExportCodec::Hevc } else { ExportCodec::H264 };
     });
     col()
@@ -361,7 +366,7 @@ fn fine_settings(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
 fn export_pills(
     key: &'static str,
-    labels: &[&'static str],
+    labels: &[(Option<&'static rune::Icon>, &'static str)],
     active_idx: usize,
     k: &Kit,
     t: AiVideoTokens,
@@ -376,23 +381,25 @@ fn export_pills(
         .radius(7.0)
         .fill(k.c.layer_02)
         .border(1.0, t.border_hairline)
-        .children(labels.iter().enumerate().map(|(i, lbl)| {
+        .children(labels.iter().enumerate().map(|(i, &(mark, lbl))| {
             let active = active_idx == i;
             let cb = on_pick.clone();
             row()
                 .key(format!("{key}-{lbl}"))
                 .role("button")
-                .label(*lbl)
+                .label(lbl)
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
+                .gap(5.0)
                 .radius(5.0)
                 .center()
                 .fill(if active { k.c.layer_04 } else { Color::TRANSPARENT })
                 .hover(k.c.hover)
                 .on_press(move |st: &mut AppState| cb(st, i))
+                .children(mark.map(|m| icon(m, 13.0).color(if active { t.accent_text } else { t.text_muted })))
                 .child(
-                    text(*lbl)
+                    text(lbl)
                         .font(TextStyle::new(11.5, if active { 600.0 } else { 400.0 }))
                         .color(if active { t.text_primary } else { t.text_secondary }),
                 )

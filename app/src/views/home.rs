@@ -28,6 +28,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .gap(8.0)
                 .child(
                     Button::new("Open file…")
+                        .leading(icon(&icons::FOLDER, 14.0).color(t.text_secondary))
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Large)
                         .on_press(|_: &mut AppState, tx: &mut Tx| crate::keys::open_project_dialog(tx))

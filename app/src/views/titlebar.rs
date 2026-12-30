@@ -1,6 +1,7 @@
 //! Titlebar with traffic lights inline: project name (inline rename), undo/redo, aspect menu,
 //! recent projects menu, inspector toggle, and prominent Export button.
 
+use crate::glyphs;
 use crate::projects::Screen;
 use crate::state::{AppState, AspectPreset};
 use crate::theme::{AiVideoTokens, icons};
@@ -115,19 +116,19 @@ pub fn view(
                 color: Color::srgba(0x0000004d),
                 inset: false,
             })
-            .child(menu_row("All projects", "", k, t, |st, _| {
+            .child(menu_row(&icons::HOME, "All projects", "", k, t, |st, _| {
                 st.recent_menu_open = false;
                 st.go_home();
             }))
-            .child(menu_row("New project", crate::os::shortcut("N"), k, t, |st, _| {
+            .child(menu_row(&icons::PLUS, "New project", crate::os::shortcut("N"), k, t, |st, _| {
                 st.new_project();
                 st.recent_menu_open = false;
             }))
-            .child(menu_row("Open project…", crate::os::shortcut("O"), k, t, |st, tx| {
+            .child(menu_row(&icons::FOLDER, "Open project…", crate::os::shortcut("O"), k, t, |st, tx| {
                 st.recent_menu_open = false;
                 crate::keys::open_project_dialog(tx);
             }))
-            .child(menu_row("Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
+            .child(menu_row(&icons::UPLOAD, "Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                 st.recent_menu_open = false;
                 crate::keys::open_import_dialog(tx);
             }));
@@ -151,6 +152,8 @@ pub fn view(
                             st.recent_menu_open = false;
                             st.open_project_file(path.clone());
                         })
+                        .gap(8.0)
+                        .child(icon(&icons::FILM, 13.0).color(t.text_muted))
                         .child(text(name).font(k.ty.ui_compact).color(t.text_primary).truncate()),
                 );
             }
@@ -253,7 +256,7 @@ pub fn view(
             st.aspect_menu_open = !st.aspect_menu_open;
             st.recent_menu_open = false;
         })
-        .child(icon(&icons::ASPECT, 13.0).color(t.text_secondary))
+        .child(icon(glyphs::shape(current_aspect), 13.0).color(t.text_secondary))
         .child(
             text(current_aspect.label())
                 .font(TextStyle::new(12.0, 500.0))
@@ -304,7 +307,13 @@ pub fn view(
                             }],
                         );
                     })
-                    .child(text(preset.label()).font(k.ty.ui_compact).color(t.text_primary))
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(icon(glyphs::shape(preset), 13.0).color(t.text_secondary))
+                            .child(text(preset.label()).font(k.ty.ui_compact).color(t.text_primary)),
+                    )
                     .child(
                         text(format!("{w}×{h}"))
                             .font(crate::theme::mono_style(10.0))
@@ -384,6 +393,7 @@ pub fn view(
 }
 
 fn menu_row(
+    mark: &'static rune::Icon,
     label: &'static str,
     shortcut: impl Into<String>,
     k: &Kit,
@@ -399,6 +409,12 @@ fn menu_row(
         .justify_between()
         .hover(k.c.hover)
         .on_press(action)
-        .child(text(label).font(k.ty.ui_compact).color(t.text_primary))
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(icon(mark, 13.0).color(t.text_secondary))
+                .child(text(label).font(k.ty.ui_compact).color(t.text_primary)),
+        )
         .child(text(shortcut.into()).font(crate::theme::mono_style(10.5)).color(t.text_muted))
 }
