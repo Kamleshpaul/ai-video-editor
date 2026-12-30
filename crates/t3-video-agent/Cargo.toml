@@ -1,0 +1,11 @@
+[package]
+name = "t3-video-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+t3-video-core.workspace = true

@@ -3,14 +3,14 @@
 //! actions ("Show in Finder", "Copy file").
 
 use crate::state::{AppState, ExportPhase, ExportPreset};
-use crate::theme::{RushesTokens, icons, mono_style};
+use crate::theme::{T3VideoTokens, icons, mono_style};
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Progress, TextInput,
 };
-use rushes_media::ExportCodec;
+use t3_video_media::ExportCodec;
 
-pub fn view(s: &AppState, k: &Kit, t: RushesTokens, overlays: &mut Vec<El>) {
+pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
     if !s.export.open {
         return;
     }
@@ -222,7 +222,7 @@ pub fn view(s: &AppState, k: &Kit, t: RushesTokens, overlays: &mut Vec<El>) {
                 )
                 .child(Progress::new(Some(s.export.progress)).build(k).key("export-progress-bar"))
                 .child(
-                    text("Writing MP4 with fast-start headers. Keep Rushes open until it finishes.")
+                    text("Writing MP4 with fast-start headers. Keep T3 Video Editor open until it finishes.")
                         .font(k.ty.small)
                         .color(t.text_muted)
                         .wrap(),
@@ -347,7 +347,7 @@ fn export_pills(
     labels: &[&'static str],
     active_idx: usize,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     on_pick: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     row()
@@ -381,7 +381,7 @@ fn export_pills(
         }))
 }
 
-fn field_row(label: &'static str, control: El, k: &Kit, t: RushesTokens) -> El {
+fn field_row(label: &'static str, control: El, k: &Kit, t: T3VideoTokens) -> El {
     col()
         .w_full()
         .gap(5.0)

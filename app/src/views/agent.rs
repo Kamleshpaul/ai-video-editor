@@ -3,7 +3,7 @@
 //! composer with attachment/font drop target and agent+model picker.
 
 use crate::state::{AppState, ChatMessage, ChatRole};
-use crate::theme::{RushesTokens, icons, mono_style};
+use crate::theme::{T3VideoTokens, icons, mono_style};
 use rune::{Align, Color, El, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
@@ -12,7 +12,7 @@ use rune_kit::{
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     width: f32,
     overlays: &mut Vec<El>,
 ) -> El {
@@ -77,7 +77,7 @@ pub fn view(
         .child(composer)
 }
 
-fn empty_thread(s: &AppState, k: &Kit, t: RushesTokens) -> El {
+fn empty_thread(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let starters = s.starter_prompts();
     let wrap = col()
         .key("agent-empty")
@@ -123,7 +123,7 @@ fn empty_thread(s: &AppState, k: &Kit, t: RushesTokens) -> El {
     wrap.child(chips)
 }
 
-fn message_row(msg: &ChatMessage, k: &Kit, t: RushesTokens) -> El {
+fn message_row(msg: &ChatMessage, k: &Kit, t: T3VideoTokens) -> El {
     match &msg.role {
         ChatRole::User => row()
             .key(format!("msg-{}", msg.id))
@@ -224,7 +224,7 @@ fn message_row(msg: &ChatMessage, k: &Kit, t: RushesTokens) -> El {
     }
 }
 
-fn working_row(k: &Kit, t: RushesTokens) -> El {
+fn working_row(k: &Kit, t: T3VideoTokens) -> El {
     row()
         .key("agent-working-bar")
         .w_full()
@@ -261,7 +261,7 @@ fn working_row(k: &Kit, t: RushesTokens) -> El {
 fn composer_box(
     s: &AppState,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     overlays: &mut Vec<El>,
 ) -> El {
     let mut box_col = col()
@@ -432,7 +432,7 @@ fn composer_box(
         .child(box_col.child(area).child(footer))
 }
 
-fn agent_picker_menu(s: &AppState, k: &Kit, t: RushesTokens) -> El {
+fn agent_picker_menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let mut menu = col()
         .key("agent-picker-menu")
         .w(292.0)

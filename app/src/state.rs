@@ -6,16 +6,16 @@ use crate::jobs::{
     record_recent_project, thumb_to_pixels,
 };
 use crate::surface;
-use crate::theme::rushes_theme;
-use crate::toolhost::{self, RushesToolHost};
+use crate::theme::t3video_theme;
+use crate::toolhost::{self, T3VideoToolHost};
 use rune::{NativeSurface, Pixels, TextEdit, Waker};
 use rune_kit::KitTheme;
-use rushes_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
-use rushes_core::{
+use t3_video_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
+use t3_video_core::{
     AssetKind, Clip, ClipContent, EditCommand, EditOutcome, Fit, Frame, History, Id, Project,
     StylePack, TrackKind,
 };
-use rushes_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
+use t3_video_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -474,7 +474,7 @@ impl AppState {
         let style_presets = std::panic::catch_unwind(StylePack::presets).unwrap_or_default();
         let (_, recent_projects) = load_recent_projects();
         Self {
-            theme: rushes_theme(),
+            theme: t3video_theme(),
             history: History::new(project),
             project_path: None,
             recent_projects,
@@ -586,7 +586,7 @@ impl AppState {
         }
 
         // Start MCP ToolServer safely.
-        let host = Arc::new(RushesToolHost::new(sender.clone()));
+        let host = Arc::new(T3VideoToolHost::new(sender.clone()));
         if let Ok(Ok(server)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ToolServer::start(host)
         })) {
@@ -602,7 +602,7 @@ impl AppState {
         if !pending.is_empty() {
             let (proj_files, media_files): (Vec<_>, Vec<_>) = pending
                 .into_iter()
-                .partition(|p| p.extension().and_then(|e| e.to_str()) == Some("rushes"));
+                .partition(|p| p.extension().and_then(|e| e.to_str()) == Some("t3video"));
             if let Some(p) = proj_files.first() {
                 jobs::spawn_load_project(sender.clone(), p.clone());
             } else {
@@ -950,7 +950,7 @@ impl AppState {
                 .unwrap_or("")
                 .to_lowercase();
             match ext.as_str() {
-                "rushes" => {
+                "t3video" => {
                     jobs::spawn_load_project(sender.clone(), path.clone());
                     any = true;
                 }
@@ -1136,7 +1136,7 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
-        let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rushes"));
+        let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("t3-video-editor"));
         let cwd = jobs::support_dir().join("agent");
         let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
@@ -1189,7 +1189,7 @@ impl AppState {
         if self.transcription_progress.is_empty() {
             return None;
         }
-        if rushes_media::awaiting_speech_permission() {
+        if t3_video_media::awaiting_speech_permission() {
             return Some("Allow speech recognition to get captions".into());
         }
         let left = self.transcription_progress.len();

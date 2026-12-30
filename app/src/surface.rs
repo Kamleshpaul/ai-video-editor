@@ -1,10 +1,10 @@
-//! Narrow ownership bridge handing a `rushes_media::SharedPixelBuffer` (from `objc2`) to a
+//! Narrow ownership bridge handing a `t3_video_media::SharedPixelBuffer` (from `objc2`) to a
 //! Rune `NativeSurface` (which uses `rune_objc`'s `CVPixelBuffer` wrapper).
 //!
-//! This is the only file in the `rushes` binary crate that uses `unsafe`.
+//! This is the only file in the `t3-video-editor` binary crate that uses `unsafe`.
 
 use rune::NativeSurface;
-use rushes_media::SharedPixelBuffer;
+use t3_video_media::SharedPixelBuffer;
 
 /// Pushes an immutable, IOSurface-backed `CVPixelBuffer` onto `surface` without copying pixels.
 pub fn push_shared_buffer(

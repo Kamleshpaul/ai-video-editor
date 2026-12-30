@@ -9,13 +9,13 @@ pub mod timeline;
 pub mod titlebar;
 
 use crate::state::{AppState, ContextMenuKind};
-use crate::theme::RushesTokens;
+use crate::theme::T3VideoTokens;
 use rune::{Color, Cx, Drag, El, Tx, col, el, row, text};
 use rune_kit::{Kit, KitCx, Toast, ToastRegion};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
-    let t = RushesTokens::for_scheme(dark);
+    let t = T3VideoTokens::for_scheme(dark);
     let chrome = cx.chrome_insets();
 
     cx.with_kit(&s.theme, |cx| {
@@ -92,7 +92,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         }
 
         let root = col()
-            .key("rushes-root")
+            .key("t3video-root")
             .w_full()
             .h_full()
             .fill(t.surface_canvas)
@@ -115,10 +115,10 @@ fn editor_shell(
     s: &AppState,
     cx: &mut Cx<AppState>,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     overlays: &mut Vec<El>,
 ) -> El {
-    let win_size = cx.layout_size("rushes-root").unwrap_or([1360.0, 860.0]);
+    let win_size = cx.layout_size("t3video-root").unwrap_or([1360.0, 860.0]);
     let narrow = win_size[0] < 1120.0;
 
     let agent_w = if narrow {
@@ -173,7 +173,7 @@ fn editor_shell(
         .child(bottom)
 }
 
-pub fn h_rule(key: &str, t: RushesTokens) -> El {
+pub fn h_rule(key: &str, t: T3VideoTokens) -> El {
     el().key(key)
         .w_full()
         .h(1.0)
@@ -181,7 +181,7 @@ pub fn h_rule(key: &str, t: RushesTokens) -> El {
         .a11y_hidden()
 }
 
-pub fn v_rule(key: &str, t: RushesTokens) -> El {
+pub fn v_rule(key: &str, t: T3VideoTokens) -> El {
     el().key(key)
         .w(1.0)
         .h_full()
@@ -191,7 +191,7 @@ pub fn v_rule(key: &str, t: RushesTokens) -> El {
 
 fn v_resize_handle(
     key: &'static str,
-    t: RushesTokens,
+    t: T3VideoTokens,
     on_dx: fn(&mut AppState, f32),
 ) -> El {
     el().key(key)
@@ -210,7 +210,7 @@ fn v_resize_handle(
 
 fn h_resize_handle(
     key: &'static str,
-    t: RushesTokens,
+    t: T3VideoTokens,
     on_dy: fn(&mut AppState, f32),
 ) -> El {
     el().key(key)
@@ -230,7 +230,7 @@ fn h_resize_handle(
 fn context_menu_overlay(
     menu: &crate::state::ContextMenuState,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
 ) -> El {
     let dismiss = el()
         .key("ctx-menu-dismiss")
@@ -292,7 +292,7 @@ fn context_menu_overlay(
                 .child(ctx_item("Add title", "", k, t, move |st, _| {
                     let _ = st.apply_edit(
                         "Add title",
-                        &[rushes_core::EditCommand::AddText {
+                        &[t3_video_core::EditCommand::AddText {
                             text: "New title".into(),
                             at: f,
                             duration: 90,
@@ -321,7 +321,7 @@ fn ctx_item(
     label: &'static str,
     shortcut: &'static str,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut r = row()

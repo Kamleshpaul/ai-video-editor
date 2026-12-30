@@ -1,4 +1,4 @@
-//! Rushes — prompt-driven short-form video editor for macOS.
+//! T3 Video Editor — prompt-driven short-form video editor for macOS.
 
 mod bundle;
 mod cli;
@@ -25,7 +25,7 @@ fn main() {
         Ok(LaunchMode::Done) => {}
         Ok(LaunchMode::Gui { open_paths }) => {
             let initial = AppState::new(open_paths);
-            let spec = AppSpec::without_init("Rushes", (1360.0, 860.0), views::view);
+            let spec = AppSpec::without_init("T3 Video Editor", (1360.0, 860.0), views::view);
             let spec = AppSpec {
                 min_size: Some((1000.0, 640.0)),
                 scenes: scenes::SCENES,

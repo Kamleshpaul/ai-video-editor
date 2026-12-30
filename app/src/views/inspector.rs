@@ -4,13 +4,13 @@
 //! - Captions: flowing transcript words (click seeks, Shift+click selects range, Delete cuts, double-click edits)
 
 use crate::state::{AppState, InspectorTab};
-use crate::theme::{RushesTokens, icons, mono_style, section_label_style};
+use crate::theme::{T3VideoTokens, icons, mono_style, section_label_style};
 use crate::views::preview::rgba_to_color;
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
-use rushes_core::{
+use t3_video_core::{
     ClipContent, ColorAdjust, EditCommand, Fit, Highlight, Motion, Rgba, StylePack,
     Transition, TransitionKind,
 };
@@ -18,7 +18,7 @@ use rushes_core::{
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     width: f32,
     _overlays: &mut Vec<El>,
 ) -> El {
@@ -87,7 +87,7 @@ pub fn view(
         )
 }
 
-fn style_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
+fn style_tab(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let p = s.history.project();
     let presets: Vec<StylePack> = if s.style_presets.is_empty() {
         crate::scenes::fallback_style_presets()
@@ -342,7 +342,7 @@ fn style_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
         )
 }
 
-fn clip_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
+fn clip_tab(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let Some(clip) = s.selected_clip() else {
         return col()
             .key("inspector-clip-empty")
@@ -586,7 +586,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
     }
 }
 
-fn captions_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
+fn captions_tab(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     let p = s.history.project();
 
     let toggle = Switch::new(p.captions.enabled)
@@ -840,7 +840,7 @@ fn pill_row(
     labels: &[&'static str],
     active_idx: usize,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     on_pick: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     row()
@@ -874,7 +874,7 @@ fn pill_row(
         }))
 }
 
-fn section(title: &str, t: RushesTokens) -> El {
+fn section(title: &str, t: T3VideoTokens) -> El {
     col()
         .w_full()
         .gap(8.0)
@@ -894,7 +894,7 @@ fn slider_row(
     readout: String,
     key: &'static str,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     on_set: impl Fn(&mut AppState, f32) + 'static,
 ) -> El {
     col()
@@ -931,7 +931,7 @@ fn grade_slider(
     max: f32,
     key: &'static str,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     update: impl Fn(ColorAdjust, f32) -> ColorAdjust + 'static,
 ) -> El {
     let readout = format!("{value:+.2}");

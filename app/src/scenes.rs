@@ -5,13 +5,13 @@ use crate::state::{
     AppState, ChatMessage, ChatRole, ExportPhase, InspectorTab,
 };
 use rune::Pixels;
-use rushes_agent::{AgentInfo, AgentKind, AgentModel};
-use rushes_core::{
+use t3_video_agent::{AgentInfo, AgentKind, AgentModel};
+use t3_video_core::{
     Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, Fit, Motion,
     Project, Rgba, StylePack, StyleReference, TextAnimation, TextStyle, Track, TrackKind,
     Transcript, Transform, Transition, TransitionKind, Word, Highlight, Align,
 };
-use rushes_media::FontInfo;
+use t3_video_media::FontInfo;
 use std::path::PathBuf;
 
 #[allow(clippy::type_complexity)]
@@ -30,7 +30,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
 fn scene_empty(s: &mut AppState) {
     s.scene_mode = true;
     s.open_empty_window = true;
-    s.history = rushes_core::History::new(Project::default());
+    s.history = t3_video_core::History::new(Project::default());
     s.messages.clear();
     s.selected_clips.clear();
     s.detected_agents = fake_agents();
@@ -483,8 +483,8 @@ pub fn populate_rich_project(s: &mut AppState) {
     };
 
     let name = project.name.clone();
-    s.history = rushes_core::History::new(project);
-    s.project_path = Some(PathBuf::from("/Users/demo/Movies/Rushes/Kyoto 48h Reel.rushes"));
+    s.history = t3_video_core::History::new(project);
+    s.project_path = Some(PathBuf::from("/Users/demo/Movies/T3 Video Editor/Kyoto 48h Reel.t3video"));
     s.rename_edit = rune::TextEdit::new(&name);
     s.export = crate::state::ExportState::new(&name);
     s.playhead = 62;

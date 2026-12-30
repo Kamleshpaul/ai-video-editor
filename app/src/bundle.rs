@@ -1,5 +1,5 @@
-//! Builds `dist/Rushes.app`, generates an original geometric app icon, writes `Info.plist`,
-//! and ad-hoc signs the bundle so macOS speech recognition and `.rushes` document opening work.
+//! Builds `dist/T3 Video Editor.app`, generates an original geometric app icon, writes `Info.plist`,
+//! and ad-hoc signs the bundle so macOS speech recognition and `.t3video` document opening work.
 
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -13,17 +13,17 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Rushes</string>
+    <string>T3 Video Editor</string>
     <key>CFBundleExecutable</key>
-    <string>rushes</string>
+    <string>t3-video-editor</string>
     <key>CFBundleIconFile</key>
-    <string>Rushes</string>
+    <string>T3 Video Editor</string>
     <key>CFBundleIdentifier</key>
-    <string>app.rushes.editor</string>
+    <string>app.t3videoeditor.editor</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Rushes</string>
+    <string>T3 Video Editor</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -37,23 +37,23 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Rushes transcribes spoken words in your clips so captions follow every cut and you can edit video by editing text.</string>
+    <string>T3 Video Editor transcribes spoken words in your clips so captions follow every cut and you can edit video by editing text.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Rushes Project</string>
+            <string>T3 Video Editor Project</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>CFBundleTypeExtensions</key>
             <array>
-                <string>rushes</string>
+                <string>t3video</string>
             </array>
             <key>LSItemContentTypes</key>
             <array>
-                <string>app.rushes.project</string>
+                <string>app.t3videoeditor.project</string>
             </array>
         </dict>
     </array>
@@ -61,9 +61,9 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
-            <string>app.rushes.project</string>
+            <string>app.t3videoeditor.project</string>
             <key>UTTypeDescription</key>
-            <string>Rushes Project</string>
+            <string>T3 Video Editor Project</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.json</string>
@@ -73,7 +73,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>rushes</string>
+                    <string>t3video</string>
                 </array>
             </dict>
         </dict>
@@ -87,7 +87,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     let dist = out_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("dist"));
-    let app = dist.join("Rushes.app");
+    let app = dist.join("T3 Video Editor.app");
     let contents = app.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
@@ -98,7 +98,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     fs::create_dir_all(&macos).context("create MacOS dir")?;
     fs::create_dir_all(&resources).context("create Resources dir")?;
 
-    let dst_exe = macos.join("rushes");
+    let dst_exe = macos.join("t3-video-editor");
     fs::copy(&exe, &dst_exe)
         .with_context(|| format!("copy {} to {}", exe.display(), dst_exe.display()))?;
     #[cfg(unix)]
@@ -111,7 +111,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
 
     fs::write(contents.join("Info.plist"), INFO_PLIST).context("write Info.plist")?;
 
-    let iconset = dist.join("Rushes.iconset");
+    let iconset = dist.join("T3 Video Editor.iconset");
     if iconset.exists() {
         let _ = fs::remove_dir_all(&iconset);
     }
@@ -135,7 +135,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
         fs::write(iconset.join(name), png).with_context(|| format!("write {name}"))?;
     }
 
-    let icns = resources.join("Rushes.icns");
+    let icns = resources.join("T3 Video Editor.icns");
     let status = Command::new("iconutil")
         .args(["-c", "icns"])
         .arg(&iconset)
@@ -160,7 +160,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     Ok(app)
 }
 
-/// Renders an original minimal geometric Rushes icon: dark rounded squircle with a crisp
+/// Renders an original minimal geometric T3 Video Editor icon: dark rounded squircle with a crisp
 /// vertical reel frame and electric-blue play chevron.
 fn render_icon_rgba(size: u32) -> Vec<u8> {
     let s = size as f32;

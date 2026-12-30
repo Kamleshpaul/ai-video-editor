@@ -159,7 +159,7 @@ pub fn open_import_dialog(tx: &mut Tx) {
 
 pub fn open_project_dialog(tx: &mut Tx) {
     let mut opts = rune::FileDialogOptions::new()
-        .filter("Rushes Project", &["rushes"]);
+        .filter("T3 Video Editor Project", &["t3video"]);
     opts.title = "Open project".into();
     tx.open_file(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(path)) = res {

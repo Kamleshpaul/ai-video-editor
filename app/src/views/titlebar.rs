@@ -2,17 +2,17 @@
 //! recent projects menu, inspector toggle, and prominent Export button.
 
 use crate::state::{AppState, AspectPreset};
-use crate::theme::{RushesTokens, icons};
+use crate::theme::{T3VideoTokens, icons};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
-use rushes_core::EditCommand;
+use t3_video_core::EditCommand;
 
 pub const TITLEBAR_H: f32 = 42.0;
 
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     leading_inset: f32,
     overlays: &mut Vec<El>,
 ) -> El {
@@ -346,7 +346,7 @@ fn menu_row(
     label: &'static str,
     shortcut: &'static str,
     k: &Kit,
-    t: RushesTokens,
+    t: T3VideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     row()

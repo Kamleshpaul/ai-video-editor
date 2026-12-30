@@ -1,0 +1,25 @@
+[package]
+name = "t3-video-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+t3-video-core.workspace = true
+objc2.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-av-foundation = { workspace = true, features = ["objc2-core-media"] }
+objc2-avf-audio = "0.3.2"
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-core-image.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-text.workspace = true
+objc2-image-io.workspace = true
+objc2-speech.workspace = true

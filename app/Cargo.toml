@@ -1,14 +1,14 @@
 [package]
-name = "rushes"
+name = "t3-video-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Prompt-driven short-form video editor for macOS"
 
 [dependencies]
-rushes-core.workspace = true
-rushes-media.workspace = true
-rushes-agent.workspace = true
+t3-video-core.workspace = true
+t3-video-media.workspace = true
+t3-video-agent.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit = { workspace = true, features = ["markdown", "timeline"] }
 objc2-core-foundation.workspace = true

@@ -4,8 +4,8 @@ use crate::scenes;
 use crate::state::{AppState, ChatRole, DropPlacement, TimelineDrag};
 use crate::views;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
-use rushes_agent::AgentEvent;
-use rushes_core::{EditCommand, Frame, Project};
+use t3_video_agent::AgentEvent;
+use t3_video_core::{EditCommand, Frame, Project};
 use std::path::PathBuf;
 
 fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
@@ -14,7 +14,7 @@ fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     let spec = AppSpec {
         setup: Some(|s: &mut AppState, w| s.setup_runtime(w)),
         poll: Some(|s: &mut AppState, secs, _| s.poll(secs)),
-        ..AppSpec::without_init("Rushes Test", (1360.0, 860.0), views::view)
+        ..AppSpec::without_init("T3 Video Editor Test", (1360.0, 860.0), views::view)
     };
     App::new(spec)
         .with_state(state)
@@ -58,7 +58,7 @@ fn v1_duration(rt: &Runtime<AppState>) -> Frame {
 #[test]
 fn split_delete_trim_move_and_undo_through_history() {
     if !sample_project_ready() {
-        eprintln!("skipping edit engine test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping edit engine test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -127,7 +127,7 @@ fn split_delete_trim_move_and_undo_through_history() {
 #[test]
 fn transcript_cut_removes_spoken_words() {
     if !sample_project_ready() {
-        eprintln!("skipping transcript cut test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping transcript cut test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -228,7 +228,7 @@ fn lane_point_for_frame(rt: &Runtime<AppState>, lane_key: &str, frame: Frame) ->
 #[test]
 fn drag_asset_onto_v1_inserts_selects_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -274,7 +274,7 @@ fn drag_asset_onto_v1_inserts_selects_and_undoes() {
 #[test]
 fn drag_asset_onto_v2_shows_ghost_places_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset v2 test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset v2 test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -399,7 +399,7 @@ fn drag_asset_escape_cancels_without_editing() {
 #[test]
 fn plain_click_on_asset_still_appends_to_v1() {
     if !sample_project_ready() {
-        eprintln!("skipping plain click test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping plain click test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -419,7 +419,7 @@ fn plain_click_on_asset_still_appends_to_v1() {
 #[test]
 fn drag_clip_vertically_v1_to_v2_and_refuses_occupied_or_wrong_kind() {
     if !sample_project_ready() {
-        eprintln!("skipping clip drag test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping clip drag test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -531,7 +531,7 @@ fn finder_drop_on_lane_records_target_track_and_frame() {
 #[test]
 fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
     if !sample_project_ready() {
-        eprintln!("skipping occupied v2 asset drag test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping occupied v2 asset drag test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -575,7 +575,7 @@ fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
 #[test]
 fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
     if !sample_project_ready() {
-        eprintln!("skipping v2->v1 clip drag test while rushes-core::edit::apply is still stubbed");
+        eprintln!("skipping v2->v1 clip drag test while t3-video-core::edit::apply is still stubbed");
         return;
     }
 

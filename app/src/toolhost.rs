@@ -1,4 +1,4 @@
-//! Implementation of `rushes_agent::ToolHost`.
+//! Implementation of `t3_video_agent::ToolHost`.
 //!
 //! Server threads send each call to the UI thread via `JobSender` and block on a one-shot reply
 //! channel. Fast/mutating tools run on the UI thread against `History`; heavy tools (`view_frame`,
@@ -7,26 +7,26 @@
 
 use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
 use crate::state::AppState;
-use rushes_agent::{ToolContent, ToolHost, ToolReply};
-use rushes_core::{AssetKind, EditCommand, StylePack, captions};
-use rushes_media::CancelToken;
+use t3_video_agent::{ToolContent, ToolHost, ToolReply};
+use t3_video_core::{AssetKind, EditCommand, StylePack, captions};
+use t3_video_media::CancelToken;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-pub struct RushesToolHost {
+pub struct T3VideoToolHost {
     sender: JobSender,
 }
 
-impl RushesToolHost {
+impl T3VideoToolHost {
     pub fn new(sender: JobSender) -> Self {
         Self { sender }
     }
 }
 
-impl ToolHost for RushesToolHost {
+impl ToolHost for T3VideoToolHost {
     fn call(&self, name: &str, arguments: Value) -> ToolReply {
         let (reply_tx, reply_rx): (Sender<ToolReply>, Receiver<ToolReply>) = channel();
         self.sender.send(JobEvent::ToolCall(ToolRequest {
@@ -36,7 +36,7 @@ impl ToolHost for RushesToolHost {
         }));
         match reply_rx.recv() {
             Ok(reply) => reply,
-            Err(_) => ToolReply::error("Rushes closed before handling this tool call."),
+            Err(_) => ToolReply::error("T3 Video Editor closed before handling this tool call."),
         }
     }
 }
@@ -99,7 +99,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             thread::spawn(move || {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let list = if snapshot.is_empty() {
-                        rushes_media::families()
+                        t3_video_media::families()
                     } else {
                         snapshot
                     };
@@ -126,7 +126,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                     let mut content = Vec::new();
                     for t in times {
                         let f = project.frames(t);
-                        match rushes_media::render_png(&project, f, 720) {
+                        match t3_video_media::render_png(&project, f, 720) {
                             Ok(bytes) => {
                                 content.push(ToolContent::Text(format!("Frame at {t:.2}s (f{f})")));
                                 content.push(ToolContent::Image {
@@ -161,7 +161,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         return ToolReply::error("Audio assets have no video frames.");
                     }
                     if asset.kind == AssetKind::Image {
-                        match rushes_media::load_image(&asset.path, 720) {
+                        match t3_video_media::load_image(&asset.path, 720) {
                             Ok(img) => match encode_thumb_png(&img) {
                                 Ok(bytes) => {
                                     return ToolReply {
@@ -183,7 +183,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         times
                     };
                     let mut content = Vec::new();
-                    let err = rushes_media::thumbnails(&asset.path, &req_times, 480, &mut |i, img| {
+                    let err = t3_video_media::thumbnails(&asset.path, &req_times, 480, &mut |i, img| {
                         let t = req_times.get(i).copied().unwrap_or(0.0);
                         if let Ok(bytes) = encode_thumb_png(&img) {
                             content.push(ToolContent::Text(format!("{} at {t:.2}s", asset.name)));
@@ -242,11 +242,11 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                     let Some(asset) = project.asset(&asset_id) else {
                         return ToolReply::error(format!("Unknown asset '{asset_id}'"));
                     };
-                    if let Err(reason) = rushes_media::transcription_available() {
+                    if let Err(reason) = t3_video_media::transcription_available() {
                         return ToolReply::error(reason);
                     }
                     let cancel = CancelToken::default();
-                    match rushes_media::transcribe(&asset.path, None, &|_| {}, &cancel) {
+                    match t3_video_media::transcribe(&asset.path, None, &|_| {}, &cancel) {
                         Ok(tr) => {
                             let words: Vec<Value> = tr
                                 .words
@@ -442,7 +442,7 @@ fn parse_times(args: &Value, max_count: usize) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-fn encode_thumb_png(img: &rushes_media::ThumbImage) -> Result<Vec<u8>, String> {
+fn encode_thumb_png(img: &t3_video_media::ThumbImage) -> Result<Vec<u8>, String> {
     rune::image::encode_png_rgba8(img.width, img.height, &img.rgba).map_err(|e| e.to_string())
 }
 
@@ -454,10 +454,10 @@ fn load_reference_images(path: &Path, content: &mut Vec<ToolContent>) {
         .to_lowercase();
     let is_video = matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm");
     if is_video {
-        if let Ok(info) = rushes_media::probe(path) {
+        if let Ok(info) = t3_video_media::probe(path) {
             let d = info.duration.max(0.1);
             let times = [d * 0.2, d * 0.5, d * 0.8];
-            let _ = rushes_media::thumbnails(path, &times, 480, &mut |i, img| {
+            let _ = t3_video_media::thumbnails(path, &times, 480, &mut |i, img| {
                 if let Ok(bytes) = encode_thumb_png(&img) {
                     content.push(ToolContent::Text(format!(
                         "Reference frame at {:.2}s",
@@ -471,7 +471,7 @@ fn load_reference_images(path: &Path, content: &mut Vec<ToolContent>) {
                 true
             });
         }
-    } else if let Ok(img) = rushes_media::load_image(path, 720)
+    } else if let Ok(img) = t3_video_media::load_image(path, 720)
         && let Ok(bytes) = encode_thumb_png(&img) {
             content.push(ToolContent::Image {
                 mime: "image/png",
