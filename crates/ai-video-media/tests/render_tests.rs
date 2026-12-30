@@ -590,7 +590,7 @@ fn a_vp9_download_opens_and_exports_with_its_greys_unchanged() {
         add_clip(&mut p, "v1", media_clip("c1", "v", 0, 30, 0.0, 1.0, Fit::Fill));
         let p = Arc::new(p);
         let img = render_frame(&p, 10, 640).expect("frame");
-        let bars: Vec<f64> = (0..8).map(|i| avg_rgb(&img, i * 80 + 30, 100, i * 80 + 50, 200).1.into()).collect();
+        let bars: Vec<f64> = (0..8).map(|i| avg_rgb(&img, i * 80 + 30, 100, i * 80 + 50, 200).1).collect();
         (p, bars)
     };
     let (project, before) = greys(source);
