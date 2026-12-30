@@ -1,0 +1,360 @@
+//! Titlebar with traffic lights inline: project name (inline rename), undo/redo, aspect menu,
+//! recent projects menu, inspector toggle, and prominent Export button.
+
+use crate::state::{AppState, AspectPreset};
+use crate::theme::{RushesTokens, icons};
+use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use rushes_core::EditCommand;
+
+pub const TITLEBAR_H: f32 = 42.0;
+
+pub fn view(
+    s: &AppState,
+    k: &Kit,
+    t: RushesTokens,
+    leading_inset: f32,
+    overlays: &mut Vec<El>,
+) -> El {
+    // Keep clear of macOS traffic lights (76 pt fallback for headless snapshots).
+    let traffic_pad = if leading_inset > 1.0 { leading_inset + 8.0 } else { 78.0 };
+
+    let proj = s.history.project();
+    let current_aspect = AspectPreset::from_canvas(proj.canvas.width, proj.canvas.height);
+
+    // Inline rename or clickable project name + subtle recent indicator.
+    let title_el = if s.renaming_project {
+        row()
+            .key("title-rename-wrap")
+            .w(180.0)
+            .center_y()
+            .child(
+                TextInput::new(&s.rename_edit)
+                    .on_edit(|st: &mut AppState| &mut st.rename_edit)
+                    .on_submit(|st: &mut AppState, _| {
+                        let next = st.rename_edit.text.trim().to_string();
+                        if !next.is_empty() && next != st.history.project().name {
+                            let _ = st.apply_edit("Rename project", &[EditCommand::Rename { name: next.clone() }]);
+                            st.export.filename = rune::TextEdit::new(format!(
+                                "{}.mp4",
+                                next.replace(' ', "-").to_lowercase()
+                            ));
+                        }
+                        st.renaming_project = false;
+                    })
+                    .build(k)
+                    .key("title-rename-input")
+                    .w_full(),
+            )
+    } else {
+        row()
+            .key("title-name-btn")
+            .role("button")
+            .label("Rename project")
+            .h(26.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(k.c.hover)
+            .on_press(|st: &mut AppState| {
+                st.rename_edit = rune::TextEdit::new(&st.history.project().name);
+                st.renaming_project = true;
+            })
+            .child(icon(&icons::MARK, 14.0).color(t.text_secondary))
+            .child(
+                text(proj.name.clone())
+                    .font(TextStyle::new(13.0, 500.0).lh(18.0))
+                    .color(t.text_primary)
+                    .single_line(),
+            )
+    };
+
+    let recent_trigger = IconButton::new(&icons::CHEVRON_DOWN)
+        .label("Recent projects")
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|st: &mut AppState| {
+            st.recent_menu_open = !st.recent_menu_open;
+            st.aspect_menu_open = false;
+        })
+        .build(k)
+        .key("recent-projects-trigger");
+
+    if s.recent_menu_open {
+        let mut menu = col()
+            .key("recent-projects-menu")
+            .w(240.0)
+            .py(4.0)
+            .px(4.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(k.c.layer_02)
+            .border(1.0, t.border_strong)
+            .box_shadow(rune::Shadow {
+                x: 0.0,
+                y: 8.0,
+                blur: 24.0,
+                spread: 0.0,
+                color: Color::srgba(0x0000004d),
+                inset: false,
+            })
+            .child(menu_row("New project", "⌘N", k, t, |st, _| {
+                st.new_project();
+                st.recent_menu_open = false;
+            }))
+            .child(menu_row("Open project…", "⌘O", k, t, |st, tx| {
+                st.recent_menu_open = false;
+                crate::keys::open_project_dialog(tx);
+            }))
+            .child(menu_row("Import media…", "⌘I", k, t, |st, tx| {
+                st.recent_menu_open = false;
+                crate::keys::open_import_dialog(tx);
+            }));
+        if !s.recent_projects.is_empty() {
+            menu = menu.child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline));
+            for p in s.recent_projects.iter().take(6) {
+                let path = p.clone();
+                let name = p
+                    .file_stem()
+                    .map(|x| x.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Project".into());
+                menu = menu.child(
+                    row()
+                        .w_full()
+                        .h(26.0)
+                        .px(8.0)
+                        .radius(5.0)
+                        .center_y()
+                        .hover(k.c.hover)
+                        .on_press(move |st: &mut AppState| {
+                            st.recent_menu_open = false;
+                            st.open_project_file(path.clone());
+                        })
+                        .child(text(name).font(k.ty.ui_compact).color(t.text_primary).truncate()),
+                );
+            }
+        }
+        overlays.push(
+            el().key("recent-backdrop")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press(|st: &mut AppState| st.recent_menu_open = false),
+        );
+        overlays.push(menu.anchored("recent-projects-trigger", Side::Bottom, Align::Start, 6.0));
+    }
+
+    let left = row()
+        .key("titlebar-left")
+        .gap(2.0)
+        .center_y()
+        .child(title_el)
+        .child(recent_trigger);
+
+    // Center: Undo / Redo + saved status dot
+    let can_undo = s.history.undo_label().is_some();
+    let can_redo = s.history.redo_label().is_some();
+    let undo_btn = IconButton::new(&icons::UNDO)
+        .label(
+            s.history
+                .undo_label()
+                .map(|l| format!("Undo {l}"))
+                .unwrap_or_else(|| "Undo".into()),
+        )
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .disabled(!can_undo)
+        .on_press(|st: &mut AppState| {
+            st.undo();
+        })
+        .build(k)
+        .key("btn-undo");
+    let redo_btn = IconButton::new(&icons::REDO)
+        .label(
+            s.history
+                .redo_label()
+                .map(|l| format!("Redo {l}"))
+                .unwrap_or_else(|| "Redo".into()),
+        )
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .disabled(!can_redo)
+        .on_press(|st: &mut AppState| {
+            st.redo();
+        })
+        .build(k)
+        .key("btn-redo");
+
+    let saved_hint = if s.autosave_dirty {
+        Some("Saving…")
+    } else {
+        s.last_saved_text.as_deref()
+    };
+
+    let mut center = row()
+        .key("titlebar-center")
+        .gap(4.0)
+        .center_y()
+        .child(undo_btn)
+        .child(redo_btn);
+    if let Some(hint) = saved_hint {
+        center = center
+            .child(el().w(6.0))
+            .child(text(hint).font(TextStyle::new(11.0, 400.0)).color(t.text_muted));
+    }
+
+    // Right: aspect picker, inspector toggle, prominent Export button.
+    let aspect_btn = row()
+        .key("aspect-trigger")
+        .role("button")
+        .label("Canvas aspect ratio")
+        .h(26.0)
+        .px(8.0)
+        .gap(5.0)
+        .radius(6.0)
+        .center_y()
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_hairline)
+        .hover(k.c.hover)
+        .on_press(|st: &mut AppState| {
+            st.aspect_menu_open = !st.aspect_menu_open;
+            st.recent_menu_open = false;
+        })
+        .child(icon(&icons::ASPECT, 13.0).color(t.text_secondary))
+        .child(
+            text(current_aspect.label())
+                .font(TextStyle::new(12.0, 500.0))
+                .color(t.text_primary),
+        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.text_muted));
+
+    if s.aspect_menu_open {
+        let mut menu = col()
+            .key("aspect-menu")
+            .w(176.0)
+            .py(4.0)
+            .px(4.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(k.c.layer_02)
+            .border(1.0, t.border_strong)
+            .box_shadow(rune::Shadow {
+                x: 0.0,
+                y: 8.0,
+                blur: 24.0,
+                spread: 0.0,
+                color: Color::srgba(0x0000004d),
+                inset: false,
+            });
+        for preset in AspectPreset::ALL {
+            let active = preset == current_aspect;
+            let (w, h) = preset.size();
+            menu = menu.child(
+                row()
+                    .w_full()
+                    .h(28.0)
+                    .px(8.0)
+                    .radius(5.0)
+                    .center_y()
+                    .justify_between()
+                    .fill(if active { t.accent_soft } else { Color::TRANSPARENT })
+                    .hover(k.c.hover)
+                    .on_press(move |st: &mut AppState| {
+                        st.aspect_menu_open = false;
+                        let _ = st.apply_edit(
+                            &format!("Set aspect {}", preset.short_label()),
+                            &[EditCommand::SetCanvas {
+                                width: Some(w),
+                                height: Some(h),
+                                fps: None,
+                                background: None,
+                            }],
+                        );
+                    })
+                    .child(text(preset.label()).font(k.ty.ui_compact).color(t.text_primary))
+                    .child(
+                        text(format!("{w}×{h}"))
+                            .font(crate::theme::mono_style(10.0))
+                            .color(t.text_muted),
+                    ),
+            );
+        }
+        overlays.push(
+            el().key("aspect-backdrop")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press(|st: &mut AppState| st.aspect_menu_open = false),
+        );
+        overlays.push(menu.anchored("aspect-trigger", Side::Bottom, Align::End, 6.0));
+    }
+
+    let inspector_btn = IconButton::new(&icons::PANEL_RIGHT)
+        .label(if s.inspector_open { "Hide inspector" } else { "Show inspector" })
+        .variant(if s.inspector_open {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .on_press(|st: &mut AppState| {
+            st.inspector_open = !st.inspector_open;
+        })
+        .build(k)
+        .key("btn-toggle-inspector");
+
+    let export_btn = Button::new("Export")
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
+        .leading(icon(&icons::EXPORT, 13.0).color(Color::WHITE))
+        .on_press(|st: &mut AppState| {
+            st.export.open = true;
+            st.export.phase = crate::state::ExportPhase::Configure;
+        })
+        .build(k)
+        .key("btn-export");
+
+    let right = row()
+        .key("titlebar-right")
+        .gap(8.0)
+        .center_y()
+        .child(aspect_btn)
+        .child(inspector_btn)
+        .child(export_btn);
+
+    row()
+        .key("titlebar")
+        .role("banner")
+        .w_full()
+        .h(TITLEBAR_H)
+        .pl(traffic_pad)
+        .pr(12.0)
+        .center_y()
+        .justify_between()
+        .fill(t.surface_chrome)
+        .window_drag()
+        .child(left)
+        .child(center)
+        .child(right)
+}
+
+fn menu_row(
+    label: &'static str,
+    shortcut: &'static str,
+    k: &Kit,
+    t: RushesTokens,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .w_full()
+        .h(26.0)
+        .px(8.0)
+        .radius(5.0)
+        .center_y()
+        .justify_between()
+        .hover(k.c.hover)
+        .on_press(action)
+        .child(text(label).font(k.ty.ui_compact).color(t.text_primary))
+        .child(text(shortcut).font(crate::theme::mono_style(10.5)).color(t.text_muted))
+}

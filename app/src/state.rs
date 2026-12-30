@@ -1,0 +1,1497 @@
+//! Application state owned by the UI thread. Every mutation to the project goes through
+//! `History::apply` via `AppState::apply_edit`.
+
+use crate::jobs::{
+    self, JobBridge, JobEvent, JobSender, default_project_path, load_recent_projects,
+    record_recent_project, thumb_to_pixels,
+};
+use crate::surface;
+use crate::theme::rushes_theme;
+use crate::toolhost::{self, RushesToolHost};
+use rune::{NativeSurface, Pixels, TextEdit, Waker};
+use rune_kit::KitTheme;
+use rushes_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
+use rushes_core::{
+    AssetKind, Clip, ClipContent, EditCommand, EditOutcome, Fit, Frame, History, Id, Project,
+    StylePack, TrackKind,
+};
+use rushes_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorTab {
+    Style,
+    Clip,
+    Captions,
+}
+
+impl InspectorTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Style => 0,
+            Self::Clip => 1,
+            Self::Captions => 2,
+        }
+    }
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            1 => Self::Clip,
+            2 => Self::Captions,
+            _ => Self::Style,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AspectPreset {
+    Reel9x16,
+    Square1x1,
+    Portrait4x5,
+    Landscape16x9,
+}
+
+impl AspectPreset {
+    pub const ALL: [Self; 4] = [
+        Self::Reel9x16,
+        Self::Square1x1,
+        Self::Portrait4x5,
+        Self::Landscape16x9,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reel9x16 => "9:16 Reel",
+            Self::Square1x1 => "1:1 Square",
+            Self::Portrait4x5 => "4:5 Portrait",
+            Self::Landscape16x9 => "16:9 Wide",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Reel9x16 => "9:16",
+            Self::Square1x1 => "1:1",
+            Self::Portrait4x5 => "4:5",
+            Self::Landscape16x9 => "16:9",
+        }
+    }
+
+    pub fn size(self) -> (u32, u32) {
+        match self {
+            Self::Reel9x16 => (1080, 1920),
+            Self::Square1x1 => (1080, 1080),
+            Self::Portrait4x5 => (1080, 1350),
+            Self::Landscape16x9 => (1920, 1080),
+        }
+    }
+
+    pub fn from_canvas(w: u32, h: u32) -> Self {
+        if w == h {
+            Self::Square1x1
+        } else if w * 5 == h * 4 {
+            Self::Portrait4x5
+        } else if w > h {
+            Self::Landscape16x9
+        } else {
+            Self::Reel9x16
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportPreset {
+    Reels,
+    TikTok,
+    Shorts,
+    Custom,
+}
+
+#[allow(dead_code)]
+impl ExportPreset {
+    pub const ALL: [Self; 4] = [Self::Reels, Self::TikTok, Self::Shorts, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reels => "Instagram Reels",
+            Self::TikTok => "TikTok",
+            Self::Shorts => "YouTube Shorts",
+            Self::Custom => "Custom",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Reels => 0,
+            Self::TikTok => 1,
+            Self::Shorts => 2,
+            Self::Custom => 3,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            1 => Self::TikTok,
+            2 => Self::Shorts,
+            3 => Self::Custom,
+            _ => Self::Reels,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportPhase {
+    Configure,
+    Running,
+    Done,
+}
+
+pub struct ExportState {
+    pub open: bool,
+    pub phase: ExportPhase,
+    pub preset: ExportPreset,
+    pub filename: TextEdit,
+    pub folder: PathBuf,
+    pub short_side: u32,
+    pub fps: u32,
+    pub codec: ExportCodec,
+    pub progress: f32,
+    pub output_path: Option<PathBuf>,
+    pub cancel: Option<CancelToken>,
+    pub error: Option<String>,
+}
+
+impl ExportState {
+    pub fn new(project_name: &str) -> Self {
+        let dir = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Movies");
+        let name = if project_name.trim().is_empty() {
+            "reel".to_string()
+        } else {
+            project_name.trim().replace(' ', "-").to_lowercase()
+        };
+        Self {
+            open: false,
+            phase: ExportPhase::Configure,
+            preset: ExportPreset::Reels,
+            filename: TextEdit::new(format!("{name}.mp4")),
+            folder: dir,
+            short_side: 1080,
+            fps: 30,
+            codec: ExportCodec::H264,
+            progress: 0.0,
+            output_path: None,
+            cancel: None,
+            error: None,
+        }
+    }
+
+    pub fn full_output_path(&self) -> PathBuf {
+        let mut raw = self.filename.text.trim().to_string();
+        if raw.is_empty() {
+            raw = "reel.mp4".to_string();
+        }
+        if !raw.to_lowercase().ends_with(".mp4") {
+            raw.push_str(".mp4");
+        }
+        self.folder.join(raw)
+    }
+
+    pub fn apply_preset(&mut self, preset: ExportPreset) {
+        self.preset = preset;
+        match preset {
+            ExportPreset::Reels | ExportPreset::TikTok | ExportPreset::Shorts => {
+                self.short_side = 1080;
+                self.fps = 30;
+                self.codec = ExportCodec::H264;
+            }
+            ExportPreset::Custom => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum ChatRole {
+    User,
+    Assistant,
+    Tool {
+        id: String,
+        label: String,
+        ok: Option<bool>,
+        undoable: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    pub id: u64,
+    pub role: ChatRole,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct Attachment {
+    pub id: Id,
+    pub label: String,
+    pub path: PathBuf,
+    pub is_font: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastItem {
+    pub id: u64,
+    pub message: String,
+    pub error: bool,
+    pub expires_at: f64,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum TimelineDrag {
+    None,
+    Scrub,
+    MoveClip {
+        clip_id: Id,
+        origin_start: Frame,
+        origin_track: Id,
+        accum_px: f32,
+    },
+    TrimHead {
+        clip_id: Id,
+        origin_start: Frame,
+        origin_end: Frame,
+        accum_px: f32,
+    },
+    TrimTail {
+        clip_id: Id,
+        origin_end: Frame,
+        accum_px: f32,
+    },
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum ContextMenuKind {
+    Clip(Id),
+    EmptyTimeline { frame: Frame },
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuState {
+    pub kind: ContextMenuKind,
+    pub pos: [f32; 2],
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct PreviewDrag {
+    pub clip_id: Option<Id>,
+    pub is_caption: bool,
+    pub scaling: bool,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub start_scale: f32,
+    pub live_x: f32,
+    pub live_y: f32,
+    pub live_scale: f32,
+    pub snap_x: bool,
+    pub snap_y: bool,
+}
+
+pub struct AppState {
+    pub theme: KitTheme,
+    pub history: History,
+    pub project_path: Option<PathBuf>,
+    pub recent_projects: Vec<PathBuf>,
+    pub pending_open_paths: Vec<PathBuf>,
+    pub open_empty_window: bool,
+
+    // Selection & playback
+    pub selected_clips: Vec<Id>,
+    pub selected_word_range: Option<(Id, usize, usize)>,
+    pub word_edit_target: Option<(Id, usize)>,
+    pub word_edit: TextEdit,
+    pub playhead: Frame,
+    pub playing: bool,
+    pub safe_areas: bool,
+    pub snap_enabled: bool,
+    pub snap_line_frame: Option<Frame>,
+
+    // Layout dimensions
+    pub agent_width: f32,
+    pub inspector_width: f32,
+    pub timeline_height: f32,
+    pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
+
+    // Timeline view
+    pub zoom_ppf: f64,
+    pub scroll_frame: f64,
+    pub timeline_viewport_w: f32,
+    pub timeline_drag: TimelineDrag,
+    pub context_menu: Option<ContextMenuState>,
+    pub drop_hover: bool,
+
+    // Preview
+    pub preview_surface: NativeSurface,
+    pub preview_frame_seq: u64,
+    pub preview_composite: Option<Pixels>,
+    pub preview_drag: Option<PreviewDrag>,
+
+    // Titlebar controls
+    pub aspect_menu_open: bool,
+    pub recent_menu_open: bool,
+    pub renaming_project: bool,
+    pub rename_edit: TextEdit,
+
+    // Agent thread
+    pub messages: Vec<ChatMessage>,
+    pub next_msg_id: u64,
+    pub composer: TextEdit,
+    pub agent_busy: bool,
+    pub detected_agents: Vec<AgentInfo>,
+    pub selected_agent: Option<AgentKind>,
+    pub selected_model: Option<String>,
+    pub agent_picker_open: bool,
+    pub attachments: Vec<Attachment>,
+    pub active_tool_ids: HashMap<String, u64>,
+
+    // Inspector helpers
+    pub style_presets: Vec<StylePack>,
+    pub fonts: Vec<FontInfo>,
+    pub font_search: TextEdit,
+    pub font_picker_open: bool,
+    pub caption_edit_cache: TextEdit,
+
+    // Export
+    pub export: ExportState,
+
+    // Media caches
+    pub asset_posters: HashMap<Id, Pixels>,
+    pub clip_thumbs: HashMap<Id, Vec<Option<Pixels>>>,
+    pub waveforms: HashMap<Id, Vec<f32>>,
+    pub transcription_progress: HashMap<Id, f32>,
+    pub transcription_unavailable: Option<String>,
+
+    // Toasts
+    pub toasts: Vec<ToastItem>,
+    pub next_toast_id: u64,
+    pub now_secs: f64,
+
+    // Autosave
+    pub autosave_dirty: bool,
+    pub autosave_due: Option<f64>,
+    pub last_saved_text: Option<String>,
+
+    // Headless scene flag
+    pub scene_mode: bool,
+
+    // Runtime handles (never initialized during headless scene rendering)
+    pub waker: Option<Waker>,
+    pub jobs: Option<JobBridge>,
+    pub player: Option<PreviewPlayer>,
+    pub tool_server: Option<ToolServer>,
+    pub session: Option<Session>,
+}
+
+impl AppState {
+    pub fn new(pending_open_paths: Vec<PathBuf>) -> Self {
+        let project = Project::default();
+        let name = project.name.clone();
+        let style_presets = std::panic::catch_unwind(StylePack::presets).unwrap_or_default();
+        let (_, recent_projects) = load_recent_projects();
+        Self {
+            theme: rushes_theme(),
+            history: History::new(project),
+            project_path: None,
+            recent_projects,
+            pending_open_paths,
+            open_empty_window: false,
+
+            selected_clips: Vec::new(),
+            selected_word_range: None,
+            word_edit_target: None,
+            word_edit: TextEdit::new(""),
+            playhead: 0,
+            playing: false,
+            safe_areas: false,
+            snap_enabled: true,
+            snap_line_frame: None,
+
+            agent_width: 344.0,
+            inspector_width: 280.0,
+            timeline_height: 256.0,
+            inspector_open: true,
+            inspector_tab: InspectorTab::Style,
+
+            zoom_ppf: 2.2,
+            scroll_frame: 0.0,
+            timeline_viewport_w: 900.0,
+            timeline_drag: TimelineDrag::None,
+            context_menu: None,
+            drop_hover: false,
+
+            preview_surface: NativeSurface::new(),
+            preview_frame_seq: 0,
+            preview_composite: None,
+            preview_drag: None,
+
+            aspect_menu_open: false,
+            recent_menu_open: false,
+            renaming_project: false,
+            rename_edit: TextEdit::new(&name),
+
+            messages: Vec::new(),
+            next_msg_id: 1,
+            composer: TextEdit::new(""),
+            agent_busy: false,
+            detected_agents: Vec::new(),
+            selected_agent: None,
+            selected_model: None,
+            agent_picker_open: false,
+            attachments: Vec::new(),
+            active_tool_ids: HashMap::new(),
+
+            style_presets,
+            fonts: Vec::new(),
+            font_search: TextEdit::new(""),
+            font_picker_open: false,
+            caption_edit_cache: TextEdit::new(""),
+
+            export: ExportState::new(&name),
+
+            asset_posters: HashMap::new(),
+            clip_thumbs: HashMap::new(),
+            waveforms: HashMap::new(),
+            transcription_progress: HashMap::new(),
+            transcription_unavailable: None,
+
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            now_secs: 0.0,
+
+            autosave_dirty: false,
+            autosave_due: None,
+            last_saved_text: None,
+
+            scene_mode: false,
+
+            waker: None,
+            jobs: None,
+            player: None,
+            tool_server: None,
+            session: None,
+        }
+    }
+
+    pub fn setup_runtime(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        self.preview_surface.set_waker(waker.clone());
+
+        if self.scene_mode {
+            return;
+        }
+
+        let bridge = JobBridge::new();
+        bridge.sender.set_waker(waker);
+        let sender = bridge.sender.clone();
+        self.jobs = Some(bridge);
+
+        // Start PreviewPlayer safely (sibling crate may still be a stub during parallel dev).
+        let p_sender = sender.clone();
+        if let Ok(player) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let p = PreviewPlayer::new(Arc::new(move |frame| {
+                p_sender.send(JobEvent::PreviewFrame(frame));
+            }));
+            p.set_project(Arc::clone(self.history.project()));
+            p
+        })) {
+            self.player = Some(player);
+        }
+
+        // Start MCP ToolServer safely.
+        let host = Arc::new(RushesToolHost::new(sender.clone()));
+        if let Ok(Ok(server)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ToolServer::start(host)
+        })) {
+            self.tool_server = Some(server);
+        }
+
+        // Background discovery: agents + fonts.
+        jobs::spawn_detect_agents(sender.clone());
+        jobs::spawn_load_fonts(sender.clone());
+
+        // Open CLI arguments or reopen last project.
+        let pending = std::mem::take(&mut self.pending_open_paths);
+        if !pending.is_empty() {
+            let (proj_files, media_files): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|p| p.extension().and_then(|e| e.to_str()) == Some("rushes"));
+            if let Some(p) = proj_files.first() {
+                jobs::spawn_load_project(sender.clone(), p.clone());
+            } else {
+                for m in media_files {
+                    jobs::spawn_probe(sender.clone(), m, true);
+                }
+            }
+        } else if !self.open_empty_window {
+            let (last, recent) = load_recent_projects();
+            self.recent_projects = recent;
+            if let Some(last_path) = last {
+                jobs::spawn_load_project(sender, last_path);
+            }
+        }
+    }
+
+    pub fn jobs_sender(&self) -> Option<JobSender> {
+        self.jobs.as_ref().map(|b| b.sender.clone())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        let p = self.history.project();
+        p.assets.is_empty() && p.tracks.iter().all(|t| t.clips.is_empty())
+    }
+
+    pub fn push_toast(&mut self, message: impl Into<String>, error: bool) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        let ttl = if error { 6.0 } else { 3.5 };
+        self.toasts.push(ToastItem {
+            id,
+            message: message.into(),
+            error,
+            expires_at: self.now_secs + ttl,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
+    }
+
+    pub fn apply_edit(
+        &mut self,
+        label: &str,
+        commands: &[EditCommand],
+    ) -> Result<Vec<EditOutcome>, String> {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.history.apply(label, commands)
+        }));
+        match res {
+            Ok(Ok(outcomes)) => {
+                self.after_project_change();
+                Ok(outcomes)
+            }
+            Ok(Err(err)) => {
+                let msg = err.to_string();
+                self.push_toast(msg.clone(), true);
+                Err(msg)
+            }
+            Err(payload) => {
+                let msg = jobs::panic_message(payload);
+                let friendly = if msg.contains("not yet implemented") {
+                    format!("Editing engine isn't ready yet ({msg})")
+                } else {
+                    format!("Edit failed: {msg}")
+                };
+                self.push_toast(friendly.clone(), true);
+                Err(friendly)
+            }
+        }
+    }
+
+    pub fn apply_edit_from_agent(
+        &mut self,
+        label: &str,
+        commands: &[EditCommand],
+    ) -> Result<Vec<EditOutcome>, String> {
+        let outcomes = self.apply_edit(label, commands)?;
+        let summary = outcomes
+            .iter()
+            .map(|o| o.summary.as_str())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let display = if !summary.is_empty() {
+            summary
+        } else {
+            label.to_string()
+        };
+        let msg_id = self.next_msg_id;
+        self.next_msg_id += 1;
+        self.messages.push(ChatMessage {
+            id: msg_id,
+            role: ChatRole::Tool {
+                id: format!("edit-{msg_id}"),
+                label: display,
+                ok: Some(true),
+                undoable: true,
+            },
+            text: String::new(),
+        });
+        Ok(outcomes)
+    }
+
+    pub fn after_project_change(&mut self) {
+        let proj = Arc::clone(self.history.project());
+        if let Some(player) = &self.player {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                player.set_project(Arc::clone(&proj));
+            }));
+        }
+        // Keep playhead within project bounds (plus small tail tolerance).
+        let max_f = proj.duration().max(0);
+        if self.playhead > max_f {
+            self.playhead = max_f;
+        }
+        // Drop selection ids that no longer exist.
+        self.selected_clips.retain(|id| proj.clip(id).is_some());
+
+        // Debounced autosave (1.5 s after last edit).
+        if !self.scene_mode {
+            self.autosave_dirty = true;
+            self.autosave_due = Some(self.now_secs + 1.5);
+        }
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let label = self.history.undo()?;
+        self.after_project_change();
+        self.push_toast(format!("Undid {label}"), false);
+        Some(label)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let label = self.history.redo()?;
+        self.after_project_change();
+        self.push_toast(format!("Redid {label}"), false);
+        Some(label)
+    }
+
+    pub fn save_now(&mut self) {
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
+        let path = self
+            .project_path
+            .clone()
+            .unwrap_or_else(|| default_project_path(&self.history.project().name));
+        self.project_path = Some(path.clone());
+        self.autosave_dirty = false;
+        self.autosave_due = None;
+        jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path);
+    }
+
+    pub fn new_project(&mut self) {
+        self.history = History::new(Project::default());
+        self.project_path = None;
+        self.selected_clips.clear();
+        self.selected_word_range = None;
+        self.playhead = 0;
+        self.playing = false;
+        self.messages.clear();
+        self.asset_posters.clear();
+        self.clip_thumbs.clear();
+        self.waveforms.clear();
+        self.export = ExportState::new(&self.history.project().name);
+        self.rename_edit = TextEdit::new(&self.history.project().name);
+        self.after_project_change();
+    }
+
+    pub fn seek(&mut self, frame: Frame) {
+        let max_f = self.history.project().duration().max(0);
+        let clamped = frame.clamp(0, max_f);
+        self.playhead = clamped;
+        if let Some(player) = &self.player {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                player.seek(clamped);
+            }));
+        }
+    }
+
+    pub fn step_frames(&mut self, delta: Frame) {
+        self.pause();
+        self.seek(self.playhead + delta);
+    }
+
+    pub fn toggle_play(&mut self) {
+        if self.playing {
+            self.pause();
+        } else {
+            self.play();
+        }
+    }
+
+    pub fn play(&mut self) {
+        let dur = self.history.project().duration();
+        if dur > 0 && self.playhead >= dur {
+            self.seek(0);
+        }
+        self.playing = true;
+        if let Some(player) = &self.player {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                player.play();
+            }));
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.playing = false;
+        if let Some(player) = &self.player {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                player.pause();
+            }));
+        }
+    }
+
+    pub fn split_at_playhead(&mut self) {
+        let clip = if self.selected_clips.len() == 1 {
+            Some(self.selected_clips[0].clone())
+        } else {
+            None
+        };
+        let _ = self.apply_edit(
+            "Split clip",
+            &[EditCommand::Split {
+                at: self.playhead,
+                clip,
+            }],
+        );
+    }
+
+    pub fn delete_selected(&mut self) {
+        // If transcript words are selected, cut them out of the video!
+        if let Some((asset_id, start_i, end_i)) = self.selected_word_range.take() {
+            let (lo, hi) = if start_i <= end_i {
+                (start_i, end_i)
+            } else {
+                (end_i, start_i)
+            };
+            let _ = self.apply_edit(
+                "Cut transcript words",
+                &[EditCommand::CutWords {
+                    asset: asset_id,
+                    ranges: vec![(lo, hi)],
+                }],
+            );
+            return;
+        }
+        if self.selected_clips.is_empty() {
+            return;
+        }
+        let clips = std::mem::take(&mut self.selected_clips);
+        let label = if clips.len() == 1 {
+            "Delete clip"
+        } else {
+            "Delete clips"
+        };
+        let _ = self.apply_edit(
+            label,
+            &[EditCommand::DeleteClips {
+                clips,
+                ripple: true,
+            }],
+        );
+    }
+
+    pub fn select_clip(&mut self, id: Id, extend: bool) {
+        if extend {
+            if let Some(pos) = self.selected_clips.iter().position(|x| x == &id) {
+                self.selected_clips.remove(pos);
+            } else {
+                self.selected_clips.push(id);
+            }
+        } else {
+            self.selected_clips = vec![id];
+        }
+        self.selected_word_range = None;
+        if let Some(clip) = self.selected_clip().cloned() {
+            if let ClipContent::Text { text, .. } = &clip.content {
+                self.caption_edit_cache = TextEdit::new(text);
+            }
+            self.inspector_tab = InspectorTab::Clip;
+            self.inspector_open = true;
+        }
+    }
+
+    pub fn deselect_all(&mut self) {
+        self.selected_clips.clear();
+        self.selected_word_range = None;
+        self.word_edit_target = None;
+        self.context_menu = None;
+        self.aspect_menu_open = false;
+        self.recent_menu_open = false;
+        self.agent_picker_open = false;
+        self.font_picker_open = false;
+    }
+
+    pub fn selected_clip(&self) -> Option<&Clip> {
+        let id = self.selected_clips.first()?;
+        self.history.project().clip(id).map(|(_, c)| c)
+    }
+
+    pub fn import_paths(&mut self, paths: &[PathBuf]) {
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
+        let mut any = false;
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            match ext.as_str() {
+                "rushes" => {
+                    jobs::spawn_load_project(sender.clone(), path.clone());
+                    any = true;
+                }
+                "ttf" | "otf" | "ttc" => {
+                    jobs::spawn_register_font(sender.clone(), path.clone());
+                    any = true;
+                }
+                "mp4" | "mov" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" | "aif" | "jpg" | "jpeg"
+                | "png" | "heic" | "webp" | "gif" => {
+                    let was_empty = self.is_empty();
+                    jobs::spawn_probe(sender.clone(), path.clone(), was_empty);
+                    any = true;
+                }
+                _ => {}
+            }
+        }
+        if !any && !paths.is_empty() {
+            self.push_toast("Unsupported file type", true);
+        }
+    }
+
+    pub fn attach_paths(&mut self, paths: &[PathBuf]) {
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let is_font = matches!(ext.as_str(), "ttf" | "otf" | "ttc");
+            let label = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".into());
+            if is_font {
+                jobs::spawn_register_font(sender.clone(), path.clone());
+                self.attachments.push(Attachment {
+                    id: format!("att-{}", self.next_msg_id),
+                    label,
+                    path: path.clone(),
+                    is_font: true,
+                });
+                self.next_msg_id += 1;
+            } else {
+                let res = self.apply_edit(
+                    "Add style reference",
+                    &[EditCommand::AddReference {
+                        path: Some(path.clone()),
+                        note: String::new(),
+                    }],
+                );
+                if let Ok(out) = res {
+                    let id = out
+                        .first()
+                        .and_then(|o| o.created.first())
+                        .cloned()
+                        .unwrap_or_else(|| format!("ref-{}", self.next_msg_id));
+                    self.attachments.push(Attachment {
+                        id,
+                        label,
+                        path: path.clone(),
+                        is_font: false,
+                    });
+                    self.next_msg_id += 1;
+                }
+            }
+        }
+    }
+
+    pub fn zoom_by(&mut self, factor: f64) {
+        self.zoom_ppf = (self.zoom_ppf * factor).clamp(0.15, 24.0);
+    }
+
+    pub fn zoom_fit(&mut self) {
+        let dur = self.history.project().duration().max(90) as f64;
+        let w = (self.timeline_viewport_w - 48.0).max(200.0) as f64;
+        self.zoom_ppf = (w / dur).clamp(0.15, 16.0);
+        self.scroll_frame = 0.0;
+    }
+
+    pub fn start_export(&mut self) {
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
+        let out_path = self.export.full_output_path();
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let cancel = CancelToken::default();
+        let settings = ExportSettings {
+            short_side: self.export.short_side,
+            fps: self.export.fps,
+            codec: self.export.codec,
+            bitrate: None,
+        };
+        self.export.phase = ExportPhase::Running;
+        self.export.progress = 0.0;
+        self.export.error = None;
+        self.export.output_path = Some(out_path.clone());
+        self.export.cancel = Some(cancel.clone());
+        jobs::spawn_export(
+            sender,
+            Arc::clone(self.history.project()),
+            out_path,
+            settings,
+            cancel,
+        );
+    }
+
+    pub fn cancel_export(&mut self) {
+        if let Some(c) = &self.export.cancel {
+            c.cancel();
+        }
+        self.export.cancel = None;
+        self.export.phase = ExportPhase::Configure;
+        self.export.progress = 0.0;
+    }
+
+    pub fn send_prompt(&mut self, text: &str) {
+        let prompt = text.trim().to_string();
+        if prompt.is_empty() || self.agent_busy {
+            return;
+        }
+        let msg_id = self.next_msg_id;
+        self.next_msg_id += 1;
+        self.messages.push(ChatMessage {
+            id: msg_id,
+            role: ChatRole::User,
+            text: prompt.clone(),
+        });
+        self.composer = TextEdit::new("");
+
+        // Build attachment context note.
+        let att_note = if self.attachments.is_empty() {
+            String::new()
+        } else {
+            let lines: Vec<String> = self
+                .attachments
+                .iter()
+                .map(|a| {
+                    if a.is_font {
+                        format!("- Font added: {}", a.label)
+                    } else {
+                        format!("- Style reference {}: {}", a.id, a.label)
+                    }
+                })
+                .collect();
+            self.attachments.clear();
+            format!("\n\nAttached:\n{}", lines.join("\n"))
+        };
+        let full_message = format!("{prompt}{att_note}");
+
+        // If a session is already running (including fake sessions in tests), reuse it.
+        if let Some(session) = &self.session {
+            self.agent_busy = true;
+            if let Err(e) = session.send(&full_message) {
+                self.agent_busy = false;
+                self.push_toast(e, true);
+            }
+            return;
+        }
+
+        // Otherwise create a session from the selected detected agent.
+        let Some(agent) = self
+            .selected_agent
+            .and_then(|k| self.detected_agents.iter().find(|a| a.kind == k && a.path.is_some()))
+            .or_else(|| self.detected_agents.iter().find(|a| a.path.is_some()))
+            .cloned()
+        else {
+            self.push_toast("No coding agent found. Pick one in the composer menu.", true);
+            return;
+        };
+        let Some(program) = agent.path else {
+            return;
+        };
+        let Some(server) = &self.tool_server else {
+            self.push_toast("Tool bridge isn't running yet", true);
+            return;
+        };
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
+        let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rushes"));
+        let cwd = std::env::temp_dir().join("rushes-agent-cwd");
+        let _ = std::fs::create_dir_all(&cwd);
+        let config = SessionConfig {
+            kind: agent.kind,
+            program,
+            model: self.selected_model.clone(),
+            cwd,
+            mcp_exe,
+            socket: server.socket().to_path_buf(),
+            resume: None,
+        };
+        let cb_sender = sender.clone();
+        let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Session::new(
+                config,
+                Arc::new(move |ev| {
+                    cb_sender.send(JobEvent::AgentEvent(ev));
+                }),
+            )
+        }));
+        match created {
+            Ok(session) => {
+                self.agent_busy = true;
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    session.send(&full_message)
+                })) {
+                    self.agent_busy = false;
+                    self.push_toast(format!("Agent failed: {}", jobs::panic_message(e)), true);
+                } else {
+                    self.session = Some(session);
+                }
+            }
+            Err(payload) => {
+                self.push_toast(
+                    format!("Agent isn't ready yet ({})", jobs::panic_message(payload)),
+                    true,
+                );
+            }
+        }
+    }
+
+    pub fn stop_agent(&mut self) {
+        if let Some(session) = &self.session {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.stop()));
+        }
+        self.agent_busy = false;
+    }
+
+    pub fn starter_prompts(&self) -> Vec<&'static str> {
+        let p = self.history.project();
+        let has_transcript = p.assets.iter().any(|a| a.transcript.is_some());
+        let has_refs = !p.references.is_empty();
+        let has_video = p.assets.iter().any(|a| a.kind == AssetKind::Video);
+        let mut out = Vec::new();
+        if has_transcript || has_video {
+            out.push("Cut the pauses and add captions");
+            out.push("Make a 15 s teaser");
+        }
+        if has_refs {
+            out.push("Match my reference style");
+        } else {
+            out.push("Add a punchy hook title");
+        }
+        if p.assets.len() > 1 {
+            out.push("Build a tight beat-cut edit");
+        }
+        out.truncate(3);
+        out
+    }
+
+    pub fn poll(&mut self, secs: f64) -> bool {
+        self.now_secs = secs;
+        let mut dirty = false;
+
+        // Expire old toasts.
+        let prev_toasts = self.toasts.len();
+        self.toasts.retain(|t| t.expires_at > secs);
+        if self.toasts.len() != prev_toasts {
+            dirty = true;
+        }
+
+        // Sync playhead while playing.
+        if self.playing
+            && let Some(player) = &self.player {
+                if let Ok(pos) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    player.position()
+                }))
+                    && pos != self.playhead {
+                        self.playhead = pos;
+                        dirty = true;
+                    }
+                if let Ok(is_playing) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    player.is_playing()
+                }))
+                    && !is_playing {
+                        self.playing = false;
+                        dirty = true;
+                    }
+            }
+
+        // Debounced autosave.
+        if self.autosave_dirty
+            && let Some(due) = self.autosave_due
+                && secs >= due {
+                    self.save_now();
+                    dirty = true;
+                }
+
+        let events = match &self.jobs {
+            Some(bridge) => bridge.drain(),
+            None => return dirty,
+        };
+        if !events.is_empty() {
+            dirty = true;
+        }
+        for ev in events {
+            self.handle_job_event(ev);
+        }
+        dirty
+    }
+
+    fn handle_job_event(&mut self, ev: JobEvent) {
+        match ev {
+            JobEvent::Probed {
+                path,
+                auto_place,
+                result,
+            } => match result {
+                Ok(info) => {
+                    let is_image = info.kind == AssetKind::Image;
+                    let has_audio = info.has_audio;
+                    let duration = info.duration;
+                    let landscape = info.width > info.height && info.height > 0;
+                    let asset = info.into_asset(&path);
+                    let asset_name = asset.name.clone();
+                    let kind = asset.kind;
+                    let out = self.apply_edit(
+                        &format!("Import {asset_name}"),
+                        &[EditCommand::AddAsset { asset }],
+                    );
+                    if let Ok(outcomes) = out
+                        && let Some(asset_id) =
+                            outcomes.first().and_then(|o| o.created.first()).cloned()
+                        {
+                            if auto_place && matches!(kind, AssetKind::Video | AssetKind::Image) {
+                                let fit = if landscape {
+                                    Some(Fit::BlurFit)
+                                } else {
+                                    Some(Fit::Fill)
+                                };
+                                let _ = self.apply_edit(
+                                    &format!("Place {asset_name}"),
+                                    &[EditCommand::AddClip {
+                                        asset: asset_id.clone(),
+                                        track: Some("v1".into()),
+                                        at: Some(0),
+                                        source_in: 0.0,
+                                        source_out: None,
+                                        fit,
+                                    }],
+                                );
+                            }
+                            if let Some(sender) = self.jobs_sender() {
+                                let thumb_count = if is_image {
+                                    1
+                                } else {
+                                    (duration.ceil() as usize).clamp(4, 16)
+                                };
+                                jobs::spawn_asset_analysis(
+                                    sender.clone(),
+                                    asset_id.clone(),
+                                    path.clone(),
+                                    is_image,
+                                    has_audio,
+                                    duration,
+                                    thumb_count,
+                                );
+                                if has_audio && !is_image && self.transcription_unavailable.is_none()
+                                {
+                                    let cancel = CancelToken::default();
+                                    jobs::spawn_transcribe(sender, asset_id, path, cancel);
+                                }
+                            }
+                        }
+                }
+                Err(e) => {
+                    self.push_toast(format!("Couldn't import file: {e}"), true);
+                }
+            },
+            JobEvent::Poster { asset_id, image } => {
+                if let Some(px) = thumb_to_pixels(&image) {
+                    self.asset_posters.insert(asset_id, px);
+                }
+            }
+            JobEvent::Thumbnail {
+                asset_id,
+                index,
+                image,
+            } => {
+                if let Some(px) = thumb_to_pixels(&image) {
+                    let entry = self.clip_thumbs.entry(asset_id).or_default();
+                    if entry.len() <= index {
+                        entry.resize(index + 1, None);
+                    }
+                    entry[index] = Some(px);
+                }
+            }
+            JobEvent::Waveform { asset_id, peaks } => {
+                self.waveforms.insert(asset_id, peaks);
+            }
+            JobEvent::TranscribeProgress { asset_id, progress } => {
+                self.transcription_progress.insert(asset_id, progress);
+            }
+            JobEvent::Transcribed { asset_id, result } => {
+                self.transcription_progress.remove(&asset_id);
+                match result {
+                    Ok(transcript) => {
+                        let _ = self.apply_edit(
+                            "Add transcript",
+                            &[EditCommand::SetTranscript {
+                                asset: asset_id,
+                                transcript,
+                            }],
+                        );
+                    }
+                    Err(e) => {
+                        self.push_toast(format!("Transcription unavailable: {e}"), false);
+                    }
+                }
+            }
+            JobEvent::TranscribeUnavailable(reason) => {
+                self.transcription_unavailable = Some(reason.clone());
+                self.push_toast(reason, false);
+            }
+            JobEvent::FontsLoaded(list) => {
+                self.fonts = list;
+            }
+            JobEvent::FontRegistered { path, result } => match result {
+                Ok(family) => {
+                    let _ = self.apply_edit("Add font", &[EditCommand::AddFont { path }]);
+                    if let Some(sender) = self.jobs_sender() {
+                        jobs::spawn_load_fonts(sender);
+                    }
+                    self.push_toast(format!("Added font {family}"), false);
+                }
+                Err(e) => self.push_toast(format!("Couldn't add font: {e}"), true),
+            },
+            JobEvent::AgentsDetected(agents) => {
+                if self.selected_agent.is_none()
+                    && let Some(first) = agents.iter().find(|a| a.path.is_some()) {
+                        self.selected_agent = Some(first.kind);
+                        self.selected_model = first.models.first().map(|m| m.id.clone());
+                    }
+                self.detected_agents = agents;
+            }
+            JobEvent::AgentEvent(ae) => self.handle_agent_event(ae),
+            JobEvent::ExportProgress(p) => {
+                self.export.progress = p.clamp(0.0, 1.0);
+            }
+            JobEvent::ExportDone(result) => {
+                self.export.cancel = None;
+                match result {
+                    Ok(path) => {
+                        self.export.phase = ExportPhase::Done;
+                        self.export.progress = 1.0;
+                        self.export.output_path = Some(path);
+                    }
+                    Err(e) => {
+                        self.export.phase = ExportPhase::Configure;
+                        self.export.error = Some(e.clone());
+                        self.push_toast(format!("Export failed: {e}"), true);
+                    }
+                }
+            }
+            JobEvent::Saved { path, result } => match result {
+                Ok(()) => {
+                    record_recent_project(&path);
+                    self.last_saved_text = Some(format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                    if !self.recent_projects.contains(&path) {
+                        self.recent_projects.insert(0, path);
+                    }
+                }
+                Err(e) => self.push_toast(format!("Couldn't save project: {e}"), true),
+            },
+            JobEvent::ProjectLoaded { path, result } => match result {
+                Ok(proj) => {
+                    let name = proj.name.clone();
+                    self.history = History::new(proj);
+                    self.project_path = Some(path.clone());
+                    self.rename_edit = TextEdit::new(&name);
+                    self.export = ExportState::new(&name);
+                    self.selected_clips.clear();
+                    self.playhead = 0;
+                    record_recent_project(&path);
+                    self.after_project_change();
+                    // Load thumbnails/waveforms for existing assets.
+                    if let Some(sender) = self.jobs_sender() {
+                        let assets = self.history.project().assets.clone();
+                        for a in assets {
+                            let tc = if a.kind == AssetKind::Image {
+                                1
+                            } else {
+                                (a.duration.ceil() as usize).clamp(4, 16)
+                            };
+                            jobs::spawn_asset_analysis(
+                                sender.clone(),
+                                a.id,
+                                a.path,
+                                a.kind == AssetKind::Image,
+                                a.has_audio,
+                                a.duration,
+                                tc,
+                            );
+                        }
+                    }
+                }
+                Err(e) => self.push_toast(format!("Couldn't open project: {e}"), true),
+            },
+            JobEvent::ToolCall(req) => {
+                toolhost::handle_tool_call(self, req);
+            }
+            JobEvent::PreviewFrame(frame) => {
+                self.preview_frame_seq = self.preview_frame_seq.wrapping_add(1);
+                let _ = surface::push_shared_buffer(
+                    &self.preview_surface,
+                    &frame.buffer,
+                    self.preview_frame_seq,
+                );
+                if self.playing {
+                    self.playhead = frame.frame;
+                }
+            }
+            JobEvent::Toast { message, error } => {
+                self.push_toast(message, error);
+            }
+        }
+    }
+
+    pub fn handle_agent_event(&mut self, ev: AgentEvent) {
+        match ev {
+            AgentEvent::Started { .. } => {
+                self.agent_busy = true;
+            }
+            AgentEvent::Text(chunk) => {
+                if let Some(last) = self.messages.last_mut()
+                    && matches!(last.role, ChatRole::Assistant) {
+                        last.text.push_str(&chunk);
+                        return;
+                    }
+                let id = self.next_msg_id;
+                self.next_msg_id += 1;
+                self.messages.push(ChatMessage {
+                    id,
+                    role: ChatRole::Assistant,
+                    text: chunk,
+                });
+            }
+            AgentEvent::Thinking(_) => {}
+            AgentEvent::ToolStarted { id, name, .. } => {
+                // Skip duplicate row if `edit_timeline` already added a human-labeled row.
+                if name == "edit_timeline" {
+                    return;
+                }
+                let msg_id = self.next_msg_id;
+                self.next_msg_id += 1;
+                let label = humanize_tool_name(&name);
+                self.messages.push(ChatMessage {
+                    id: msg_id,
+                    role: ChatRole::Tool {
+                        id: id.clone(),
+                        label,
+                        ok: None,
+                        undoable: matches!(name.as_str(), "set_style" | "apply_style"),
+                    },
+                    text: String::new(),
+                });
+                self.active_tool_ids.insert(id, msg_id);
+            }
+            AgentEvent::ToolFinished { id, ok } => {
+                if let Some(msg_id) = self.active_tool_ids.remove(&id)
+                    && let Some(m) = self.messages.iter_mut().find(|m| m.id == msg_id)
+                        && let ChatRole::Tool { ok: slot, .. } = &mut m.role {
+                            *slot = Some(ok);
+                        }
+            }
+            AgentEvent::Finished => {
+                self.agent_busy = false;
+            }
+            AgentEvent::Failed(msg) => {
+                self.agent_busy = false;
+                self.push_toast(msg, true);
+            }
+        }
+    }
+
+    pub fn open_project_file(&mut self, path: PathBuf) {
+        if let Some(sender) = self.jobs_sender() {
+            jobs::spawn_load_project(sender, path);
+        }
+    }
+
+    pub fn current_agent_label(&self) -> String {
+        if let Some(info) = self
+            .selected_agent
+            .and_then(|k| self.detected_agents.iter().find(|a| a.kind == k))
+        {
+            if let Some(model_id) = &self.selected_model
+                && let Some(m) = info.models.iter().find(|m| &m.id == model_id) {
+                    return format!("{} · {}", info.label, m.label);
+                }
+            return info.label.to_string();
+        }
+        "Pick agent".into()
+    }
+
+    #[allow(dead_code)]
+    pub fn track_has_audio(&self, track_id: &str) -> bool {
+        self.history
+            .project()
+            .track(track_id)
+            .is_some_and(|t| t.kind == TrackKind::Audio)
+    }
+}
+
+fn humanize_tool_name(name: &str) -> String {
+    match name {
+        "get_project" => "Read timeline".into(),
+        "get_transcript" => "Read transcript".into(),
+        "set_style" => "Updated look".into(),
+        "list_styles" => "Checked style presets".into(),
+        "apply_style" => "Applied style preset".into(),
+        "list_fonts" => "Searched fonts".into(),
+        "view_frame" => "Reviewed frame".into(),
+        "view_asset" => "Inspected clip".into(),
+        "view_reference" => "Checked reference".into(),
+        "transcribe" => "Transcribed audio".into(),
+        "undo" => "Undid last edit".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// Format frames as `MM:SS.FF` (zero-padded tabular timecode).
+pub fn format_tc(frame: Frame, fps: u32) -> String {
+    let fps = fps.max(1) as i64;
+    let f = frame.max(0);
+    let total_secs = f / fps;
+    let ff = f % fps;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins:02}:{secs:02}.{ff:02}")
+}
+
+/// Format seconds cleanly (`0:14`, `1:02`).
+pub fn format_secs(seconds: f64) -> String {
+    let s = seconds.max(0.0).round() as i64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+#[allow(dead_code)]
+fn _path_helper(_p: &Path) {}

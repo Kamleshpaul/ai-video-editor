@@ -1,0 +1,743 @@
+//! Rich synthetic project and named `AppSpec` scenes for headless visual verification
+//! (`--snap`, `--tree`, `--script`, `--scene`, `--list-scenes`) with zero real decoding needed.
+
+use crate::state::{
+    AppState, ChatMessage, ChatRole, ExportPhase, InspectorTab,
+};
+use rune::Pixels;
+use rushes_agent::{AgentInfo, AgentKind, AgentModel};
+use rushes_core::{
+    Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, Fit, Motion,
+    Project, Rgba, StylePack, StyleReference, TextAnimation, TextStyle, Track, TrackKind,
+    Transcript, Transform, Transition, TransitionKind, Word, Highlight, Align,
+};
+use rushes_media::FontInfo;
+use std::path::PathBuf;
+
+#[allow(clippy::type_complexity)]
+pub const SCENES: &[(&str, fn(&mut AppState))] = &[
+    ("empty", scene_empty),
+    ("editing", scene_editing),
+    ("clip-selected", scene_clip_selected),
+    ("style", scene_style),
+    ("transcript", scene_transcript),
+    ("agent-working", scene_agent_working),
+    ("export-sheet", scene_export_sheet),
+    ("exporting", scene_exporting),
+];
+
+fn scene_empty(s: &mut AppState) {
+    s.scene_mode = true;
+    s.open_empty_window = true;
+    s.history = rushes_core::History::new(Project::default());
+    s.messages.clear();
+    s.selected_clips.clear();
+    s.detected_agents = fake_agents();
+    s.selected_agent = Some(AgentKind::Claude);
+    s.selected_model = Some("claude-sonnet-4".into());
+}
+
+fn scene_editing(s: &mut AppState) {
+    populate_rich_project(s);
+    s.inspector_tab = InspectorTab::Style;
+    s.inspector_open = true;
+    s.selected_clips.clear();
+}
+
+fn scene_clip_selected(s: &mut AppState) {
+    populate_rich_project(s);
+    s.selected_clips = vec!["c1".into()];
+    s.inspector_tab = InspectorTab::Clip;
+    s.inspector_open = true;
+    s.safe_areas = true;
+}
+
+fn scene_style(s: &mut AppState) {
+    populate_rich_project(s);
+    s.inspector_tab = InspectorTab::Style;
+    s.inspector_open = true;
+}
+
+fn scene_transcript(s: &mut AppState) {
+    populate_rich_project(s);
+    s.inspector_tab = InspectorTab::Captions;
+    s.inspector_open = true;
+    s.selected_word_range = Some(("a_talk".into(), 6, 9));
+}
+
+fn scene_agent_working(s: &mut AppState) {
+    populate_rich_project(s);
+    s.agent_busy = true;
+    s.messages.push(ChatMessage {
+        id: 20,
+        role: ChatRole::User,
+        text: "Tighten the intro to 12 seconds and add a zoom punch when I mention the camera.".into(),
+    });
+    s.messages.push(ChatMessage {
+        id: 21,
+        role: ChatRole::Tool {
+            id: "t-live".into(),
+            label: "Inspecting talking-head pacing".into(),
+            ok: None,
+            undoable: false,
+        },
+        text: String::new(),
+    });
+    s.messages.push(ChatMessage {
+        id: 22,
+        role: ChatRole::Assistant,
+        text: "Trimming the opening pause and adding a subtle punch-in on **\"shot on a pocket camera\"** so the hook lands right away.".into(),
+    });
+}
+
+fn scene_export_sheet(s: &mut AppState) {
+    populate_rich_project(s);
+    s.export.open = true;
+    s.export.phase = ExportPhase::Configure;
+}
+
+fn scene_exporting(s: &mut AppState) {
+    populate_rich_project(s);
+    s.export.open = true;
+    s.export.phase = ExportPhase::Running;
+    s.export.progress = 0.64;
+}
+
+pub fn populate_rich_project(s: &mut AppState) {
+    s.scene_mode = true;
+    s.open_empty_window = true;
+
+    let talk_words = vec![
+        ("We", 0.15, 0.32),
+        ("spent", 0.34, 0.62),
+        ("48", 0.65, 0.96),
+        ("hours", 0.98, 1.32),
+        ("filming", 1.35, 1.78),
+        ("in", 1.80, 1.94),
+        ("Kyoto", 1.96, 2.38),
+        ("with", 2.42, 2.60),
+        ("one", 2.62, 2.86),
+        ("tiny", 2.88, 3.22),
+        ("lens", 3.24, 3.60),
+        ("and", 4.45, 4.62), // pause before "and"
+        ("honestly", 4.65, 5.15),
+        ("the", 5.20, 5.34),
+        ("morning", 5.36, 5.82),
+        ("light", 5.84, 6.24),
+        ("changed", 6.27, 6.72),
+        ("everything.", 6.74, 7.36),
+        ("Here", 7.80, 8.04),
+        ("is", 8.06, 8.20),
+        ("the", 8.22, 8.36),
+        ("exact", 8.38, 8.78),
+        ("setup", 8.80, 9.20),
+        ("I", 9.24, 9.36),
+        ("packed.", 9.38, 9.95),
+        ("Shot", 10.20, 10.48),
+        ("on", 10.50, 10.66),
+        ("a", 10.68, 10.78),
+        ("pocket", 10.80, 11.24),
+        ("camera", 11.26, 11.74),
+        ("at", 11.78, 11.92),
+        ("24", 11.94, 12.24),
+        ("frames.", 12.26, 12.82),
+    ]
+    .into_iter()
+    .map(|(text, start, end)| Word {
+        text: text.into(),
+        start,
+        end,
+    })
+    .collect();
+
+    let assets = vec![
+        Asset {
+            id: "a_talk".into(),
+            path: PathBuf::from("/Users/demo/Movies/kyoto_intro.mp4"),
+            name: "kyoto_intro".into(),
+            kind: AssetKind::Video,
+            duration: 13.5,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+            transcript: Some(Transcript {
+                locale: "en-US".into(),
+                words: talk_words,
+            }),
+        },
+        Asset {
+            id: "a_broll1".into(),
+            path: PathBuf::from("/Users/demo/Movies/shrine_walk.mp4"),
+            name: "shrine_walk".into(),
+            kind: AssetKind::Video,
+            duration: 6.2,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: false,
+            transcript: None,
+        },
+        Asset {
+            id: "a_broll2".into(),
+            path: PathBuf::from("/Users/demo/Movies/coffee_pour.mov"),
+            name: "coffee_pour".into(),
+            kind: AssetKind::Video,
+            duration: 4.8,
+            width: 1080,
+            height: 1920,
+            fps: 60.0,
+            has_audio: true,
+            transcript: None,
+        },
+        Asset {
+            id: "a_music".into(),
+            path: PathBuf::from("/Users/demo/Music/warm_tape.m4a"),
+            name: "warm_tape".into(),
+            kind: AssetKind::Audio,
+            duration: 28.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+            transcript: None,
+        },
+    ];
+
+    let title_style = TextStyle {
+        font: "Avenir Next".into(),
+        weight: 800,
+        size: 112.0,
+        color: Rgba::WHITE,
+        uppercase: true,
+        letter_spacing: 2.0,
+        line_height: 1.02,
+        align: Align::Center,
+        shadow_color: Rgba::parse("#00000088").unwrap_or(Rgba::BLACK),
+        shadow_blur: 18.0,
+        shadow_y: 6.0,
+        x: 0.5,
+        y: 0.22,
+        max_width: 0.86,
+        animation: TextAnimation::Pop,
+        highlight: Highlight::None,
+        ..TextStyle::default()
+    };
+
+    let v1 = Track {
+        id: "v1".into(),
+        name: "Video".into(),
+        kind: TrackKind::Video,
+        muted: false,
+        hidden: false,
+        locked: false,
+        clips: vec![
+            Clip {
+                id: "c1".into(),
+                start: 0,
+                duration: 180,
+                content: ClipContent::Media {
+                    asset: "a_talk".into(),
+                    source_in: 0.0,
+                    speed: 1.0,
+                    fit: Fit::Fill,
+                },
+                transform: Transform::default(),
+                volume: 1.0,
+                fade_in: 0,
+                fade_out: 0,
+                transition: None,
+                motion: Motion::PunchIn,
+                color: ColorAdjust {
+                    contrast: 0.08,
+                    temperature: 0.12,
+                    ..ColorAdjust::default()
+                },
+            },
+            Clip {
+                id: "c2".into(),
+                start: 180,
+                duration: 120,
+                content: ClipContent::Media {
+                    asset: "a_broll1".into(),
+                    source_in: 1.0,
+                    speed: 1.0,
+                    fit: Fit::BlurFit,
+                },
+                transform: Transform::default(),
+                volume: 0.0,
+                fade_in: 0,
+                fade_out: 0,
+                transition: Some(Transition {
+                    kind: TransitionKind::Crossfade,
+                    frames: 8,
+                }),
+                motion: Motion::ZoomIn,
+                color: ColorAdjust::default(),
+            },
+            Clip {
+                id: "c3".into(),
+                start: 300,
+                duration: 135,
+                content: ClipContent::Media {
+                    asset: "a_talk".into(),
+                    source_in: 7.5,
+                    speed: 1.0,
+                    fit: Fit::Fill,
+                },
+                transform: Transform::default(),
+                volume: 1.0,
+                fade_in: 0,
+                fade_out: 6,
+                transition: Some(Transition {
+                    kind: TransitionKind::Whip,
+                    frames: 6,
+                }),
+                motion: Motion::None,
+                color: ColorAdjust::default(),
+            },
+        ],
+    };
+
+    let v2 = Track {
+        id: "v2".into(),
+        name: "Overlay".into(),
+        kind: TrackKind::Video,
+        muted: false,
+        hidden: false,
+        locked: false,
+        clips: vec![Clip {
+            id: "c_ov1".into(),
+            start: 105,
+            duration: 90,
+            content: ClipContent::Media {
+                asset: "a_broll2".into(),
+                source_in: 0.5,
+                speed: 1.0,
+                fit: Fit::Fill,
+            },
+            transform: Transform {
+                x: 0.24,
+                y: -0.22,
+                scale: 0.36,
+                corner_radius: 0.06,
+                ..Transform::default()
+            },
+            volume: 0.0,
+            fade_in: 6,
+            fade_out: 6,
+            transition: None,
+            motion: Motion::None,
+            color: ColorAdjust::default(),
+        }],
+    };
+
+    let t1 = Track {
+        id: "t1".into(),
+        name: "Text".into(),
+        kind: TrackKind::Text,
+        muted: false,
+        hidden: false,
+        locked: false,
+        clips: vec![
+            Clip {
+                id: "c_t1".into(),
+                start: 6,
+                duration: 96,
+                content: ClipContent::Text {
+                    text: "48 Hours in Kyoto".into(),
+                    style: title_style.clone(),
+                },
+                transform: Transform::default(),
+                volume: 0.0,
+                fade_in: 6,
+                fade_out: 6,
+                transition: None,
+                motion: Motion::None,
+                color: ColorAdjust::default(),
+            },
+            Clip {
+                id: "c_t2".into(),
+                start: 306,
+                duration: 110,
+                content: ClipContent::Text {
+                    text: "Pocket Camera Setup".into(),
+                    style: title_style,
+                },
+                transform: Transform::default(),
+                volume: 0.0,
+                fade_in: 6,
+                fade_out: 8,
+                transition: None,
+                motion: Motion::None,
+                color: ColorAdjust::default(),
+            },
+        ],
+    };
+
+    let a1 = Track {
+        id: "a1".into(),
+        name: "Music".into(),
+        kind: TrackKind::Audio,
+        muted: false,
+        hidden: false,
+        locked: false,
+        clips: vec![Clip {
+            id: "c_m1".into(),
+            start: 0,
+            duration: 435,
+            content: ClipContent::Media {
+                asset: "a_music".into(),
+                source_in: 0.0,
+                speed: 1.0,
+                fit: Fit::Fill,
+            },
+            transform: Transform::default(),
+            volume: 0.24,
+            fade_in: 12,
+            fade_out: 30,
+            transition: None,
+            motion: Motion::None,
+            color: ColorAdjust::default(),
+        }],
+    };
+
+    let style_pack = StylePack {
+        name: "Editorial".into(),
+        caption: TextStyle {
+            font: "Avenir Next".into(),
+            weight: 700,
+            size: 74.0,
+            color: Rgba::WHITE,
+            highlight: Highlight::Color,
+            highlight_color: Rgba::parse("#F5C451").unwrap_or(Rgba::WHITE),
+            max_words: 4,
+            y: 0.76,
+            ..TextStyle::default()
+        },
+        title: TextStyle {
+            font: "Georgia".into(),
+            weight: 700,
+            size: 118.0,
+            y: 0.22,
+            ..TextStyle::default()
+        },
+        grade: ColorAdjust {
+            contrast: 0.08,
+            saturation: 0.06,
+            temperature: 0.14,
+            vignette: 0.18,
+            ..ColorAdjust::default()
+        },
+        transition: Some(TransitionKind::Crossfade),
+        accent: Rgba::parse("#F5C451").unwrap_or(Rgba::WHITE),
+        font_files: Vec::new(),
+        music_volume: 0.24,
+    };
+
+    let project = Project {
+        version: 1,
+        name: "Kyoto 48h Reel".into(),
+        canvas: Canvas {
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            background: Rgba::BLACK,
+        },
+        assets,
+        tracks: vec![v1, v2, t1, a1],
+        style: style_pack,
+        captions: CaptionSettings { enabled: true },
+        references: vec![StyleReference {
+            id: "r1".into(),
+            path: Some(PathBuf::from("/Users/demo/Pictures/ref_grade.png")),
+            note: "Warm filmic shadows, crisp yellow word highlight".into(),
+        }],
+        next_id: 20,
+    };
+
+    let name = project.name.clone();
+    s.history = rushes_core::History::new(project);
+    s.project_path = Some(PathBuf::from("/Users/demo/Movies/Rushes/Kyoto 48h Reel.rushes"));
+    s.rename_edit = rune::TextEdit::new(&name);
+    s.export = crate::state::ExportState::new(&name);
+    s.playhead = 62;
+    s.zoom_ppf = 1.95;
+    s.scroll_frame = 0.0;
+    s.last_saved_text = Some("Saved just now".into());
+
+    // Populate visual presets if core crate hasn't implemented StylePack::presets() yet.
+    if s.style_presets.is_empty() {
+        s.style_presets = fallback_style_presets();
+    }
+
+    s.fonts = vec![
+        FontInfo { family: "Avenir Next".into(), weights: vec![400, 500, 600, 700, 800] },
+        FontInfo { family: "Helvetica Neue".into(), weights: vec![300, 400, 500, 700] },
+        FontInfo { family: "Georgia".into(), weights: vec![400, 700] },
+        FontInfo { family: "Futura".into(), weights: vec![500, 700] },
+        FontInfo { family: "SF Pro Display".into(), weights: vec![400, 600, 700] },
+        FontInfo { family: "Menlo".into(), weights: vec![400, 700] },
+    ];
+
+    s.detected_agents = fake_agents();
+    s.selected_agent = Some(AgentKind::Claude);
+    s.selected_model = Some("claude-sonnet-4".into());
+
+    s.next_msg_id = 100;
+    s.messages = vec![
+        ChatMessage {
+            id: 1,
+            role: ChatRole::User,
+            text: "Cut the long pause at the start, add warm editorial captions, and drop the shrine B-roll over the middle.".into(),
+        },
+        ChatMessage {
+            id: 2,
+            role: ChatRole::Tool {
+                id: "t1".into(),
+                label: "Cut 1 pause, 0.9 s shorter".into(),
+                ok: Some(true),
+                undoable: true,
+            },
+            text: String::new(),
+        },
+        ChatMessage {
+            id: 3,
+            role: ChatRole::Tool {
+                id: "t2".into(),
+                label: "Placed shrine_walk with BlurFit at 00:06".into(),
+                ok: Some(true),
+                undoable: true,
+            },
+            text: String::new(),
+        },
+        ChatMessage {
+            id: 4,
+            role: ChatRole::Tool {
+                id: "t3".into(),
+                label: "Applied Editorial style preset".into(),
+                ok: Some(true),
+                undoable: true,
+            },
+            text: String::new(),
+        },
+        ChatMessage {
+            id: 5,
+            role: ChatRole::Assistant,
+            text: "Done. The reel runs **14.5 seconds** with a warm contrast grade and yellow word-by-word captions.\n\n- Added a subtle punch-in on the opening shot\n- Ducking `warm_tape` to **24%** under your voice\n- Used *BlurFit* for the wide shrine clip so nothing crops awkwardly".into(),
+        },
+    ];
+
+    // Generate synthetic gradient thumbnails & waveforms so scenes look vivid without real decoding.
+    s.asset_posters.insert("a_talk".into(), synth_thumb(160, 90, [52, 62, 78], [188, 128, 88], 1));
+    s.asset_posters.insert("a_broll1".into(), synth_thumb(160, 90, [34, 64, 58], [218, 146, 92], 2));
+    s.asset_posters.insert("a_broll2".into(), synth_thumb(160, 90, [64, 42, 34], [198, 152, 108], 3));
+    s.asset_posters.insert("a_music".into(), synth_thumb(160, 90, [26, 48, 42], [72, 134, 106], 4));
+
+    s.clip_thumbs.insert(
+        "a_talk".into(),
+        (0..8)
+            .map(|i| Some(synth_thumb(96, 54, [48 + i * 3, 56 + i * 2, 74], [176, 122 - i * 4, 86 + i * 5], i as u32 + 10)))
+            .collect(),
+    );
+    s.clip_thumbs.insert(
+        "a_broll1".into(),
+        (0..6)
+            .map(|i| Some(synth_thumb(96, 54, [28, 56 + i * 4, 52 + i * 3], [214 - i * 6, 136 + i * 5, 84], i as u32 + 30)))
+            .collect(),
+    );
+    s.clip_thumbs.insert(
+        "a_broll2".into(),
+        (0..5)
+            .map(|i| Some(synth_thumb(96, 54, [62, 38 + i * 3, 30], [188, 138 + i * 4, 96], i as u32 + 50)))
+            .collect(),
+    );
+
+    let wave: Vec<f32> = (0..180)
+        .map(|i| {
+            let t = i as f32 * 0.23;
+            let env = if (i > 48 && i < 60) || (i > 110 && i < 118) {
+                0.08
+            } else {
+                0.78
+            };
+            ((t.sin().abs() * 0.55 + (t * 2.7).cos().abs() * 0.35 + 0.1) * env).clamp(0.05, 0.96)
+        })
+        .collect();
+    s.waveforms.insert("a_talk".into(), wave.clone());
+    let music_wave: Vec<f32> = (0..220)
+        .map(|i| {
+            let t = i as f32 * 0.31;
+            let fade_in = (i as f32 / 14.0).min(1.0);
+            let fade_out = ((220 - i) as f32 / 24.0).min(1.0);
+            ((0.28 + 0.52 * (t.sin().abs() * 0.6 + (t * 1.9).sin().abs() * 0.4)) * fade_in * fade_out)
+                .clamp(0.04, 0.85)
+        })
+        .collect();
+    s.waveforms.insert("a_music".into(), music_wave);
+
+    // Rich vertical preview composite image so headless snapshots show a believable edited reel frame.
+    s.preview_composite = Some(synth_preview_reel(360, 640));
+}
+
+fn fake_agents() -> Vec<AgentInfo> {
+    vec![
+        AgentInfo {
+            kind: AgentKind::Claude,
+            label: "Claude Code",
+            path: Some(PathBuf::from("/opt/homebrew/bin/claude")),
+            version: Some("1.0.24".into()),
+            models: vec![
+                AgentModel { id: "claude-sonnet-4".into(), label: "Sonnet 4".into() },
+                AgentModel { id: "claude-opus-4".into(), label: "Opus 4".into() },
+            ],
+            setup_hint: "Install with: npm i -g @anthropic-ai/claude-code",
+        },
+        AgentInfo {
+            kind: AgentKind::Codex,
+            label: "Codex",
+            path: Some(PathBuf::from("/opt/homebrew/bin/codex")),
+            version: Some("0.22.0".into()),
+            models: vec![AgentModel { id: "o4-mini".into(), label: "o4-mini".into() }],
+            setup_hint: "Install with: npm i -g @openai/codex",
+        },
+        AgentInfo {
+            kind: AgentKind::Gemini,
+            label: "Gemini CLI",
+            path: None,
+            version: None,
+            models: vec![],
+            setup_hint: "Install with: npm i -g @google/gemini-cli",
+        },
+        AgentInfo {
+            kind: AgentKind::OpenCode,
+            label: "OpenCode",
+            path: None,
+            version: None,
+            models: vec![],
+            setup_hint: "Install with: brew install opencode",
+        },
+    ]
+}
+
+pub fn fallback_style_presets() -> Vec<StylePack> {
+    let mk = |name: &str, font: &str, fg: &str, hi: &str, bg: Option<&str>, weight: u16, upper: bool| {
+        StylePack {
+            name: name.into(),
+            accent: Rgba::parse(hi).unwrap_or(Rgba::WHITE),
+            caption: TextStyle {
+                font: font.into(),
+                weight,
+                size: 74.0,
+                color: Rgba::parse(fg).unwrap_or(Rgba::WHITE),
+                uppercase: upper,
+                highlight: if bg.is_some() { Highlight::Box } else { Highlight::Color },
+                highlight_color: Rgba::parse(hi).unwrap_or(Rgba::WHITE),
+                background: bg.and_then(Rgba::parse),
+                ..TextStyle::default()
+            },
+            title: TextStyle {
+                font: font.into(),
+                weight,
+                size: 112.0,
+                y: 0.22,
+                highlight: Highlight::None,
+                ..TextStyle::default()
+            },
+            grade: ColorAdjust::default(),
+            transition: Some(TransitionKind::Crossfade),
+            font_files: Vec::new(),
+            music_volume: 0.25,
+        }
+    };
+    vec![
+        mk("Editorial", "Avenir Next", "#FFFFFF", "#F5C451", None, 700, false),
+        mk("Clean", "Helvetica Neue", "#FFFFFF", "#4F8CFF", None, 700, false),
+        mk("Cinema", "Georgia", "#F5F2EB", "#E8B878", None, 400, false),
+        mk("Punch", "Futura", "#FFFFFF", "#FF5C5C", None, 700, true),
+        mk("Mono", "Menlo", "#E8ECEF", "#5ED6A0", Some("#121417CC"), 700, false),
+        mk("Paper", "Georgia", "#1A1A1D", "#2864DC", Some("#FFFFFFEB"), 700, false),
+    ]
+}
+
+fn synth_thumb(w: u32, h: u32, a: [u8; 3], b: [u8; 3], seed: u32) -> Pixels {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let fy = y as f32 / (h.max(1) as f32);
+        for x in 0..w {
+            let fx = x as f32 / (w.max(1) as f32);
+            let wave = ((fx * 3.1 + seed as f32 * 0.7).sin() * 0.5 + 0.5) * 0.25;
+            let t = (fy * 0.65 + fx * 0.35 + wave * 0.3).clamp(0.0, 1.0);
+            // Soft silhouette horizon band so thumbnails read like video frames, not flat boxes.
+            let horizon = ((fy - (0.58 + (fx * 2.4 + seed as f32).sin() * 0.08)) * 12.0)
+                .clamp(-1.0, 1.0);
+            let shade = if horizon > 0.0 { 0.72 } else { 1.0 };
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i] = ((a[0] as f32 * (1.0 - t) + b[0] as f32 * t) * shade).clamp(0.0, 255.0) as u8;
+            rgba[i + 1] = ((a[1] as f32 * (1.0 - t) + b[1] as f32 * t) * shade).clamp(0.0, 255.0) as u8;
+            rgba[i + 2] = ((a[2] as f32 * (1.0 - t) + b[2] as f32 * t) * shade).clamp(0.0, 255.0) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    Pixels::from_rgba(w, h, rgba)
+}
+
+fn synth_preview_reel(w: u32, h: u32) -> Pixels {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let fy = y as f32 / h as f32;
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            // Warm dusk sky over temple-street shadows (looks like a graded film frame).
+            let dx = fx - 0.50;
+            let dy = fy - 0.36;
+            let glow = (-(dx * dx * 3.8 + dy * dy * 2.8)).exp();
+            let mut r = 24.0 + fy * 34.0 + glow * 165.0;
+            let mut g = 28.0 + fy * 24.0 + glow * 108.0;
+            let mut b = 42.0 + (1.0 - fy) * 34.0 + glow * 72.0;
+
+            // Soft distant roofline mist
+            let mist = (-(fy - 0.62).powi(2) * 38.0).exp();
+            r += mist * 28.0;
+            g += mist * 18.0;
+            b += mist * 14.0;
+
+            // Soft person silhouette (talking head composition) blending smoothly to foreground
+            let head_d = ((fx - 0.5) / 0.145).powi(2) + ((fy - 0.435) / 0.105).powi(2);
+            let body_d = ((fx - 0.5) / 0.34).powi(2) + ((fy - 0.72) / 0.28).powi(2);
+            let edge = head_d.min(body_d);
+            if edge < 1.0 {
+                let rim = ((edge - 0.70) / 0.30).clamp(0.0, 1.0);
+                let alpha = (1.0 - (edge - 0.88).max(0.0) / 0.12).clamp(0.0, 1.0);
+                let sr = 20.0 + rim * 110.0;
+                let sg = 20.0 + rim * 76.0;
+                let sb = 26.0 + rim * 54.0;
+                r = r * (1.0 - alpha) + sr * alpha;
+                g = g * (1.0 - alpha) + sg * alpha;
+                b = b * (1.0 - alpha) + sb * alpha;
+            }
+
+            // Soft foreground bottom fade for crisp caption legibility
+            let lower_fade = ((fy - 0.62) / 0.38).clamp(0.0, 1.0);
+            let fade_mul = 1.0 - lower_fade * 0.48;
+            r *= fade_mul;
+            g *= fade_mul;
+            b *= fade_mul;
+
+            // Subtle vignette
+            let vx = (fx - 0.5) * 2.0;
+            let vy = (fy - 0.5) * 2.0;
+            let vig = (1.0 - (vx * vx * 0.24 + vy * vy * 0.28)).clamp(0.45, 1.0);
+            r *= vig;
+            g *= vig;
+            b *= vig;
+
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i] = r.clamp(0.0, 255.0) as u8;
+            rgba[i + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[i + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    Pixels::from_rgba(w, h, rgba)
+}

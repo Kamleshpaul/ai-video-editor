@@ -1,0 +1,201 @@
+//! Keyboard shortcuts. Text fields keep their own keys (`tx.text_focused()`).
+
+use crate::state::AppState;
+use rune::{Key, KeyEvent, Tx};
+
+pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let shift = ev.mods.shift;
+    let text_focused = tx.text_focused();
+
+    // Global command shortcuts work even while editing, except undo/redo inside text fields.
+    if ev.mods.cmd {
+        if let Key::Command(c) = ev.key {
+            match c.to_ascii_lowercase() {
+                'z' if !text_focused => {
+                    if shift {
+                        s.redo();
+                    } else {
+                        s.undo();
+                    }
+                    return true;
+                }
+                'b' if !text_focused => {
+                    s.split_at_playhead();
+                    return true;
+                }
+                'e' => {
+                    s.export.open = true;
+                    return true;
+                }
+                's' => {
+                    s.save_now();
+                    return true;
+                }
+                'n' => {
+                    s.new_project();
+                    return true;
+                }
+                'i' => {
+                    open_import_dialog(tx);
+                    return true;
+                }
+                'o' => {
+                    open_project_dialog(tx);
+                    return true;
+                }
+                '=' | '+' => {
+                    s.zoom_by(1.25);
+                    return true;
+                }
+                '-' | '_' => {
+                    s.zoom_by(0.8);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+
+    // Escape closes menus/dialogs/rename or deselects.
+    if ev.key == Key::Escape {
+        if s.renaming_project {
+            s.renaming_project = false;
+            return true;
+        }
+        if s.word_edit_target.is_some() {
+            s.word_edit_target = None;
+            return true;
+        }
+        if s.export.open && s.export.phase != crate::state::ExportPhase::Running {
+            s.export.open = false;
+            return true;
+        }
+        if s.context_menu.is_some()
+            || s.aspect_menu_open
+            || s.recent_menu_open
+            || s.agent_picker_open
+            || s.font_picker_open
+        {
+            s.context_menu = None;
+            s.aspect_menu_open = false;
+            s.recent_menu_open = false;
+            s.agent_picker_open = false;
+            s.font_picker_open = false;
+            return true;
+        }
+        if !text_focused {
+            s.deselect_all();
+            return true;
+        }
+        return false;
+    }
+
+    // Everything below yields to focused text fields.
+    if text_focused {
+        return false;
+    }
+
+    match &ev.key {
+        Key::Left => {
+            let step = if shift { -10 } else { -1 };
+            s.step_frames(step);
+            true
+        }
+        Key::Right => {
+            let step = if shift { 10 } else { 1 };
+            s.step_frames(step);
+            true
+        }
+        Key::Backspace | Key::Delete => {
+            s.delete_selected();
+            true
+        }
+        Key::Text(txt) => match txt.as_str() {
+            " " => {
+                s.toggle_play();
+                true
+            }
+            "j" | "J" => {
+                s.step_frames(-10);
+                true
+            }
+            "k" | "K" => {
+                s.pause();
+                true
+            }
+            "l" | "L" => {
+                s.step_frames(10);
+                true
+            }
+            "b" | "B" => {
+                s.split_at_playhead();
+                true
+            }
+            "+" | "=" => {
+                s.zoom_by(1.25);
+                true
+            }
+            "-" | "_" => {
+                s.zoom_by(0.8);
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn open_import_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("Media", &["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aiff", "jpg", "jpeg", "png", "heic", "webp", "gif"]);
+    opts.title = "Import media".into();
+    tx.open_files(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(paths)) = res {
+            s.import_paths(&paths);
+        }
+    });
+}
+
+pub fn open_project_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("Rushes Project", &["rushes"]);
+    opts.title = "Open project".into();
+    tx.open_file(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(path)) = res {
+            s.open_project_file(path);
+        }
+    });
+}
+
+pub fn open_attach_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("References & Fonts", &["png", "jpg", "jpeg", "webp", "mp4", "mov", "ttf", "otf", "ttc"]);
+    opts.title = "Attach style reference or font".into();
+    tx.open_files(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(paths)) = res {
+            s.attach_paths(&paths);
+        }
+    });
+}
+
+pub fn open_font_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("Fonts", &["ttf", "otf", "ttc"]);
+    opts.title = "Add font file".into();
+    tx.open_file(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(path)) = res {
+            s.attach_paths(&[path]);
+        }
+    });
+}
+
+pub fn open_export_folder_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new();
+    opts.title = "Choose export folder".into();
+    tx.open_folder(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(folder)) = res {
+            s.export.folder = folder;
+        }
+    });
+}

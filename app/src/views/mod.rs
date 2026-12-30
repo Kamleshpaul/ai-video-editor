@@ -1,0 +1,345 @@
+//! Root view shell and pane layout.
+
+pub mod agent;
+pub mod empty;
+pub mod export;
+pub mod inspector;
+pub mod preview;
+pub mod timeline;
+pub mod titlebar;
+
+use crate::state::{AppState, ContextMenuKind};
+use crate::theme::RushesTokens;
+use rune::{Color, Cx, Drag, El, Tx, col, el, row, text};
+use rune_kit::{Kit, KitCx, Toast, ToastRegion};
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = cx.system_dark();
+    let t = RushesTokens::for_scheme(dark);
+    let chrome = cx.chrome_insets();
+
+    cx.with_kit(&s.theme, |cx| {
+        let k = cx.kit();
+        let k = &*k;
+        let mut overlays: Vec<El> = Vec::new();
+
+        let bar = titlebar::view(s, k, t, chrome.leading, &mut overlays);
+
+        let body = if s.is_empty() && !s.export.open && s.messages.is_empty() {
+            empty::view(s, k, t)
+        } else {
+            editor_shell(s, cx, k, t, &mut overlays)
+        };
+
+        // Export sheet modal dialog.
+        export::view(s, k, t, &mut overlays);
+
+        // Timeline right-click context menu.
+        if let Some(menu) = &s.context_menu {
+            overlays.push(context_menu_overlay(menu, k, t));
+        }
+
+        // Toasts in bottom-right above timeline.
+        if !s.toasts.is_empty() {
+            let mut region = ToastRegion::new();
+            for toast_item in &s.toasts {
+                let tid = toast_item.id;
+                let mut toast = Toast::new(format!("toast-{tid}"), toast_item.message.clone())
+                    .wrap_title(true)
+                    .closable()
+                    .on_close(move |st: &mut AppState| {
+                        st.dismiss_toast(tid);
+                    });
+                if toast_item.error {
+                    toast = toast.icon(k, &crate::theme::icons::CLOSE);
+                }
+                region = region.toast(toast.build(k));
+            }
+            overlays.push(region.build(k));
+        }
+
+        // Drop-anywhere overlay when dragging files over the window.
+        if s.drop_hover {
+            overlays.push(
+                el()
+                    .key("drop-anywhere-overlay")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(if dark {
+                        Color::srgba(0x0b0b0dc8)
+                    } else {
+                        Color::srgba(0xfafafad8)
+                    })
+                    .center()
+                    .child(
+                        col()
+                            .padding(32.0)
+                            .radius(12.0)
+                            .fill(k.c.layer_01)
+                            .border(1.5, t.accent)
+                            .border_dash(6.0, 4.0)
+                            .gap(8.0)
+                            .items_center()
+                            .child(rune::icon(&crate::theme::icons::UPLOAD, 24.0).color(t.accent))
+                            .child(
+                                text("Drop media, fonts, or a project file")
+                                    .font(k.ty.ui_medium)
+                                    .color(t.text_primary),
+                            ),
+                    ),
+            );
+        }
+
+        let root = col()
+            .key("rushes-root")
+            .w_full()
+            .h_full()
+            .fill(t.surface_canvas)
+            .on_drop_files(|st: &mut AppState, paths, _| {
+                st.drop_hover = false;
+                st.import_paths(paths);
+            })
+            .on_drop_hover(|st: &mut AppState, hovering, _| {
+                st.drop_hover = hovering;
+            })
+            .child(bar)
+            .child(h_rule("titlebar-rule", t))
+            .child(body);
+
+        rune_kit::root(root, overlays)
+    })
+}
+
+fn editor_shell(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    k: &Kit,
+    t: RushesTokens,
+    overlays: &mut Vec<El>,
+) -> El {
+    let win_size = cx.layout_size("rushes-root").unwrap_or([1360.0, 860.0]);
+    let narrow = win_size[0] < 1120.0;
+
+    let agent_w = if narrow {
+        s.agent_width.clamp(260.0, 310.0)
+    } else {
+        s.agent_width.clamp(260.0, 480.0)
+    };
+    let inspector_w = if narrow {
+        s.inspector_width.clamp(240.0, 268.0)
+    } else {
+        s.inspector_width.clamp(240.0, 360.0)
+    };
+    let timeline_h = if win_size[1] < 720.0 {
+        s.timeline_height.clamp(198.0, 206.0)
+    } else {
+        s.timeline_height.clamp(248.0, 420.0)
+    };
+
+    let left_pane = agent::view(s, k, t, agent_w, overlays);
+    let center_pane = preview::view(s, k, t);
+
+    let mut upper = row()
+        .key("upper-workspace")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(left_pane)
+        .child(v_resize_handle("resize-agent", t, |st: &mut AppState, dx: f32| {
+            st.agent_width = (st.agent_width + dx).clamp(260.0, 480.0);
+        }))
+        .child(center_pane);
+
+    if s.inspector_open {
+        upper = upper
+            .child(v_resize_handle("resize-inspector", t, |st: &mut AppState, dx: f32| {
+                st.inspector_width = (st.inspector_width - dx).clamp(240.0, 380.0);
+            }))
+            .child(inspector::view(s, k, t, inspector_w, overlays));
+    }
+
+    let bottom = timeline::view(s, cx, k, t, timeline_h);
+
+    col()
+        .key("editor-shell")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(upper)
+        .child(h_resize_handle("resize-timeline", t, |st: &mut AppState, dy: f32| {
+            st.timeline_height = (st.timeline_height - dy).clamp(180.0, 420.0);
+        }))
+        .child(bottom)
+}
+
+pub fn h_rule(key: &str, t: RushesTokens) -> El {
+    el().key(key)
+        .w_full()
+        .h(1.0)
+        .fill(t.border_hairline)
+        .a11y_hidden()
+}
+
+pub fn v_rule(key: &str, t: RushesTokens) -> El {
+    el().key(key)
+        .w(1.0)
+        .h_full()
+        .fill(t.border_hairline)
+        .a11y_hidden()
+}
+
+fn v_resize_handle(
+    key: &'static str,
+    t: RushesTokens,
+    on_dx: fn(&mut AppState, f32),
+) -> El {
+    el().key(key)
+        .w(5.0)
+        .h_full()
+        .cursor(rune::Cursor::ResizeEw)
+        .justify_center()
+        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+            if matches!(drag.phase, rune::Phase::Move) {
+                on_dx(st, drag.x - drag.start_x);
+                tx.instant();
+            }
+        })
+        .child(el().w(1.0).h_full().fill(t.border_hairline))
+}
+
+fn h_resize_handle(
+    key: &'static str,
+    t: RushesTokens,
+    on_dy: fn(&mut AppState, f32),
+) -> El {
+    el().key(key)
+        .w_full()
+        .h(5.0)
+        .cursor(rune::Cursor::ResizeNs)
+        .items_center()
+        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+            if matches!(drag.phase, rune::Phase::Move) {
+                on_dy(st, drag.y - drag.start_y);
+                tx.instant();
+            }
+        })
+        .child(el().w_full().h(1.0).fill(t.border_hairline))
+}
+
+fn context_menu_overlay(
+    menu: &crate::state::ContextMenuState,
+    k: &Kit,
+    t: RushesTokens,
+) -> El {
+    let dismiss = el()
+        .key("ctx-menu-dismiss")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .on_press(|st: &mut AppState| {
+            st.context_menu = None;
+        });
+
+    let mut card = col()
+        .key("ctx-menu-card")
+        .absolute(menu.pos[0].max(8.0), menu.pos[1].max(48.0))
+        .w(188.0)
+        .py(4.0)
+        .px(4.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_strong)
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 8.0,
+            blur: 24.0,
+            spread: 0.0,
+            color: Color::srgba(0x00000055),
+            inset: false,
+        });
+
+    match &menu.kind {
+        ContextMenuKind::Clip(clip_id) => {
+            let cid = clip_id.clone();
+            let cid2 = clip_id.clone();
+            let cid3 = clip_id.clone();
+            card = card
+                .child(ctx_item("Split at playhead", "B", k, t, move |st, _| {
+                    st.selected_clips = vec![cid.clone()];
+                    st.split_at_playhead();
+                    st.context_menu = None;
+                }))
+                .child(ctx_item("Inspect clip", "", k, t, move |st, _| {
+                    st.select_clip(cid2.clone(), false);
+                    st.context_menu = None;
+                }))
+                .child(h_rule("ctx-sep", t))
+                .child(ctx_item("Ripple delete", "⌫", k, t, move |st, _| {
+                    st.selected_clips = vec![cid3.clone()];
+                    st.delete_selected();
+                    st.context_menu = None;
+                }));
+        }
+        ContextMenuKind::EmptyTimeline { frame } => {
+            let f = *frame;
+            card = card
+                .child(ctx_item("Seek here", "", k, t, move |st, _| {
+                    st.seek(f);
+                    st.context_menu = None;
+                }))
+                .child(ctx_item("Add title", "", k, t, move |st, _| {
+                    let _ = st.apply_edit(
+                        "Add title",
+                        &[rushes_core::EditCommand::AddText {
+                            text: "New title".into(),
+                            at: f,
+                            duration: 90,
+                            track: Some("t1".into()),
+                            style: None,
+                        }],
+                    );
+                    st.context_menu = None;
+                }))
+                .child(ctx_item("Import media…", "⌘I", k, t, |st, tx| {
+                    st.context_menu = None;
+                    crate::keys::open_import_dialog(tx);
+                }));
+        }
+    }
+
+    el().key("ctx-menu-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .child(dismiss)
+        .child(card)
+}
+
+fn ctx_item(
+    label: &'static str,
+    shortcut: &'static str,
+    k: &Kit,
+    t: RushesTokens,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut r = row()
+        .w_full()
+        .h(26.0)
+        .px(8.0)
+        .radius(5.0)
+        .center_y()
+        .justify_between()
+        .hover(k.c.hover)
+        .on_press(action)
+        .child(text(label).font(k.ty.ui_compact).color(t.text_primary));
+    if !shortcut.is_empty() {
+        r = r.child(
+            text(shortcut)
+                .font(crate::theme::mono_style(10.5))
+                .color(t.text_muted),
+        );
+    }
+    r
+}

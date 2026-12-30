@@ -1,0 +1,342 @@
+//! CLI subcommands sharing the exact same binary as the GUI window.
+
+use anyhow::{Context, Result, bail};
+use rushes_core::{AssetKind, EditCommand, Fit, History, Project};
+use rushes_media::{CancelToken, ExportCodec, ExportSettings};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub enum LaunchMode {
+    Gui { open_paths: Vec<PathBuf> },
+    Done,
+}
+
+/// Checks `std::env::args()` for a CLI subcommand. Returns `LaunchMode::Gui` when launching the
+/// Rune window (leaving Rune's own headless flags untouched).
+pub fn maybe_run_cli() -> Result<LaunchMode> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        return Ok(LaunchMode::Gui { open_paths: Vec::new() });
+    }
+
+    match args[1].as_str() {
+        "mcp" => {
+            let socket = require_flag(&args[2..], "--socket")
+                .context("usage: rushes mcp --socket PATH")?;
+            rushes_agent::mcp::run_stdio(Path::new(&socket))
+                .context("MCP stdio proxy failed")?;
+            Ok(LaunchMode::Done)
+        }
+        "probe" => {
+            let file = args.get(2).context("usage: rushes probe FILE")?;
+            let info = rushes_media::probe(Path::new(file))
+                .map_err(|e| anyhow::anyhow!("probe failed: {e}"))?;
+            let json = serde_json::json!({
+                "path": file,
+                "kind": info.kind,
+                "duration": info.duration,
+                "width": info.width,
+                "height": info.height,
+                "fps": info.fps,
+                "has_audio": info.has_audio,
+            });
+            println!("{}", serde_json::to_string_pretty(&json)?);
+            Ok(LaunchMode::Done)
+        }
+        "transcribe" => {
+            let file = args.get(2).context("usage: rushes transcribe FILE [--locale LOC]")?;
+            let locale = optional_flag(&args[3..], "--locale");
+            rushes_media::transcription_available()
+                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+            let cancel = CancelToken::default();
+            let transcript = rushes_media::transcribe(
+                Path::new(file),
+                locale.as_deref(),
+                &|_| {},
+                &cancel,
+            )
+            .map_err(|e| anyhow::anyhow!("transcription failed: {e}"))?;
+            println!("{}", serde_json::to_string_pretty(&transcript)?);
+            Ok(LaunchMode::Done)
+        }
+        "frame" => {
+            let project_path = PathBuf::from(
+                args.get(2)
+                    .context("usage: rushes frame PROJECT --at SECS -o OUT.png [--size 1080]")?,
+            );
+            let at_secs: f64 = require_flag(&args[3..], "--at")
+                .context("missing --at SECS")?
+                .parse()
+                .context("invalid --at seconds")?;
+            let out_path = PathBuf::from(
+                require_flag(&args[3..], "-o")
+                    .or_else(|_| require_flag(&args[3..], "--out"))
+                    .context("missing -o OUT.png")?,
+            );
+            let max_side: u32 = optional_flag(&args[3..], "--size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1080);
+
+            let project = load_project_resolved(&project_path)?;
+            let frame = project.frames(at_secs);
+            let png = rushes_media::render_png(&Arc::new(project), frame, max_side)
+                .map_err(|e| anyhow::anyhow!("render_png failed: {e}"))?;
+            fs::write(&out_path, png)
+                .with_context(|| format!("write {}", out_path.display()))?;
+            println!("Wrote {}", out_path.display());
+            Ok(LaunchMode::Done)
+        }
+        "export" => {
+            let project_path = PathBuf::from(args.get(2).context(
+                "usage: rushes export PROJECT -o OUT.mp4 [--size 1080] [--fps 30] [--hevc]",
+            )?);
+            let out_path = PathBuf::from(
+                require_flag(&args[3..], "-o")
+                    .or_else(|_| require_flag(&args[3..], "--out"))
+                    .context("missing -o OUT.mp4")?,
+            );
+            let short_side: u32 = optional_flag(&args[3..], "--size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1080);
+            let project = load_project_resolved(&project_path)?;
+            let fps: u32 = optional_flag(&args[3..], "--fps")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(project.canvas.fps);
+            let codec = if args[3..].iter().any(|a| a == "--hevc") {
+                ExportCodec::Hevc
+            } else {
+                ExportCodec::H264
+            };
+            let settings = ExportSettings {
+                short_side,
+                fps,
+                codec,
+                bitrate: None,
+            };
+            let cancel = CancelToken::default();
+            let last_pct = std::cell::Cell::new(-1i32);
+            rushes_media::export(&Arc::new(project), &out_path, &settings, &|p| {
+                let pct = (p * 100.0).round() as i32;
+                if pct != last_pct.get() && pct % 10 == 0 {
+                    last_pct.set(pct);
+                    eprintln!("Exporting… {pct}%");
+                }
+            }, &cancel)
+            .map_err(|e| anyhow::anyhow!("export failed: {e}"))?;
+            println!("Exported {}", out_path.display());
+            Ok(LaunchMode::Done)
+        }
+        "edit" => {
+            let project_path = PathBuf::from(
+                args.get(2).context("usage: rushes edit PROJECT EDITS.json")?,
+            );
+            let edits_path = PathBuf::from(
+                args.get(3).context("usage: rushes edit PROJECT EDITS.json")?,
+            );
+            let project = load_project_resolved(&project_path)?;
+            let raw = fs::read_to_string(&edits_path)
+                .with_context(|| format!("read {}", edits_path.display()))?;
+            let items: Vec<serde_json::Value> = serde_json::from_str(&raw)
+                .with_context(|| format!("parse {} as JSON array", edits_path.display()))?;
+
+            let mut commands: Vec<EditCommand> = Vec::with_capacity(items.len());
+            let base_dir = edits_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(PathBuf::from);
+            for (i, item) in items.iter().enumerate() {
+                if item.get("op").and_then(|v| v.as_str()) == Some("import") {
+                    let raw_path = item
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .with_context(|| format!("edit {i}: import requires a string 'path'"))?;
+                    let path = resolve_against(Path::new(raw_path), base_dir.as_deref());
+                    let info = rushes_media::probe(&path)
+                        .map_err(|e| anyhow::anyhow!("edit {i}: probe {}: {e}", path.display()))?;
+                    commands.push(EditCommand::AddAsset {
+                        asset: info.into_asset(&path),
+                    });
+                } else {
+                    let cmd: EditCommand = serde_json::from_value(item.clone())
+                        .with_context(|| format!("edit {i}: invalid EditCommand"))?;
+                    commands.push(cmd);
+                }
+            }
+
+            let mut history = History::new(project);
+            let outcomes = history
+                .apply("CLI edit", &commands)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            save_project_with_resolved(history.project(), &project_path)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", serde_json::to_string_pretty(&outcomes)?);
+            Ok(LaunchMode::Done)
+        }
+        "new" => {
+            let project_path = PathBuf::from(
+                args.get(2).context("usage: rushes new PROJECT.rushes [FILES...]")?,
+            );
+            let mut project = Project::default();
+            if let Some(stem) = project_path.file_stem().and_then(|s| s.to_str()) {
+                project.name = stem.to_string();
+            }
+            let mut history = History::new(project);
+            let files: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
+            let mut placed_first = false;
+            for file in files {
+                let abs = std::fs::canonicalize(&file).unwrap_or(file.clone());
+                let info = rushes_media::probe(&abs)
+                    .map_err(|e| anyhow::anyhow!("probe {}: {e}", file.display()))?;
+                let kind = info.kind;
+                let landscape = info.width > info.height && info.height > 0;
+                let out = history
+                    .apply(
+                        "Import media",
+                        &[EditCommand::AddAsset {
+                            asset: info.into_asset(&abs),
+                        }],
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if let Some(asset_id) = out.first().and_then(|o| o.created.first()).cloned()
+                    && matches!(kind, AssetKind::Video | AssetKind::Image) && !placed_first {
+                        let fit = if landscape { Some(Fit::BlurFit) } else { Some(Fit::Fill) };
+                        history
+                            .apply(
+                                "Place clip",
+                                &[EditCommand::AddClip {
+                                    asset: asset_id,
+                                    track: Some("v1".into()),
+                                    at: Some(0),
+                                    source_in: 0.0,
+                                    source_out: None,
+                                    fit,
+                                }],
+                            )
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        placed_first = true;
+                    }
+            }
+            if let Some(parent) = project_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            history
+                .project()
+                .save(&project_path)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("Created {}", project_path.display());
+            Ok(LaunchMode::Done)
+        }
+        "bundle" => {
+            let out = optional_flag(&args[2..], "--out").map(PathBuf::from);
+            let app = crate::bundle::build_app_bundle(out.as_deref())?;
+            println!("Built {}", app.display());
+            Ok(LaunchMode::Done)
+        }
+        "--help" | "-h" | "help" => {
+            println!(
+                "Rushes — prompt-driven short-form video editor\n\n\
+                 Commands:\n  \
+                   rushes [PROJECT.rushes | FILES...]   Open editor window\n  \
+                   rushes new PROJECT [FILES...]        Create project and import files\n  \
+                   rushes edit PROJECT EDITS.json       Apply EditCommand array and save\n  \
+                   rushes probe FILE                    Inspect media file\n  \
+                   rushes transcribe FILE               Run speech-to-text\n  \
+                   rushes frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
+                   rushes export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
+                   rushes mcp --socket PATH             MCP stdio proxy\n  \
+                   rushes bundle [--out DIR]            Build dist/Rushes.app"
+            );
+            Ok(LaunchMode::Done)
+        }
+        other if other.starts_with('-') => {
+            // Leave Rune's headless flags (--snap, --size, --scale, --settle, --tree, --script,
+            // --scene, --list-scenes) alone so Rune parses them.
+            Ok(LaunchMode::Gui { open_paths: Vec::new() })
+        }
+        _ => {
+            // Positional file arguments passed to `rushes file1 file2` -> open in GUI.
+            let open_paths = args[1..]
+                .iter()
+                .filter(|a| !a.starts_with('-'))
+                .map(PathBuf::from)
+                .collect();
+            Ok(LaunchMode::Gui { open_paths })
+        }
+    }
+}
+
+/// Loads a `.rushes` file and resolves relative asset, font, and reference paths against the
+/// project file's parent directory.
+pub fn load_project_resolved(path: &Path) -> Result<Project> {
+    let mut project = Project::load(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(dir) = base.as_deref() {
+        resolve_project_paths(&mut project, dir);
+    }
+    Ok(project)
+}
+
+pub fn resolve_project_paths(project: &mut Project, base_dir: &Path) {
+    for asset in &mut project.assets {
+        if asset.path.is_relative() {
+            asset.path = resolve_against(&asset.path, Some(base_dir));
+        }
+    }
+    for font in &mut project.style.font_files {
+        if font.is_relative() {
+            *font = resolve_against(font, Some(base_dir));
+        }
+    }
+    for r in &mut project.references {
+        if let Some(p) = &mut r.path
+            && p.is_relative() {
+                *p = resolve_against(p, Some(base_dir));
+            }
+    }
+}
+
+fn save_project_with_resolved(project: &Project, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    project.save(path)
+}
+
+fn resolve_against(path: &Path, base_dir: Option<&Path>) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(base) = base_dir {
+        let joined = base.join(path);
+        fs::canonicalize(&joined).unwrap_or(joined)
+    } else {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn require_flag(args: &[String], name: &str) -> Result<String> {
+    optional_flag(args, name).ok_or_else(|| anyhow::anyhow!("missing flag {name}"))
+}
+
+fn optional_flag(args: &[String], name: &str) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == name {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = args[i].strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            return Some(rest.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn _check_error(msg: &str) -> Result<()> {
+    bail!("{msg}")
+}
