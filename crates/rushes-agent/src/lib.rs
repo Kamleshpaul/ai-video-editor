@@ -7,8 +7,12 @@
 //! gets no shell and no file access: only Rushes' tools.
 #![forbid(unsafe_code)]
 
+mod acp;
+mod claude;
+mod codex;
 pub mod detect;
 pub mod mcp;
+mod proc;
 pub mod prompt;
 pub mod server;
 pub mod session;
