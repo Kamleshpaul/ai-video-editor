@@ -315,6 +315,14 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
             ),
         );
     }
+    let mut languages = row().gap(6.0);
+    for (language, label) in crate::ai::LANGUAGES {
+        let active = s.settings.spoken.as_deref() == language;
+        languages = languages.child(
+            chip(format!("start-language-{}", language.unwrap_or("mac")), label.into(), active)
+                .on_press(move |st: &mut AppState| st.choose_language(language)),
+        );
+    }
     let about = TextArea::new(&s.brief.about)
         .label("What is the video about?")
         .placeholder("What is it about? Anything to keep, leave out or say on screen?")
@@ -333,6 +341,7 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .child(col().gap(10.0).child(section("Length", "", t)).child(lengths))
                 .child(col().gap(10.0).child(section("Shape", "", t)).child(shapes)),
         )
+        .child(col().gap(10.0).child(section("Spoken language", "For captions", t)).child(languages))
         .child(col().w_full().gap(10.0).child(section("Tell the AI more", "Optional, in any language", t)).child(about))
 }
 

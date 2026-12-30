@@ -375,6 +375,7 @@ pub fn spawn_transcribe(
     sender: JobSender,
     asset_id: Id,
     path: PathBuf,
+    language: Option<String>,
     cancel: CancelToken,
 ) {
     // One at a time: recognition is heavy, and the first may have to wait for permission.
@@ -389,7 +390,7 @@ pub fn spawn_transcribe(
         let id_prog = asset_id.clone();
         let result = ai_video_media::transcribe(
             &path,
-            None,
+            language.as_deref(),
             &|p| {
                 s_prog.send(JobEvent::TranscribeProgress {
                     asset_id: id_prog.clone(),
@@ -399,7 +400,10 @@ pub fn spawn_transcribe(
             &cancel,
         )
         .map_err(|e| e.to_string());
-        s.send(JobEvent::Transcribed { asset_id, result });
+        // Whoever cancelled it has moved on, perhaps to another language.
+        if !cancel.is_cancelled() {
+            s.send(JobEvent::Transcribed { asset_id, result });
+        }
     });
 }
 

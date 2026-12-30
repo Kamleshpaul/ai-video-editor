@@ -285,6 +285,10 @@ pub fn definitions() -> Vec<Value> {
                     "asset": {
                         "type": "string",
                         "description": "Asset id to transcribe."
+                    },
+                    "language": {
+                        "type": "string",
+                        "description": "What is spoken, such as hi-IN for Hindi, hi-IN-translit for Hindi or Hinglish written in Latin letters, en-IN or es-ES. Leave out to use the language the person chose. If a transcript reads like nonsense, the language is probably wrong: run it again with the right one."
                     }
                 },
                 "required": ["asset"],

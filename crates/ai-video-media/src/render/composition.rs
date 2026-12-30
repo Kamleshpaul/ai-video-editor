@@ -702,6 +702,7 @@ pub(crate) fn build_composition(
         }
     }
 
+    crate::analysis::enable_web_codecs();
     // Load each unique referenced asset path once for this build.
     let mut url_assets: HashMap<PathBuf, Retained<AVURLAsset>> = HashMap::new();
     for asset in &project.assets {

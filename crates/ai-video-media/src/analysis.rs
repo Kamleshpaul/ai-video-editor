@@ -199,7 +199,26 @@ fn upright_image_dimensions(src: &CGImageSource) -> Option<(u32, u32)> {
     }
 }
 
+#[link(name = "VideoToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn VTRegisterSupplementalVideoDecoderIfAvailable(codec_type: u32);
+}
+
+/// Turns on the VP9 and AV1 decoders macOS has but hides until an app asks. Downloads from
+/// Instagram and YouTube are often VP9.
+pub(crate) fn enable_web_codecs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for codec in [*b"vp09", *b"av01"] {
+            // SAFETY: takes a codec's four-character code by value and has no preconditions; it does
+            // nothing when this Mac has no such decoder. Available since macOS 11.
+            unsafe { VTRegisterSupplementalVideoDecoderIfAvailable(u32::from_be_bytes(codec)) };
+        }
+    });
+}
+
 pub(crate) fn open_av_asset(path: &Path) -> Result<objc2::rc::Retained<AVURLAsset>> {
+    enable_web_codecs();
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {

@@ -233,6 +233,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "transcribe" => {
             let project = Arc::clone(state.history.project());
             let asset_id = args.get("asset").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let language = args.get("language").and_then(|v| v.as_str()).map(str::to_string).or_else(|| state.settings.spoken.clone());
             let Some(sender) = state.jobs_sender() else {
                 let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
                 return;
@@ -246,7 +247,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         return ToolReply::error(reason);
                     }
                     let cancel = CancelToken::default();
-                    match ai_video_media::transcribe(&asset.path, None, &|_| {}, &cancel) {
+                    match ai_video_media::transcribe(&asset.path, language.as_deref(), &|_| {}, &cancel) {
                         Ok(tr) => {
                             let words: Vec<Value> = tr
                                 .words

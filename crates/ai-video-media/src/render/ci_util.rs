@@ -8,7 +8,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceITUR_709, kCGColorSpaceLinearSRGB,
+    CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceLinearSRGB,
     kCGColorSpaceSRGB,
 };
 use objc2_core_image::{
@@ -18,7 +18,7 @@ use objc2_core_image::{
     kCIImageToneMapHDRtoSDR,
 };
 use objc2_core_video::{
-    CVAttachmentMode, CVBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
+    CVAttachmentMode, CVBuffer, CVImageBufferCreateColorSpaceFromAttachments, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
     CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey,
@@ -70,12 +70,29 @@ pub(crate) fn srgb_color_space() -> &'static CGColorSpace {
     .0
 }
 
+/// Rec.709 as Core Video reads it back from a tagged buffer (gamma 1.961). Not
+/// `kCGColorSpaceITUR_709`, which encodes with gamma 2.4 and washes every frame out.
 pub(crate) fn rec709_color_space() -> &'static CGColorSpace {
     static CS: OnceLock<SendColorSpace> = OnceLock::new();
     &CS.get_or_init(|| {
-        // SAFETY: kCGColorSpaceITUR_709 is a built-in constant color space.
-        let cs = unsafe { CGColorSpace::with_name(Some(kCGColorSpaceITUR_709)) }
-            .expect("system Rec.709 color space");
+        // SAFETY: the keys and values are Core Video's own constant strings, and the dictionary is
+        // only read during the call.
+        let cs = unsafe {
+            let tags = CFDictionary::from_slices(
+                &[
+                    kCVImageBufferColorPrimariesKey,
+                    kCVImageBufferTransferFunctionKey,
+                    kCVImageBufferYCbCrMatrixKey,
+                ],
+                &[
+                    kCVImageBufferColorPrimaries_ITU_R_709_2,
+                    kCVImageBufferTransferFunction_ITU_R_709_2,
+                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                ],
+            );
+            CVImageBufferCreateColorSpaceFromAttachments(tags.as_opaque())
+        }
+        .expect("system Rec.709 color space");
         SendColorSpace(cs)
     })
     .0

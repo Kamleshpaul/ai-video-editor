@@ -21,7 +21,19 @@ pub struct Settings {
     pub effort: Option<String>,
     /// Starred models.
     pub favorites: Vec<(AgentKind, String)>,
+    /// What people speak in their videos, one of [`LANGUAGES`]; None is the Mac's own language.
+    pub spoken: Option<String>,
 }
+
+/// Spoken languages to offer, all recognised on the Mac itself. "hi-IN-translit" is macOS's Hindi
+/// written in Latin letters.
+pub const LANGUAGES: [(Option<&str>, &str); 5] = [
+    (None, "Mac's language"),
+    (Some("hi-IN"), "Hindi"),
+    (Some("hi-IN-translit"), "Hinglish"),
+    (Some("en-IN"), "English (India)"),
+    (Some("en-US"), "English (US)"),
+];
 
 /// What the icons down the side of the picker choose between.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,6 +284,26 @@ impl AppState {
             Screen::Welcome | Screen::Home => {
                 self.screen = Screen::Home;
                 self.refresh_projects();
+            }
+        }
+    }
+
+    /// Captions already written, or being written, in another language are written again.
+    pub fn choose_language(&mut self, language: Option<&str>) {
+        if self.settings.spoken.as_deref() == language {
+            return;
+        }
+        self.settings.spoken = language.map(str::to_string);
+        self.save_settings();
+        for cancel in self.transcribing.drain(..) {
+            cancel.cancel();
+        }
+        self.transcription_progress.clear();
+        if self.transcription_unavailable.is_none() {
+            for a in self.history.project().assets.clone() {
+                if a.has_audio {
+                    self.start_transcribing(a.id, a.path);
+                }
             }
         }
     }

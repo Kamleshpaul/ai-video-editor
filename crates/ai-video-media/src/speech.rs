@@ -310,32 +310,39 @@ fn recognize_chunk(
         let req = unsafe { SFSpeechAudioBufferRecognitionRequest::init(SFSpeechAudioBufferRecognitionRequest::alloc()) };
         // SAFETY: `req` is valid.
         unsafe {
-            req.setShouldReportPartialResults(false);
+            // Speech with pauses arrives as several utterances, and the final result can hold only
+            // the last one. Partial results are what announce the earlier ones.
+            req.setShouldReportPartialResults(true);
             req.setAddsPunctuation(true);
             req.setRequiresOnDeviceRecognition(supports_on_device);
         }
         req
     });
 
-    type ChunkOutcome = std::result::Result<(Vec<Word>, String), (i64, String)>;
+    type ChunkOutcome = std::result::Result<Vec<Word>, (i64, String)>;
     let (tx, rx) = mpsc::channel::<ChunkOutcome>();
     let tx = Mutex::new(Some(tx));
+    let heard = Mutex::new(Vec::<Word>::new());
 
     let handler = RcBlock::new(
         move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
             let mut finish: Option<ChunkOutcome> = None;
+            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
 
             if !error.is_null() {
                 // SAFETY: Non-null `error` pointer is valid for the duration of this callback.
                 let err_ref = unsafe { &*error };
                 let code = err_ref.code() as i64;
                 let msg = err_ref.localizedDescription().to_string();
-                finish = Some(Err((code, msg)));
+                // Silence after the last utterance ends in an error too; keep what was said.
+                finish = Some(if heard.is_empty() { Err((code, msg)) } else { Ok(std::mem::take(&mut *heard)) });
             } else if !result.is_null() {
                 // SAFETY: Non-null `result` pointer is valid for the duration of this callback.
                 let res_ref = unsafe { &*result };
                 // SAFETY: `res_ref` is a valid SFSpeechRecognitionResult.
-                if unsafe { res_ref.isFinal() } {
+                let is_final = unsafe { res_ref.isFinal() };
+                // Metadata arrives with the last result of each utterance, once its timings are set.
+                if is_final || unsafe { res_ref.speechRecognitionMetadata() }.is_some() {
                     let transcription = unsafe { res_ref.bestTranscription() };
                     let formatted = unsafe { transcription.formattedString() }.to_string();
                     let segments = unsafe { transcription.segments() };
@@ -349,7 +356,11 @@ fn recognize_chunk(
                         let end = (start + dur.max(0.0)).max(start);
                         words.extend(split_segment_words(&text, start, end));
                     }
-                    finish = Some(Ok((words, formatted)));
+                    merge_formatted_punctuation(&mut words, &formatted);
+                    add_utterance(&mut heard, words);
+                    if is_final {
+                        finish = Some(Ok(std::mem::take(&mut *heard)));
+                    }
                 }
             }
 
@@ -450,10 +461,7 @@ fn recognize_chunk(
     drop(task);
 
     match outcome {
-        Ok((mut words, formatted)) => {
-            merge_formatted_punctuation(&mut words, &formatted);
-            Ok(words)
-        }
+        Ok(words) => Ok(words),
         Err((code, msg)) => {
             if code == 1110 {
                 Ok(Vec::new())
@@ -464,6 +472,15 @@ fn recognize_chunk(
             }
         }
     }
+}
+
+/// Adds a finished utterance to the words heard so far. A result can also repeat or extend earlier
+/// ones, so it replaces everything from its first word on.
+fn add_utterance(heard: &mut Vec<Word>, words: Vec<Word>) {
+    let Some(first) = words.first() else { return };
+    let from = first.start - 0.01;
+    heard.retain(|w| w.start < from);
+    heard.extend(words);
 }
 
 /// Splits a multi-word `SFTranscriptionSegment` proportionally across `[start, end]` so every
@@ -805,6 +822,25 @@ mod tests {
             start,
             end,
         }
+    }
+
+    #[test]
+    fn every_utterance_is_kept_and_a_full_result_replaces_them() {
+        let say = |text: &str, start: f64| Word { text: text.into(), start, end: start + 0.3 };
+        let texts = |w: &[Word]| w.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+        let mut heard = Vec::new();
+        add_utterance(&mut heard, vec![say("hello", 0.5), say("there", 1.0)]);
+        add_utterance(&mut heard, vec![say("second", 6.0)]);
+        add_utterance(&mut heard, Vec::new());
+        assert_eq!(texts(&heard), ["hello", "there", "second"]);
+
+        // The final result repeats the last utterance with a correction.
+        add_utterance(&mut heard, vec![say("seconds", 6.0), say("later", 6.4)]);
+        assert_eq!(texts(&heard), ["hello", "there", "seconds", "later"]);
+
+        // Some languages finish with the whole text again.
+        add_utterance(&mut heard, vec![say("Hello", 0.5), say("all", 1.0)]);
+        assert_eq!(texts(&heard), ["Hello", "all"]);
     }
 
     #[test]

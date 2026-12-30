@@ -185,8 +185,14 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             let files: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
             for file in files {
                 let abs = std::fs::canonicalize(&file).unwrap_or(file.clone());
-                let info = ai_video_media::probe(&abs)
-                    .map_err(|e| anyhow::anyhow!("probe {}: {e}", file.display()))?;
+                // One bad file shouldn't cost the others, just like dropping files on the window.
+                let info = match ai_video_media::probe(&abs) {
+                    Ok(info) => info,
+                    Err(e) => {
+                        eprintln!("Skipped {}: {e}", file.display());
+                        continue;
+                    }
+                };
                 let kind = info.kind;
                 let landscape = info.width > info.height && info.height > 0;
                 let out = history

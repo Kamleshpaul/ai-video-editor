@@ -570,3 +570,34 @@ fn caption_highlight_modes_render_and_shift_nothing() {
     };
     assert_eq!(bbox(&c0), bbox(&c2), "caption layout shifted as Highlight::Color moved!");
 }
+
+/// Reels saved from Instagram are VP9, and an exported video must keep its source's brightness.
+/// `greys-vp9.mp4` is eight grey bars from black to white, made with ffmpeg.
+#[test]
+fn a_vp9_download_opens_and_exports_with_its_greys_unchanged() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/greys-vp9.mp4");
+    let info = ai_video_media::probe(&source).expect("VP9 opens");
+    assert_eq!((info.width, info.height), (320, 180));
+
+    let greys = |path: PathBuf| {
+        let mut p = Project::default();
+        p.canvas = Canvas { width: 1280, height: 720, fps: 30, background: Rgba::BLACK };
+        p.assets.push(video_asset("v", "greys", path, 320, 180, 1.0, false));
+        add_clip(&mut p, "v1", media_clip("c1", "v", 0, 30, 0.0, 1.0, Fit::Fill));
+        let p = Arc::new(p);
+        let img = render_frame(&p, 10, 640).expect("frame");
+        let bars: Vec<f64> = (0..8).map(|i| avg_rgb(&img, i * 80 + 30, 100, i * 80 + 50, 200).1.into()).collect();
+        (p, bars)
+    };
+    let (project, before) = greys(source);
+    assert!(before[0] < 4.0 && before[7] > 235.0, "{before:?}");
+
+    let out = std::env::temp_dir().join("aivideo_test_greys.mp4");
+    let settings = ExportSettings { short_side: 720, fps: 30, codec: ExportCodec::H264, bitrate: None };
+    export(&project, &out, &settings, &|_| {}, &CancelToken::default()).expect("export");
+    let (_, after) = greys(out.clone());
+    let _ = std::fs::remove_file(&out);
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a - b).abs() < 3.0, "brightness changed: {before:?} became {after:?}");
+    }
+}

@@ -1176,7 +1176,7 @@ impl AppState {
         }
         self.transcription_progress.insert(asset.clone(), 0.0);
         let cancel = self.track_transcription();
-        jobs::spawn_transcribe(sender, asset, path, cancel);
+        jobs::spawn_transcribe(sender, asset, path, self.settings.spoken.clone(), cancel);
     }
 
     /// What transcription is doing right now, in words, or None when idle.

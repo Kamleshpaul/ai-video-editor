@@ -648,6 +648,13 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .padding(12.0)
         .gap(12.0)
         .child(toggle)
+        .child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(text("Spoken language").font(k.ty.small).color(t.text_secondary))
+                .child(language_list(s, k, t)),
+        )
         .child(actions);
 
     if let Some((asset_id, lo, hi)) = &s.selected_word_range {
@@ -833,6 +840,39 @@ fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     }
 
     content
+}
+
+fn language_list(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+    let mut lines = col().key("captions-language").w_full().gap(4.0);
+    // Two to a line: the names don't fit across the panel together.
+    for pair in crate::ai::LANGUAGES.chunks(2) {
+        let mut line = row().w_full().gap(4.0);
+        for &(language, label) in pair {
+            let active = s.settings.spoken.as_deref() == language;
+            line = line.child(
+                row()
+                    .key(format!("captions-language-{}", language.unwrap_or("mac")))
+                    .role("button")
+                    .label(label)
+                    .w(0.0)
+                    .grow(1.0)
+                    .h(26.0)
+                    .radius(6.0)
+                    .center()
+                    .fill(if active { t.accent_soft } else { k.c.layer_02 })
+                    .border(1.0, if active { t.accent } else { t.border_hairline })
+                    .hover(k.c.hover)
+                    .on_press(move |st: &mut AppState| st.choose_language(language))
+                    .child(
+                        text(label)
+                            .font(TextStyle::new(11.0, 500.0))
+                            .color(if active { t.text_primary } else { t.text_secondary }),
+                    ),
+            );
+        }
+        lines = lines.child(line);
+    }
+    lines
 }
 
 fn pill_row(

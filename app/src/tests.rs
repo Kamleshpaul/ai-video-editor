@@ -877,6 +877,22 @@ fn the_start_screen_becomes_one_message() {
 }
 
 #[test]
+fn choosing_a_language_writes_the_captions_again() {
+    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "start").unwrap().1);
+    rt.frame(0.016);
+    let running = rt.state.track_transcription();
+    rt.click("start-language-hi-IN");
+    assert_eq!(rt.state.settings.spoken.as_deref(), Some("hi-IN"));
+    assert!(running.is_cancelled(), "captions in the old language must not arrive later");
+
+    let still = rt.state.track_transcription();
+    rt.click("start-language-hi-IN");
+    assert!(!still.is_cancelled(), "choosing the same language again changes nothing");
+    rt.click("start-language-mac");
+    assert_eq!(rt.state.settings.spoken, None);
+}
+
+#[test]
 fn every_style_has_a_look() {
     let s = AppState::new(Vec::new());
     for recipe in &crate::brief::RECIPES {
