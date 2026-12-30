@@ -196,27 +196,26 @@ impl AcpConn {
         if let (Some(model), Some(res)) = (config.model.as_deref().filter(|m| !m.is_empty()), session_reply.as_ref()) {
             conn.apply_model(model, res);
         }
+        if let (Some(effort), Some(res)) = (config.effort.as_deref().filter(|e| !e.is_empty()), session_reply.as_ref()) {
+            conn.apply_option("thought_level", effort, res);
+        }
 
         Ok(conn)
     }
 
+    /// Sets the option of that category, if the agent offers one.
+    fn apply_option(&self, category: &str, value: &str, session_res: &Value) -> bool {
+        let options = session_res.get("configOptions").and_then(Value::as_array);
+        let named = |o: &&Value| ["category", "id"].iter().any(|k| o.get(k).and_then(Value::as_str) == Some(category));
+        let Some(option) = options.and_then(|all| all.iter().find(named)) else { return false };
+        let id = option.get("id").and_then(Value::as_str).unwrap_or(category);
+        let params = json!({ "sessionId": self.session_id, "configId": id, "value": value });
+        let _ = self.request("session/set_config_option", params, Duration::from_secs(10));
+        true
+    }
+
     fn apply_model(&self, model: &str, session_res: &Value) {
-        if let Some(opts) = session_res.get("configOptions").and_then(Value::as_array)
-            && let Some(model_opt) = opts.iter().find(|o| {
-                o.get("category").and_then(Value::as_str) == Some("model")
-                    || o.get("id").and_then(Value::as_str) == Some("model")
-            })
-        {
-            let config_id = model_opt.get("id").and_then(Value::as_str).unwrap_or("model");
-            let _ = self.request(
-                "session/set_config_option",
-                json!({
-                    "sessionId": self.session_id,
-                    "configId": config_id,
-                    "value": model
-                }),
-                Duration::from_secs(10),
-            );
+        if self.apply_option("model", model, session_res) {
             return;
         }
         if session_res.get("models").is_some() {

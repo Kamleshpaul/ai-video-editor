@@ -3,11 +3,15 @@
 pub mod agent;
 pub mod empty;
 pub mod export;
+pub mod home;
 pub mod inspector;
+pub mod picker;
 pub mod preview;
 pub mod timeline;
 pub mod titlebar;
+pub mod welcome;
 
+use crate::projects::Screen;
 use crate::state::{AppState, ContextMenuKind};
 use crate::theme::T3VideoTokens;
 use rune::{Color, Cx, Drag, El, Tx, col, el, row, text};
@@ -25,7 +29,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         let bar = titlebar::view(s, k, t, chrome.leading, &mut overlays);
 
-        let body = if s.is_empty() && !s.export.open && s.messages.is_empty() {
+        let body = if s.screen == Screen::Welcome {
+            welcome::view(s, k, t)
+        } else if s.screen == Screen::Home {
+            home::view(s, k, t)
+        } else if s.is_empty() && !s.export.open && s.messages.is_empty() {
             empty::view(s, k, t)
         } else {
             editor_shell(s, cx, k, t, &mut overlays)
@@ -137,19 +145,23 @@ fn editor_shell(
         s.timeline_height.clamp(248.0, 420.0)
     };
 
-    let left_pane = agent::view(s, k, t, agent_w, overlays);
     let center_pane = preview::view(s, k, t);
 
     let mut upper = row()
         .key("upper-workspace")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
-        .child(left_pane)
-        .child(v_resize_handle("resize-agent", t, |st: &mut AppState, dx: f32| {
-            st.agent_width = (st.agent_width + dx).clamp(260.0, 480.0);
-        }))
-        .child(center_pane);
+        .min_h(0.0);
+    if !s.settings.by_hand {
+        upper = upper.child(agent::view(s, k, t, agent_w, overlays)).child(v_resize_handle(
+            "resize-agent",
+            t,
+            |st: &mut AppState, dx: f32| {
+                st.agent_width = (st.agent_width + dx).clamp(260.0, 480.0);
+            },
+        ));
+    }
+    upper = upper.child(center_pane);
 
     if s.inspector_open {
         upper = upper

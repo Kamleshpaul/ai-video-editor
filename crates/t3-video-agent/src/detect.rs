@@ -1,6 +1,7 @@
 //! Which agents are installed.
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -61,6 +62,16 @@ impl AgentKind {
         }
     }
 
+    /// What to run the agent with so it asks the user to sign in.
+    pub fn sign_in_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude | Self::OpenCode => &["auth", "login"],
+            Self::Codex | Self::Antigravity | Self::Cursor => &["login"],
+            // These ask when they start.
+            Self::Gemini | Self::Copilot => &[],
+        }
+    }
+
     pub(crate) fn sign_in_hint(self) -> &'static str {
         match self {
             Self::Claude => "Claude is not signed in: run `claude` in Terminal.",
@@ -74,10 +85,51 @@ impl AgentKind {
     }
 }
 
+/// How hard a model thinks before it answers.
 #[derive(Clone, Debug, PartialEq)]
+pub struct AgentEffort {
+    /// The agent's own word: "low", "medium", "high", "xhigh", "max".
+    pub id: String,
+    /// Agents that sell each effort as its own model: the model to ask for instead.
+    pub model: Option<String>,
+}
+
+impl AgentEffort {
+    pub fn label(&self) -> String {
+        match self.id.as_str() {
+            "xhigh" => "Extra High".into(),
+            other => {
+                let mut chars = other.chars();
+                chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentModel {
     pub id: String,
+    /// With its version: "Opus 5.6".
     pub label: String,
+    /// Weakest first. Empty: the model has no such setting.
+    pub efforts: Vec<AgentEffort>,
+    /// An earlier version, shown after "Show more".
+    pub older: bool,
+}
+
+impl AgentModel {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), ..Self::default() }
+    }
+
+    /// Medium, or the closest thing the model has.
+    pub fn default_effort(&self) -> Option<&AgentEffort> {
+        self.effort("medium").or_else(|| self.efforts.first())
+    }
+
+    pub fn effort(&self, id: &str) -> Option<&AgentEffort> {
+        self.efforts.iter().find(|e| e.id == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,8 +141,19 @@ pub struct AgentInfo {
     pub version: Option<String>,
     /// Empty: only the agent's own default. The first is the default.
     pub models: Vec<AgentModel>,
+    /// None: the agent has no way to ask without starting a conversation.
+    pub signed_in: Option<bool>,
+    /// "Claude Pro", when the agent says.
+    pub plan: Option<String>,
     /// One line on how to install or sign in, shown when it's missing.
     pub setup_hint: &'static str,
+}
+
+impl AgentInfo {
+    /// Installed, and not known to be signed out.
+    pub fn ready(&self) -> bool {
+        self.path.is_some() && self.signed_in != Some(false)
+    }
 }
 
 /// *Blocking*, usually about 5 s: some agents fetch their model list. Apps opened from Finder get a bare PATH, so this also
@@ -123,6 +186,8 @@ fn empty_info(kind: AgentKind) -> AgentInfo {
         path: None,
         version: None,
         models: Vec::new(),
+        signed_in: None,
+        plan: None,
         setup_hint: kind.setup_hint(),
     }
 }
@@ -139,15 +204,33 @@ fn probe_agent(kind: AgentKind, path: Option<PathBuf>) -> AgentInfo {
             .and_then(parse_version)
     });
 
+    let mut signed_in = None;
+    let mut plan = None;
     let models = match kind {
-        AgentKind::Claude => claude_models(),
+        AgentKind::Claude => {
+            let status_path = path.clone();
+            let status = std::thread::spawn(move || {
+                // Prints its answer but exits non-zero when signed out.
+                run_with_input(&status_path, &["auth", "status"], None, Duration::from_secs(8), |_| false)
+            });
+            let models = claude_models(&path);
+            let status = status.join().ok().flatten();
+            let status = status.and_then(|out| serde_json::from_str::<Value>(&out).ok());
+            signed_in = status.as_ref().and_then(|s| s["loggedIn"].as_bool());
+            plan = status.as_ref().and_then(|s| s["subscriptionType"].as_str()).map(claude_plan);
+            models
+        }
         AgentKind::OpenCode => run_quick(&path, &["models"], Duration::from_secs(8))
             .map(|out| parse_model_lines(&out))
             .unwrap_or_default(),
-        // Asks its server; about 5 s when cold.
-        AgentKind::Antigravity => run_quick(&path, &["models"], Duration::from_secs(12))
-            .map(|out| parse_model_lines(&out))
-            .unwrap_or_default(),
+        // Asks its server; about 5 s when cold. It only has a list when signed in.
+        AgentKind::Antigravity => {
+            let models = run_quick(&path, &["models"], Duration::from_secs(12))
+                .map(|out| group_efforts(parse_model_lines(&out)))
+                .unwrap_or_default();
+            signed_in = (!models.is_empty()).then_some(true);
+            models
+        }
         _ => Vec::new(),
     };
 
@@ -159,17 +242,92 @@ fn probe_agent(kind: AgentKind, path: Option<PathBuf>) -> AgentInfo {
         path: Some(path),
         version,
         models,
+        signed_in,
+        plan,
         setup_hint: kind.setup_hint(),
     }
 }
 
-fn claude_models() -> Vec<AgentModel> {
-    vec![
-        AgentModel { id: "sonnet".into(), label: "Claude Sonnet".into() },
-        AgentModel { id: "opus".into(), label: "Claude Opus".into() },
-        AgentModel { id: "haiku".into(), label: "Claude Haiku".into() },
-        AgentModel { id: "fable".into(), label: "Claude Fable".into() },
-    ]
+fn claude_plan(subscription: &str) -> String {
+    let mut chars = subscription.chars();
+    let name: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    format!("Claude {name}")
+}
+
+/// Claude Code lists its models when a conversation is set up; no message is sent and nothing is
+/// charged. Older versions don't answer, so there are always the plain names to fall back on.
+fn claude_models(path: &Path) -> Vec<AgentModel> {
+    let ask = "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n";
+    let args = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--strict-mcp-config", "--setting-sources", "", "--tools", "",
+    ];
+    let answered = |line: &str| line.contains("control_response");
+    let models = run_with_input(path, &args, Some(ask), Duration::from_secs(12), answered)
+        .map(|out| parse_claude_models(&out))
+        .unwrap_or_default();
+    if models.is_empty() {
+        return [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("fable", "Fable")]
+            .map(|(id, label)| AgentModel::new(id, label))
+            .to_vec();
+    }
+    models
+}
+
+pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
+    let reply = output
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "control_response");
+    let Some(list) = reply.as_ref().and_then(|r| r["response"]["response"]["models"].as_array()) else {
+        return Vec::new();
+    };
+    // "default" is another name for one of the others.
+    let default = list.iter().find(|m| m["value"] == "default").and_then(|m| m["resolvedModel"].as_str());
+    let mut models: Vec<AgentModel> = Vec::new();
+    for m in list.iter().filter(|m| m["value"] != "default") {
+        let (Some(value), Some(label)) = (m["value"].as_str(), m["displayName"].as_str()) else { continue };
+        // The full id pins the version we show; an alias could move to another under us.
+        let id = m["resolvedModel"].as_str().unwrap_or(value);
+        if models.iter().any(|have| have.id == id) {
+            continue;
+        }
+        let efforts = m["supportedEffortLevels"].as_array().into_iter().flatten();
+        let model = AgentModel {
+            id: id.into(),
+            label: label.into(),
+            efforts: efforts
+                .filter_map(Value::as_str)
+                .map(|e| AgentEffort { id: e.into(), model: None })
+                .collect(),
+            older: m["overflow"].as_bool().unwrap_or(false),
+        };
+        if Some(id) == default { models.insert(0, model) } else { models.push(model) }
+    }
+    models
+}
+
+/// Antigravity lists "Gemini Helium (High)", "Gemini Helium (Low)"… as separate models. That's one
+/// model with a choice of effort.
+pub(crate) fn group_efforts(list: Vec<AgentModel>) -> Vec<AgentModel> {
+    const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    let rank = |id: &str| LEVELS.iter().position(|l| *l == id);
+    let mut out: Vec<AgentModel> = Vec::new();
+    for m in list {
+        let Some((base, level)) = m.id.rsplit_once('-').filter(|(_, level)| rank(level).is_some()) else {
+            out.push(m);
+            continue;
+        };
+        let effort = AgentEffort { id: level.into(), model: Some(m.id.clone()) };
+        if let Some(have) = out.iter_mut().find(|have| have.id == base) {
+            have.efforts.push(effort);
+            have.efforts.sort_by_key(|e| rank(&e.id));
+            continue;
+        }
+        let label = m.label.rsplit_once(" (").map_or(m.label.as_str(), |(name, _)| name);
+        out.push(AgentModel { efforts: vec![effort], ..AgentModel::new(base, label) });
+    }
+    out
 }
 
 fn search_dirs() -> Vec<PathBuf> {
@@ -240,45 +398,81 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn run_quick(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
+    let mut command = Command::new(program);
+    command.args(args);
+    let (output, ok) = run_command(command, None, timeout, |_| false)?;
+    ok.then_some(output)
+}
+
+/// Whatever the program printed, however it exited. Stops it once a line satisfies `enough`.
+fn run_with_input(
+    program: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    timeout: Duration,
+    enough: impl Fn(&str) -> bool + Send + 'static,
+) -> Option<String> {
+    let mut command = Command::new(program);
+    // Somewhere with no project settings to pick up.
+    command.args(args).current_dir(std::env::temp_dir());
+    run_command(command, input, timeout, enough).map(|(output, _)| output)
+}
+
+fn run_command(
+    mut command: Command,
+    input: Option<&str>,
+    timeout: Duration,
+    enough: impl Fn(&str) -> bool + Send + 'static,
+) -> Option<(String, bool)> {
+    let mut child = command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Held open: closing it would tell the program to finish before it has answered.
+    let mut stdin = child.stdin.take();
+    if let (Some(pipe), Some(text)) = (stdin.as_mut(), input) {
+        let _ = pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush());
+    }
 
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut buf = String::new();
-        let _ = stdout.by_ref().take(256 * 1024).read_to_string(&mut buf);
+        let mut lines = BufReader::new(stdout.take(4 * 1024 * 1024));
+        loop {
+            let from = buf.len();
+            match lines.read_line(&mut buf) {
+                Ok(n) if n > 0 => {
+                    if enough(&buf[from..]) {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = tx.send(());
         buf
     });
 
-    let deadline = Instant::now() + timeout;
-    loop {
+    let in_time = rx.recv_timeout(timeout).is_ok();
+    drop(stdin);
+    // It has closed its output or given its answer; let it leave by itself, but not for long.
+    let deadline = Instant::now() + if in_time { Duration::from_millis(500) } else { Duration::ZERO };
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = reader.join().unwrap_or_default();
-                return if status.success() { Some(output) } else { None };
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = reader.join();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
-                return None;
+                break None;
             }
         }
-    }
+    };
+    let output = reader.join().ok()?;
+    in_time.then(|| (output, status.is_some_and(|s| s.success())))
 }
 
 pub(crate) fn parse_version(raw: &str) -> Option<String> {
@@ -316,7 +510,7 @@ pub(crate) fn parse_model_lines(raw: &str) -> Vec<AgentModel> {
         }
         let readable = if label.is_empty() { humanize_model_id(id) } else { label.to_string() };
         if !models.iter().any(|m: &AgentModel| m.id == id) {
-            models.push(AgentModel { id: id.to_string(), label: readable });
+            models.push(AgentModel::new(id, readable));
         }
     }
     models
@@ -352,9 +546,45 @@ opencode-go/claude-haiku-5-5
     }
 
     #[test]
-    fn claude_models_put_default_first() {
-        let models = claude_models();
-        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["sonnet", "opus", "haiku", "fable"]);
+    fn claude_models_carry_version_and_efforts() {
+        let reply = concat!(
+            r#"{"type":"system","subtype":"init"}"#, "\n",
+            r#"{"type":"control_response","response":{"response":{"models":["#,
+            r#"{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)"},"#,
+            r#"{"value":"sonnet","resolvedModel":"claude-sonnet-5-6","displayName":"Sonnet 5.6","supportedEffortLevels":["low","medium","xhigh"]},"#,
+            r#"{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","supportedEffortLevels":["low","medium"]},"#,
+            r#"{"value":"claude-haiku-4-5","resolvedModel":"claude-haiku-4-5","displayName":"Haiku 4.5","overflow":true}]}}}"#,
+        );
+        let models = parse_claude_models(reply);
+        let labels: Vec<&str> = models.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["Opus 5.6", "Sonnet 5.6", "Haiku 4.5"], "the default comes first");
+        assert_eq!(models[1].id, "claude-sonnet-5-6");
+        assert_eq!(models[1].default_effort().map(AgentEffort::label).as_deref(), Some("Medium"));
+        assert_eq!(models[1].effort("xhigh").map(AgentEffort::label).as_deref(), Some("Extra High"));
+        assert!(models[2].older && models[2].default_effort().is_none());
+        assert!(parse_claude_models("not json\n{}").is_empty());
+    }
+
+    #[test]
+    fn one_model_per_effort_becomes_one_model() {
+        let models = group_efforts(parse_model_lines(
+            "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-2.5-pro\tGemini 2.5 Pro\n",
+        ));
+        assert_eq!(models.len(), 2);
+        assert_eq!((models[0].id.as_str(), models[0].label.as_str()), ("gemini-helium", "Gemini Helium"));
+        let efforts: Vec<&str> = models[0].efforts.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(efforts, ["low", "high"]);
+        assert_eq!(models[0].efforts[1].model.as_deref(), Some("gemini-helium-high"));
+        assert!(models[1].efforts.is_empty());
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_given_up_on() {
+        let started = Instant::now();
+        let quiet = run_with_input(Path::new("/bin/sleep"), &["30"], None, Duration::from_millis(200), |_| false);
+        assert_eq!(quiet, None);
+        let echoed = run_with_input(Path::new("/bin/cat"), &[], Some("hello\n"), Duration::from_secs(5), |l| l == "hello\n");
+        assert_eq!(echoed.as_deref(), Some("hello\n"));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

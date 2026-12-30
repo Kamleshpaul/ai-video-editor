@@ -1,16 +1,19 @@
 //! Background job runner using plain threads, channels, `catch_unwind`, and a Rune `Waker`.
 //! Never blocks the UI thread and never lets a worker panic (or sibling `todo!()`) kill the app.
 
+use crate::ai::Settings;
 use rune::Waker;
 use t3_video_agent::{AgentEvent, AgentInfo, ToolReply};
 use t3_video_core::{Frame, Id, Project, Transcript};
 use t3_video_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::SystemTime;
 
 /// A tool call forwarded from the MCP `ToolServer` thread to the UI thread.
 pub struct ToolRequest {
@@ -66,6 +69,14 @@ pub enum JobEvent {
         path: PathBuf,
         result: Result<Project, String>,
     },
+    ProjectsListed(Vec<ProjectCard>),
+    ProjectPoster {
+        path: PathBuf,
+        modified: SystemTime,
+        image: ThumbImage,
+    },
+    /// A project was moved to the Trash, or couldn't be.
+    ProjectsChanged,
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -74,20 +85,53 @@ pub enum JobEvent {
     },
 }
 
+impl JobEvent {
+    /// About one project's contents, so meaningless once another is open.
+    pub fn is_about_project(&self) -> bool {
+        matches!(
+            self,
+            Self::Probed { .. }
+                | Self::Poster { .. }
+                | Self::Thumbnail { .. }
+                | Self::Waveform { .. }
+                | Self::TranscribeProgress { .. }
+                | Self::Transcribed { .. }
+                | Self::FontRegistered { .. }
+                | Self::AgentEvent(_)
+        )
+    }
+}
+
+/// A project as the home screen shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectCard {
+    pub path: PathBuf,
+    pub name: String,
+    pub modified: SystemTime,
+    pub seconds: f64,
+    pub clips: usize,
+}
+
 /// Shared handle cloned by workers, `PreviewPlayer`, `Session`, and `ToolHost`.
 #[derive(Clone)]
 pub struct JobSender {
-    tx: Sender<JobEvent>,
+    tx: Sender<(u64, JobEvent)>,
+    /// Which project was open when the work began.
+    epoch: u64,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
 impl JobSender {
     pub fn send(&self, event: JobEvent) {
-        let _ = self.tx.send(event);
+        let _ = self.tx.send((self.epoch, event));
         if let Ok(guard) = self.waker.lock()
             && let Some(w) = guard.as_ref() {
                 w();
             }
+    }
+
+    pub fn for_epoch(&self, epoch: u64) -> Self {
+        Self { epoch, ..self.clone() }
     }
 
     pub fn set_waker(&self, waker: Waker) {
@@ -99,7 +143,7 @@ impl JobSender {
 
 pub struct JobBridge {
     pub sender: JobSender,
-    rx: Receiver<JobEvent>,
+    rx: Receiver<(u64, JobEvent)>,
 }
 
 impl JobBridge {
@@ -108,13 +152,14 @@ impl JobBridge {
         Self {
             sender: JobSender {
                 tx,
+                epoch: 0,
                 waker: Arc::new(Mutex::new(None)),
             },
             rx,
         }
     }
 
-    pub fn drain(&self) -> Vec<JobEvent> {
+    pub fn drain(&self) -> Vec<(u64, JobEvent)> {
         let mut out = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
             out.push(ev);
@@ -328,6 +373,108 @@ pub fn spawn_load_project(sender: JobSender, path: PathBuf) {
         let result = crate::cli::load_project_resolved(&path).map_err(|e| e.to_string());
         s.send(JobEvent::ProjectLoaded { path, result });
     });
+}
+
+/// Lists every saved project, newest first, then draws a picture of each one that has changed
+/// since the picture we `have`.
+pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>) {
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+    spawn_guarded(sender, "Listing projects", move |s| {
+        let mut paths = load_recent_projects().1;
+        if let Ok(dir) = std::fs::read_dir(projects_dir()) {
+            paths.extend(dir.flatten().map(|e| e.path()));
+        }
+        paths.retain(|p| p.extension().is_some_and(|e| e == "t3video"));
+        paths.sort();
+        paths.dedup();
+        let mut found: Vec<(ProjectCard, Project)> = paths
+            .into_iter()
+            .filter_map(|path| {
+                let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+                let project = crate::cli::load_project_resolved(&path).ok()?;
+                let seconds = project.duration() as f64 / f64::from(project.canvas.fps.max(1));
+                let clips = project.tracks.iter().map(|t| t.clips.len()).sum();
+                Some((ProjectCard { path, name: project.name.clone(), modified, seconds, clips }, project))
+            })
+            .collect();
+        found.sort_by_key(|(card, _)| std::cmp::Reverse(card.modified));
+        s.send(JobEvent::ProjectsListed(found.iter().map(|(card, _)| card.clone()).collect()));
+
+        for (card, project) in found.into_iter().take(48) {
+            if LATEST.load(Ordering::SeqCst) != run {
+                return;
+            }
+            if card.clips == 0 || have.get(&card.path) == Some(&card.modified) {
+                continue;
+            }
+            let frame = project.duration() / 3;
+            if let Ok(image) = t3_video_media::render_frame(&Arc::new(project), frame, 360) {
+                s.send(JobEvent::ProjectPoster { path: card.path, modified: card.modified, image });
+            }
+        }
+    });
+}
+
+pub fn spawn_trash_project(sender: JobSender, path: PathBuf) {
+    spawn_guarded(sender, "Moving to Trash", move |s| {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // The system's own tool, so Finder can put it back.
+        let status = std::process::Command::new("/usr/bin/trash").arg(&path).status();
+        let ok = status.is_ok_and(|s| s.success());
+        s.send(JobEvent::Toast {
+            message: if ok { format!("Moved “{name}” to the Trash") } else { format!("Couldn't move “{name}” to the Trash") },
+            error: !ok,
+        });
+        s.send(JobEvent::ProjectsChanged);
+    });
+}
+
+pub fn load_settings() -> Settings {
+    std::fs::read(support_dir().join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn spawn_save_settings(sender: JobSender, settings: Settings) {
+    // In the order they were made: the last choice is the one that stays.
+    static ORDER: AtomicU64 = AtomicU64::new(0);
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    let turn = ORDER.fetch_add(1, Ordering::SeqCst) + 1;
+    spawn_guarded(sender, "Saving settings", move |s| {
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if *written > turn {
+            return;
+        }
+        *written = turn;
+        let dir = support_dir();
+        let saved = serde_json::to_vec_pretty(&settings)
+            .map_err(std::io::Error::other)
+            .and_then(|json| std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("settings.json"), json)));
+        if let Err(e) = saved {
+            s.send(JobEvent::Toast { message: format!("Couldn't save settings: {e}"), error: true });
+        }
+    });
+}
+
+/// Opens Terminal on the agent's own sign-in, which may need a browser or a code.
+pub fn spawn_sign_in(sender: JobSender, program: PathBuf, args: &'static [&'static str]) {
+    spawn_guarded(sender, "Opening Terminal", move |s| {
+        let script = support_dir().join("sign-in.command");
+        let done = std::fs::create_dir_all(support_dir())
+            .and_then(|()| std::fs::write(&script, sign_in_script(&program, args)))
+            .and_then(|()| std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
+            .and_then(|()| std::process::Command::new("open").arg(&script).status());
+        if !done.is_ok_and(|status| status.success()) {
+            s.send(JobEvent::Toast { message: "Couldn't open Terminal".into(), error: true });
+        }
+    });
+}
+
+pub fn sign_in_script(program: &Path, args: &[&str]) -> String {
+    let quoted = program.to_string_lossy().replace('\'', "'\\''");
+    format!("#!/bin/sh\nclear\n'{quoted}' {}\necho\necho 'Done? Go back to T3 Video Editor and press Check again.'\n", args.join(" "))
 }
 
 pub fn spawn_copy_file_to_clipboard(sender: JobSender, path: PathBuf) {

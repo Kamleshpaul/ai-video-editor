@@ -1,11 +1,29 @@
 //! Keyboard shortcuts. Text fields keep their own keys (`tx.text_focused()`).
 
+use crate::projects::Screen;
 use crate::state::AppState;
 use rune::{Key, KeyEvent, Tx};
 
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let shift = ev.mods.shift;
     let text_focused = tx.text_focused();
+
+    if s.screen != Screen::Editor {
+        let Key::Command(c) = ev.key else { return false };
+        match c.to_ascii_lowercase() {
+            'n' if s.screen == Screen::Home => s.new_project(),
+            'o' => open_project_dialog(tx),
+            _ => return false,
+        }
+        return true;
+    }
+    if s.agent_picker_open
+        && let Key::Command(c) = ev.key
+        && let Some(n) = c.to_digit(10).filter(|n| *n > 0)
+    {
+        s.choose_picker_row(n as usize - 1);
+        return true;
+    }
 
     // Global command shortcuts work even while editing, except undo/redo inside text fields.
     if ev.mods.cmd {

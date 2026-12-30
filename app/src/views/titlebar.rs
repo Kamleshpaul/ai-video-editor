@@ -1,6 +1,7 @@
 //! Titlebar with traffic lights inline: project name (inline rename), undo/redo, aspect menu,
 //! recent projects menu, inspector toggle, and prominent Export button.
 
+use crate::projects::Screen;
 use crate::state::{AppState, AspectPreset};
 use crate::theme::{T3VideoTokens, icons};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
@@ -18,6 +19,19 @@ pub fn view(
 ) -> El {
     // Keep clear of macOS traffic lights (76 pt fallback for headless snapshots).
     let traffic_pad = if leading_inset > 1.0 { leading_inset + 8.0 } else { 78.0 };
+
+    if s.screen != Screen::Editor {
+        return row()
+            .key("titlebar")
+            .role("banner")
+            .w_full()
+            .h(TITLEBAR_H)
+            .pl(traffic_pad)
+            .center_y()
+            .fill(t.surface_chrome)
+            .window_drag()
+            .child(text("T3 Video Editor").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary));
+    }
 
     let proj = s.history.project();
     let current_aspect = AspectPreset::from_canvas(proj.canvas.width, proj.canvas.height);
@@ -99,6 +113,10 @@ pub fn view(
                 color: Color::srgba(0x0000004d),
                 inset: false,
             })
+            .child(menu_row("All projects", "", k, t, |st, _| {
+                st.recent_menu_open = false;
+                st.go_home();
+            }))
             .child(menu_row("New project", "⌘N", k, t, |st, _| {
                 st.new_project();
                 st.recent_menu_open = false;
@@ -113,7 +131,7 @@ pub fn view(
             }));
         if !s.recent_projects.is_empty() {
             menu = menu.child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline));
-            for p in s.recent_projects.iter().take(6) {
+            for p in s.recent_projects.iter().filter(|p| s.project_path.as_ref() != Some(*p)).take(6) {
                 let path = p.clone();
                 let name = p
                     .file_stem()
@@ -149,6 +167,15 @@ pub fn view(
         .key("titlebar-left")
         .gap(2.0)
         .center_y()
+        .child(
+            IconButton::new(&icons::HOME)
+                .label("All projects")
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|st: &mut AppState| st.go_home())
+                .build(k)
+                .key("btn-home"),
+        )
         .child(title_el)
         .child(recent_trigger);
 
@@ -318,10 +345,22 @@ pub fn view(
         .build(k)
         .key("btn-export");
 
-    let right = row()
+    let mut right = row()
         .key("titlebar-right")
         .gap(8.0)
-        .center_y()
+        .center_y();
+    if s.settings.by_hand {
+        right = right.child(
+            Button::new("Connect an AI")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .leading(icon(&icons::SPARKLE, 12.0).color(t.accent_text))
+                .on_press(|st: &mut AppState| st.open_welcome())
+                .build(k)
+                .key("btn-connect-ai"),
+        );
+    }
+    let right = right
         .child(aspect_btn)
         .child(inspector_btn)
         .child(export_btn);

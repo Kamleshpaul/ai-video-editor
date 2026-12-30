@@ -638,3 +638,180 @@ fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
     rt.pointer_up(right_edge.0, right_edge.1);
     rt.frame(0.016);
 }
+
+/// Like the real app, but with nothing looked up and nothing kept outside the given folder.
+fn working_state() -> AppState {
+    let mut s = AppState::new(Vec::new());
+    s.jobs = Some(crate::jobs::JobBridge::new());
+    s
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("t3video-app-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn named(name: &str) -> Project {
+    Project { name: name.into(), ..Project::default() }
+}
+
+#[test]
+fn a_new_project_never_takes_another_ones_file() {
+    let mut s = working_state();
+    let first = s.claim_project_path("Same name");
+    let second = s.claim_project_path("Same name");
+    assert_ne!(first, second);
+    assert!(second.ends_with("Same name 2.t3video"), "{second:?}");
+}
+
+#[test]
+fn switching_projects_keeps_each_ones_work_apart() {
+    use crate::jobs::JobEvent;
+    use crate::projects::Screen;
+    let dir = temp_dir("switch");
+    let (a, b) = (dir.join("a.t3video"), dir.join("b.t3video"));
+    let mut s = working_state();
+    s.open_loaded_project(named("A"), a.clone());
+    assert!(!s.autosave_dirty, "opening is not an edit");
+
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "A edited".into() }]).unwrap();
+    s.handle_agent_event(AgentEvent::Text("About A".into()));
+    s.agent_busy = true;
+    let from_a = s.jobs_sender().unwrap();
+
+    // An edit made a moment ago is written on the way out, not lost and not put in B.
+    s.open_loaded_project(named("B"), b.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !a.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(Project::load(&a).unwrap().name, "A edited");
+    assert!(s.messages.is_empty() && !s.agent_busy);
+
+    // A's agent and imports are still finishing; none of it may reach B.
+    from_a.send(JobEvent::AgentEvent(AgentEvent::Text("late words about A".into())));
+    from_a.send(JobEvent::Probed { path: "x.mp4".into(), auto_place: true, result: Err("late".into()) });
+    s.jobs_sender().unwrap().send(JobEvent::AgentEvent(AgentEvent::Text("About B".into())));
+    s.poll(1.0);
+    let said: Vec<&str> = s.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(said, ["About B"]);
+    assert!(s.toasts.iter().all(|t| !t.message.contains("late")));
+    assert_eq!(s.history.project().name, "B");
+
+    // Back in A, its conversation is where it was.
+    s.open_loaded_project(named("A edited"), a);
+    assert_eq!(s.messages.len(), 1);
+    assert_eq!(s.messages[0].text, "About A");
+    assert!(s.history.undo_label().is_none());
+
+    s.go_home();
+    assert_eq!(s.screen, Screen::Home);
+    s.new_project();
+    assert_eq!(s.screen, Screen::Editor);
+    assert!(s.project_path.is_none() && s.messages.is_empty() && s.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_project_cannot_be_left_during_an_export() {
+    let mut s = working_state();
+    s.open_loaded_project(named("A"), "/nowhere/a.t3video".into());
+    s.export.phase = crate::state::ExportPhase::Running;
+    s.new_project();
+    assert_eq!(s.history.project().name, "A");
+    assert!(s.toasts.iter().any(|t| t.error));
+}
+
+#[test]
+fn the_model_choice_is_kept_and_always_named() {
+    use t3_video_agent::AgentKind;
+    let mut s = working_state();
+    s.settings.agent = Some(AgentKind::Claude);
+    s.settings.model = Some("claude-sonnet-5-6".into());
+    s.settings.effort = Some("xhigh".into());
+    s.agents_detected(scenes::fake_agents());
+    assert_eq!(s.current_model_label().as_deref(), Some("Sonnet 5.6 Extra High"));
+
+    // Gemini Helium only has Low and High here, so the effort falls back to one it has.
+    s.choose_model(AgentKind::Antigravity, Some("gemini-helium".into()));
+    assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium Low"));
+    s.choose_effort("high");
+    assert_eq!(s.current_effort().and_then(|e| e.model.as_deref()), Some("gemini-helium-high"));
+
+    s.agent_busy = true;
+    s.choose_effort("low");
+    assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium High"), "not in the middle of an edit");
+    s.agent_busy = false;
+
+    // The model was retired: use the agent's default, not nothing.
+    s.settings.model = Some("gemini-gone".into());
+    s.agents_detected(scenes::fake_agents());
+    assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium High"));
+
+    // OpenCode is installed but signed out, so it can't be what we fall back on.
+    s.settings.agent = Some(AgentKind::OpenCode);
+    s.agents_detected(scenes::fake_agents());
+    assert_eq!(s.settings.agent, Some(AgentKind::Claude));
+}
+
+#[test]
+fn picker_lists_searches_and_takes_shortcuts() {
+    let labels = |s: &AppState| -> Vec<String> { s.picker_rows().0.iter().map(|r| r.label()).collect() };
+    let mut rt = test_runtime(|s| {
+        scenes::populate_rich_project(s);
+        s.open_picker();
+    });
+    rt.frame(0.016);
+    assert_eq!(labels(&rt.state), ["Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5", "Gemini Helium"]);
+    rt.click("picker-more");
+    assert!(labels(&rt.state).contains(&"Opus 5.5".to_string()));
+
+    rt.key(KeyEvent { key: Key::Command('2'), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.frame(0.016);
+    assert_eq!(rt.state.current_model_label().as_deref(), Some("Sonnet 5.6 Medium"));
+    rt.click("effort-max");
+    assert_eq!(rt.state.current_model_label().as_deref(), Some("Sonnet 5.6 Max"));
+
+    // Searching finds older versions too.
+    rt.state.picker.show_older = false;
+    rt.state.picker.search = rune::TextEdit::new("opus 5.5");
+    assert_eq!(labels(&rt.state), ["Opus 5.5"]);
+    rt.state.picker.search = rune::TextEdit::new("helium");
+    assert_eq!(labels(&rt.state), ["Gemini Helium"]);
+}
+
+#[test]
+fn welcome_leads_to_an_ai_or_to_editing_by_hand() {
+    use crate::projects::Screen;
+    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "welcome").unwrap().1);
+    rt.frame(0.016);
+    rt.click("welcome-by-hand");
+    assert!(rt.state.settings.by_hand && rt.state.settings.welcomed);
+    assert_eq!(rt.state.screen, Screen::Home);
+    rt.frame(0.016);
+    rt.click("home-ai");
+    rt.frame(0.016);
+    rt.click("welcome-use-Antigravity");
+    assert!(!rt.state.settings.by_hand);
+    assert_eq!(rt.state.current_model_label().as_deref(), Some("Gemini Helium Low"));
+}
+
+#[test]
+fn a_prompt_without_an_ai_offers_to_connect_one_and_keeps_the_words() {
+    let mut s = working_state();
+    s.send_prompt("Cut the pauses");
+    assert_eq!(s.screen, crate::projects::Screen::Welcome);
+    assert_eq!(s.composer.text, "Cut the pauses");
+    assert!(s.messages.is_empty());
+}
+
+#[test]
+fn ages_and_sign_in_scripts_read_right() {
+    use std::time::{Duration, SystemTime};
+    let now = SystemTime::now();
+    let ago = |secs| views::home::ago(now - Duration::from_secs(secs), now);
+    assert_eq!([ago(5), ago(60), ago(7200), ago(86_400 * 3)], ["just now", "1 minute ago", "2 hours ago", "3 days ago"]);
+    let script = crate::jobs::sign_in_script(std::path::Path::new("/a b/it's"), &["auth", "login"]);
+    assert!(script.contains(r"'/a b/it'\''s' auth login"), "{script}");
+}

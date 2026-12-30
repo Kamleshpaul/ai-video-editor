@@ -3,8 +3,8 @@
 //! composer with attachment/font drop target and agent+model picker.
 
 use crate::state::{AppState, ChatMessage, ChatRole};
-use crate::theme::{T3VideoTokens, icons, mono_style};
-use rune::{Align, Color, El, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
+use crate::theme::{T3VideoTokens, icons};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
 };
@@ -125,10 +125,11 @@ fn empty_thread(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
 
 fn message_row(msg: &ChatMessage, k: &Kit, t: T3VideoTokens) -> El {
     match &msg.role {
-        ChatRole::User => row()
+        ChatRole::User => col()
             .key(format!("msg-{}", msg.id))
             .w_full()
-            .justify_end()
+            .items_end()
+            .gap(3.0)
             .child(
                 col()
                     .max_w_full()
@@ -143,7 +144,10 @@ fn message_row(msg: &ChatMessage, k: &Kit, t: T3VideoTokens) -> El {
                             .color(t.text_primary)
                             .wrap(),
                     ),
-            ),
+            )
+            .children(msg.sent_to.as_ref().map(|model| {
+                text(model.clone()).font(TextStyle::new(10.5, 400.0)).color(t.text_muted)
+            })),
         ChatRole::Assistant => col()
             .key(format!("msg-{}", msg.id))
             .w_full()
@@ -332,41 +336,7 @@ fn composer_box(
         .key("composer-input")
         .w_full();
 
-    // Agent + model picker trigger
-    let picker_trigger = row()
-        .key("agent-picker-trigger")
-        .role("button")
-        .label("Choose agent and model")
-        .h(24.0)
-        .px(7.0)
-        .gap(4.0)
-        .radius(6.0)
-        .center_y()
-        .hover(k.c.hover)
-        .on_press(|st: &mut AppState| {
-            st.agent_picker_open = !st.agent_picker_open;
-        })
-        .child(
-            text(s.current_agent_label())
-                .font(TextStyle::new(11.5, 500.0))
-                .color(t.text_secondary)
-                .truncate(),
-        )
-        .child(icon(&icons::CHEVRON_DOWN, 11.0).color(t.text_muted));
-
-    if s.agent_picker_open {
-        overlays.push(
-            el().key("agent-picker-backdrop")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .on_press(|st: &mut AppState| st.agent_picker_open = false),
-        );
-        overlays.push(
-            agent_picker_menu(s, k, t)
-                .anchored("agent-picker-trigger", Side::Top, Align::Start, 6.0),
-        );
-    }
+    let picker_trigger = super::picker::trigger(s, k, t, overlays);
 
     let attach_btn = IconButton::new(&icons::PAPERCLIP)
         .label("Attach style reference or font")
@@ -430,149 +400,4 @@ fn composer_box(
         .pb(10.0)
         .pt(6.0)
         .child(box_col.child(area).child(footer))
-}
-
-fn agent_picker_menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
-    let mut menu = col()
-        .key("agent-picker-menu")
-        .w(292.0)
-        .max_h(320.0)
-        .padding(6.0)
-        .gap(2.0)
-        .radius(9.0)
-        .fill(k.c.layer_02)
-        .border(1.0, t.border_strong)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .box_shadow(rune::Shadow {
-            x: 0.0,
-            y: 10.0,
-            blur: 28.0,
-            spread: 0.0,
-            color: Color::srgba(0x00000055),
-            inset: false,
-        });
-
-    if s.detected_agents.is_empty() {
-        menu = menu.child(
-            col()
-                .padding(10.0)
-                .gap(4.0)
-                .child(text("Checking installed agents…").font(k.ty.ui_compact).color(t.text_primary))
-                .child(
-                    text("Claude Code, Codex, Gemini, and OpenCode are detected automatically.")
-                        .font(k.ty.small)
-                        .color(t.text_muted)
-                        .wrap(),
-                ),
-        );
-        return menu;
-    }
-
-    let installed: Vec<_> = s.detected_agents.iter().filter(|a| a.path.is_some()).collect();
-    let missing: Vec<_> = s.detected_agents.iter().filter(|a| a.path.is_none()).collect();
-
-    if !installed.is_empty() {
-        menu = menu.child(
-            text("Detected")
-                .font(crate::theme::section_label_style())
-                .color(t.text_muted)
-                .px(8.0)
-                .py(4.0),
-        );
-        for agent in installed {
-            let kind = agent.kind;
-            let active = s.selected_agent == Some(kind);
-            let ver = agent.version.as_deref().unwrap_or("");
-            let default_model = agent.models.first().map(|m| m.id.clone());
-            menu = menu.child(
-                row()
-                    .w_full()
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .center_y()
-                    .justify_between()
-                    .fill(if active { t.accent_soft } else { Color::TRANSPARENT })
-                    .hover(k.c.hover)
-                    .on_press(move |st: &mut AppState| {
-                        st.selected_agent = Some(kind);
-                        st.selected_model = default_model.clone();
-                        st.session = None;
-                        st.agent_picker_open = false;
-                    })
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .center_y()
-                            .child(text(agent.label).font(k.ty.ui_compact).color(t.text_primary))
-                            .child(text(ver).font(mono_style(10.0)).color(t.text_muted)),
-                    )
-                    .child(if active {
-                        icon(&icons::CHECK, 12.0).color(t.accent_text)
-                    } else {
-                        el()
-                    }),
-            );
-            if active && !agent.models.is_empty() {
-                for m in &agent.models {
-                    let mid = m.id.clone();
-                    let m_active = s.selected_model.as_deref() == Some(mid.as_str());
-                    menu = menu.child(
-                        row()
-                            .w_full()
-                            .pl(22.0)
-                            .pr(8.0)
-                            .h(24.0)
-                            .radius(5.0)
-                            .center_y()
-                            .justify_between()
-                            .hover(k.c.hover)
-                            .on_press(move |st: &mut AppState| {
-                                st.selected_model = Some(mid.clone());
-                                st.session = None;
-                                st.agent_picker_open = false;
-                            })
-                            .child(
-                                text(m.label.clone())
-                                    .font(TextStyle::new(11.5, if m_active { 500.0 } else { 400.0 }))
-                                    .color(if m_active {
-                                        t.text_primary
-                                    } else {
-                                        t.text_secondary
-                                    }),
-                            ),
-                    );
-                }
-            }
-        }
-    }
-
-    if !missing.is_empty() {
-        menu = menu.child(
-            text("Not installed")
-                .font(crate::theme::section_label_style())
-                .color(t.text_muted)
-                .px(8.0)
-                .pt(8.0)
-                .pb(4.0),
-        );
-        for agent in missing {
-            menu = menu.child(
-                col()
-                    .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(2.0)
-                    .child(text(agent.label).font(k.ty.ui_compact).color(t.text_muted))
-                    .child(
-                        text(agent.setup_hint)
-                            .font(mono_style(10.0))
-                            .color(t.text_muted)
-                            .wrap(),
-                    ),
-            );
-        }
-    }
-
-    menu
 }

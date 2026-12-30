@@ -45,6 +45,7 @@ fn base_config(kind: AgentKind, program: PathBuf, cwd: &Path) -> SessionConfig {
         kind,
         program,
         model: Some("test-model".into()),
+        effort: Some("high".into()),
         cwd: cwd.to_path_buf(),
         mcp_exe: PathBuf::from("/usr/bin/true"),
         socket: cwd.join("dummy.sock"),
@@ -107,6 +108,7 @@ for line in sys.stdin:
     print(json.dumps({"type":"user","message":{"content":[
         {"type":"tool_result","tool_use_id":"tu1","is_error":False}
     ]}}), flush=True)
+    assert args[args.index("--model") + 1] == "test-model" and args[args.index("--effort") + 1] == "high"
     tag = f"resumed={resumed}" if resumed else "fresh"
     print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":tag}}}), flush=True)
     print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"done","session_id":sid}), flush=True)

@@ -46,6 +46,9 @@ impl ClaudeConn {
         if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
             cmd.args(["--model", model]);
         }
+        if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
+            cmd.args(["--effort", effort]);
+        }
         if let Some(session_id) = resume.filter(|s| !s.is_empty()) {
             cmd.args(["--resume", session_id]);
         }

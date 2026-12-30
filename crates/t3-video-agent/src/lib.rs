@@ -18,6 +18,6 @@ pub mod server;
 pub mod session;
 pub mod tools;
 
-pub use detect::{AgentInfo, AgentKind, AgentModel, detect};
+pub use detect::{AgentEffort, AgentInfo, AgentKind, AgentModel, detect};
 pub use server::{ToolContent, ToolHost, ToolReply, ToolServer};
 pub use session::{AgentEvent, Session, SessionConfig};

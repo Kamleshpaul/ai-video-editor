@@ -226,7 +226,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             Ok(LaunchMode::Done)
         }
         "prompt" => {
-            let usage = "usage: t3-video-editor prompt PROJECT \"what to do\" [--agent claude] [--model sonnet]";
+            let usage = "usage: t3-video-editor prompt PROJECT \"what to do\" [--agent claude] [--model sonnet] [--effort medium]";
             let path = PathBuf::from(args.get(2).context(usage)?);
             let text = args.get(3).context(usage)?;
             run_prompt(
@@ -234,6 +234,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                 text,
                 optional_flag(&args[4..], "--agent").as_deref(),
                 optional_flag(&args[4..], "--model"),
+                optional_flag(&args[4..], "--effort"),
             )?;
             Ok(LaunchMode::Done)
         }
@@ -254,7 +255,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                    t3-video-editor transcribe FILE               Run speech-to-text\n  \
                    t3-video-editor frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
                    t3-video-editor export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
-                   t3-video-editor prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet]
+                   t3-video-editor prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
   t3-video-editor mcp --socket PATH             MCP stdio proxy\n  \
                    t3-video-editor bundle [--out DIR]            Build dist/T3 Video Editor.app"
             );
@@ -280,7 +281,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
 /// Loads a `.t3video` file and resolves relative asset, font, and reference paths against the
 /// project file's parent directory.
 /// One agent turn on a project without a window: the same state, tools and session the app uses.
-fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String>) -> Result<()> {
+fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String>, effort: Option<String>) -> Result<()> {
     use crate::state::{AppState, ChatRole};
     use std::time::{Duration, Instant};
 
@@ -307,13 +308,34 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
             .iter()
             .find(|a| a.path.is_some() && format!("{:?}", a.kind).eq_ignore_ascii_case(name))
             .with_context(|| format!("{name} isn't installed"))?;
-        state.selected_agent = Some(found.kind);
-        state.selected_model = found.models.first().map(|m| m.id.clone());
+        let (kind, first) = (found.kind, found.models.first().map(|m| m.id.clone()));
+        if state.settings.agent != Some(kind) {
+            state.choose_model(kind, first);
+        }
     }
-    if model.is_some() {
-        state.selected_model = model;
+    let agent = state.current_agent().context("no AI is ready to use; open the app to connect one")?;
+    if let Some(wanted) = model {
+        // "sonnet", "Sonnet 5.6" or the full id; the newest is listed first.
+        let words = wanted.to_lowercase();
+        let found = agent
+            .models
+            .iter()
+            .find(|m| m.id == wanted || m.label.to_lowercase() == words)
+            .or_else(|| agent.models.iter().find(|m| m.id.contains(&words)))
+            .with_context(|| format!("{} has no model called {wanted}", agent.label))?;
+        let (kind, id) = (agent.kind, found.id.clone());
+        state.choose_model(kind, Some(id));
     }
-    println!("{}", state.current_agent_label());
+    if let Some(effort) = effort {
+        let model = state.current_model().context("this agent has no effort setting")?;
+        if model.effort(&effort).is_none() {
+            bail!("{} takes one of: {}", model.label, model.efforts.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        state.choose_effort(&effort);
+    }
+    if let (Some(agent), Some(label)) = (state.current_agent(), state.current_model_label()) {
+        println!("{} · {label}", agent.label);
+    }
 
     state.send_prompt(text);
     while state.agent_busy {

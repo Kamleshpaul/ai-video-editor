@@ -1,11 +1,13 @@
 //! Rich synthetic project and named `AppSpec` scenes for headless visual verification
 //! (`--snap`, `--tree`, `--script`, `--scene`, `--list-scenes`) with zero real decoding needed.
 
+use crate::jobs::ProjectCard;
+use crate::projects::Screen;
 use crate::state::{
     AppState, ChatMessage, ChatRole, ExportPhase, InspectorTab,
 };
 use rune::Pixels;
-use t3_video_agent::{AgentInfo, AgentKind, AgentModel};
+use t3_video_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
 use t3_video_core::{
     Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, Fit, Motion,
     Project, Rgba, StylePack, StyleReference, TextAnimation, TextStyle, Track, TrackKind,
@@ -25,6 +27,9 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("export-sheet", scene_export_sheet),
     ("exporting", scene_exporting),
     ("dragging", scene_dragging),
+    ("welcome", scene_welcome),
+    ("home", scene_home),
+    ("model-picker", scene_model_picker),
 ];
 
 fn scene_empty(s: &mut AppState) {
@@ -34,8 +39,36 @@ fn scene_empty(s: &mut AppState) {
     s.messages.clear();
     s.selected_clips.clear();
     s.detected_agents = fake_agents();
-    s.selected_agent = Some(AgentKind::Claude);
-    s.selected_model = Some("claude-sonnet-4".into());
+    use_claude(s);
+}
+
+fn scene_welcome(s: &mut AppState) {
+    scene_empty(s);
+    s.screen = Screen::Welcome;
+}
+
+fn scene_home(s: &mut AppState) {
+    scene_empty(s);
+    s.screen = Screen::Home;
+    s.shelf.loaded = true;
+    let now = std::time::SystemTime::now();
+    for (i, (name, seconds, mins)) in
+        [("Kyoto in 48 hours", 14.5, 4), ("Coffee launch", 28.0, 190), ("Untitled reel", 0.0, 3000)].iter().enumerate()
+    {
+        let path = PathBuf::from(format!("/Users/demo/Movies/T3 Video Editor/{name}.t3video"));
+        let modified = now - std::time::Duration::from_secs(mins * 60);
+        if *seconds > 0.0 {
+            let picture = synth_preview_reel(180 + i as u32, 320);
+            s.shelf.posters.insert(path.clone(), (modified, picture));
+        }
+        let clips = if *seconds > 0.0 { 5 } else { 0 };
+        s.shelf.cards.push(ProjectCard { path, name: (*name).into(), modified, seconds: *seconds, clips });
+    }
+}
+
+fn scene_model_picker(s: &mut AppState) {
+    populate_rich_project(s);
+    s.open_picker();
 }
 
 fn scene_editing(s: &mut AppState) {
@@ -71,11 +104,13 @@ fn scene_agent_working(s: &mut AppState) {
     s.agent_busy = true;
     s.messages.push(ChatMessage {
         id: 20,
+        sent_to: Some("Opus 5.6 Medium".into()),
         role: ChatRole::User,
         text: "Tighten the intro to 12 seconds and add a zoom punch when I mention the camera.".into(),
     });
     s.messages.push(ChatMessage {
         id: 21,
+        sent_to: None,
         role: ChatRole::Tool {
             id: "t-live".into(),
             label: "Inspecting talking-head pacing".into(),
@@ -86,6 +121,7 @@ fn scene_agent_working(s: &mut AppState) {
     });
     s.messages.push(ChatMessage {
         id: 22,
+        sent_to: None,
         role: ChatRole::Assistant,
         text: "Trimming the opening pause and adding a subtle punch-in on **\"shot on a pocket camera\"** so the hook lands right away.".into(),
     });
@@ -507,18 +543,19 @@ pub fn populate_rich_project(s: &mut AppState) {
     ];
 
     s.detected_agents = fake_agents();
-    s.selected_agent = Some(AgentKind::Claude);
-    s.selected_model = Some("claude-sonnet-4".into());
+    use_claude(s);
 
     s.next_msg_id = 100;
     s.messages = vec![
         ChatMessage {
             id: 1,
+            sent_to: None,
             role: ChatRole::User,
             text: "Cut the long pause at the start, add warm editorial captions, and drop the shrine B-roll over the middle.".into(),
         },
         ChatMessage {
             id: 2,
+            sent_to: None,
             role: ChatRole::Tool {
                 id: "t1".into(),
                 label: "Cut 1 pause, 0.9 s shorter".into(),
@@ -529,6 +566,7 @@ pub fn populate_rich_project(s: &mut AppState) {
         },
         ChatMessage {
             id: 3,
+            sent_to: None,
             role: ChatRole::Tool {
                 id: "t2".into(),
                 label: "Placed shrine_walk with BlurFit at 00:06".into(),
@@ -539,6 +577,7 @@ pub fn populate_rich_project(s: &mut AppState) {
         },
         ChatMessage {
             id: 4,
+            sent_to: None,
             role: ChatRole::Tool {
                 id: "t3".into(),
                 label: "Applied Editorial style preset".into(),
@@ -549,6 +588,7 @@ pub fn populate_rich_project(s: &mut AppState) {
         },
         ChatMessage {
             id: 5,
+            sent_to: None,
             role: ChatRole::Assistant,
             text: "Done. The reel runs **14.5 seconds** with a warm contrast grade and yellow word-by-word captions.\n\n- Added a subtle punch-in on the opening shot\n- Ducking `warm_tape` to **24%** under your voice\n- Used *BlurFit* for the wide shrine clip so nothing crops awkwardly".into(),
         },
@@ -606,43 +646,59 @@ pub fn populate_rich_project(s: &mut AppState) {
     s.preview_composite = Some(synth_preview_reel(360, 640));
 }
 
-fn fake_agents() -> Vec<AgentInfo> {
+fn use_claude(s: &mut AppState) {
+    s.settings.agent = Some(AgentKind::Claude);
+    s.settings.model = Some("claude-opus-5-6".into());
+    s.settings.effort = Some("medium".into());
+}
+
+pub fn fake_agents() -> Vec<AgentInfo> {
+    let efforts = |ids: &[&str], base: Option<&str>| -> Vec<AgentEffort> {
+        ids.iter()
+            .map(|id| AgentEffort { id: (*id).into(), model: base.map(|b| format!("{b}-{id}")) })
+            .collect()
+    };
+    let claude = |id: &str, label: &str, older| AgentModel {
+        efforts: efforts(&["low", "medium", "high", "xhigh", "max"], None),
+        older,
+        ..AgentModel::new(id, label)
+    };
+    let missing = |kind, label, setup_hint| AgentInfo {
+        kind, label, path: None, version: None, models: vec![], signed_in: None, plan: None, setup_hint,
+    };
     vec![
         AgentInfo {
-            kind: AgentKind::Claude,
-            label: "Claude Code",
             path: Some(PathBuf::from("/opt/homebrew/bin/claude")),
-            version: Some("1.0.24".into()),
+            version: Some("2.1.358 (Claude Code)".into()),
             models: vec![
-                AgentModel { id: "claude-sonnet-4".into(), label: "Sonnet 4".into() },
-                AgentModel { id: "claude-opus-4".into(), label: "Opus 4".into() },
+                claude("claude-opus-5-6", "Opus 5.6", false),
+                claude("claude-sonnet-5-6", "Sonnet 5.6", false),
+                claude("claude-fable-5-2", "Fable 5.2", false),
+                claude("claude-haiku-5-5", "Haiku 5.5", false),
+                claude("claude-opus-5-5", "Opus 5.5", true),
             ],
-            setup_hint: "Install with: npm i -g @anthropic-ai/claude-code",
+            signed_in: Some(true),
+            plan: Some("Claude Pro".into()),
+            ..missing(AgentKind::Claude, "Claude Code", "Install Claude Code and run `claude` in Terminal to sign in.")
         },
         AgentInfo {
-            kind: AgentKind::Codex,
-            label: "Codex",
-            path: Some(PathBuf::from("/opt/homebrew/bin/codex")),
-            version: Some("0.22.0".into()),
-            models: vec![AgentModel { id: "o4-mini".into(), label: "o4-mini".into() }],
-            setup_hint: "Install with: npm i -g @openai/codex",
+            path: Some(PathBuf::from("/opt/homebrew/bin/agy")),
+            version: Some("1.6.6".into()),
+            models: vec![AgentModel {
+                efforts: efforts(&["low", "high"], Some("gemini-helium")),
+                ..AgentModel::new("gemini-helium", "Gemini Helium")
+            }],
+            signed_in: Some(true),
+            ..missing(AgentKind::Antigravity, "Antigravity", "Install Antigravity CLI and run `agy login` in Terminal.")
         },
         AgentInfo {
-            kind: AgentKind::Gemini,
-            label: "Gemini CLI",
-            path: None,
-            version: None,
-            models: vec![],
-            setup_hint: "Install with: npm i -g @google/gemini-cli",
+            path: Some(PathBuf::from("/opt/homebrew/bin/opencode")),
+            version: Some("2.6.7".into()),
+            signed_in: Some(false),
+            ..missing(AgentKind::OpenCode, "OpenCode", "Install OpenCode and run `opencode auth login`.")
         },
-        AgentInfo {
-            kind: AgentKind::OpenCode,
-            label: "OpenCode",
-            path: None,
-            version: None,
-            models: vec![],
-            setup_hint: "Install with: brew install opencode",
-        },
+        missing(AgentKind::Codex, "Codex", "Install Codex CLI (`npm i -g @openai/codex`) and run `codex login`."),
+        missing(AgentKind::Gemini, "Gemini CLI", "Install Gemini CLI (`npm i -g @google/gemini-cli`) and run `gemini` to sign in."),
     ]
 }
 

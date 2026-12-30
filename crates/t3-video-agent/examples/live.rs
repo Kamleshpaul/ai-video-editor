@@ -128,6 +128,7 @@ fn main() {
         kind: target_kind,
         program,
         model,
+        effort: std::env::args().nth(3),
         cwd: cwd.clone(),
         mcp_exe: std::env::current_exe().expect("current_exe"),
         socket: server.socket().to_path_buf(),

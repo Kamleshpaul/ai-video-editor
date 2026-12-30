@@ -1,9 +1,10 @@
 //! Application state owned by the UI thread. Every mutation to the project goes through
 //! `History::apply` via `AppState::apply_edit`.
 
+use crate::ai::{Picker, Settings};
+use crate::projects::{Screen, Shelf};
 use crate::jobs::{
-    self, JobBridge, JobEvent, JobSender, default_project_path, load_recent_projects,
-    record_recent_project, thumb_to_pixels,
+    self, JobBridge, JobEvent, JobSender, load_recent_projects, record_recent_project, thumb_to_pixels,
 };
 use crate::surface;
 use crate::theme::t3video_theme;
@@ -231,6 +232,8 @@ pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
     pub text: String,
+    /// The model, version and effort a message was sent to.
+    pub sent_to: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -373,6 +376,12 @@ pub struct AppState {
     pub history: History,
     pub project_path: Option<PathBuf>,
     pub recent_projects: Vec<PathBuf>,
+    pub screen: Screen,
+    pub welcome_from: Screen,
+    pub shelf: Shelf,
+    /// Counts project switches, so late results of the last one can be told apart.
+    pub epoch: u64,
+    pub transcribing: Vec<CancelToken>,
     pub pending_open_paths: Vec<PathBuf>,
     pub open_empty_window: bool,
 
@@ -422,9 +431,14 @@ pub struct AppState {
     pub composer: TextEdit,
     pub agent_busy: bool,
     pub detected_agents: Vec<AgentInfo>,
-    pub selected_agent: Option<AgentKind>,
-    pub selected_model: Option<String>,
+    pub detecting_agents: bool,
+    pub settings: Settings,
+    /// False when running for the command line, which shouldn't change the app's choices.
+    pub keep_settings: bool,
     pub agent_picker_open: bool,
+    pub picker: Picker,
+    /// The agent's own id for this project's conversation, to continue it later.
+    pub conversation: Option<(AgentKind, String)>,
     pub attachments: Vec<Attachment>,
     pub active_tool_ids: HashMap<String, u64>,
 
@@ -478,6 +492,11 @@ impl AppState {
             history: History::new(project),
             project_path: None,
             recent_projects,
+            screen: Screen::Editor,
+            welcome_from: Screen::Home,
+            shelf: Shelf::default(),
+            epoch: 0,
+            transcribing: Vec::new(),
             pending_open_paths,
             open_empty_window: false,
 
@@ -521,9 +540,12 @@ impl AppState {
             composer: TextEdit::new(""),
             agent_busy: false,
             detected_agents: Vec::new(),
-            selected_agent: None,
-            selected_model: None,
+            detecting_agents: false,
+            settings: Settings::default(),
+            keep_settings: false,
             agent_picker_open: false,
+            picker: Picker::default(),
+            conversation: None,
             attachments: Vec::new(),
             active_tool_ids: HashMap::new(),
 
@@ -594,7 +616,9 @@ impl AppState {
         }
 
         // Background discovery: agents + fonts.
-        jobs::spawn_detect_agents(sender.clone());
+        self.settings = jobs::load_settings();
+        self.keep_settings = !self.open_empty_window;
+        self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
 
         // Open CLI arguments or reopen last project.
@@ -609,16 +633,14 @@ impl AppState {
                 jobs::spawn_probe(sender.clone(), media_files, true);
             }
         } else if !self.open_empty_window {
-            let (last, recent) = load_recent_projects();
-            self.recent_projects = recent;
-            if let Some(last_path) = last {
-                jobs::spawn_load_project(sender, last_path);
-            }
+            self.recent_projects = load_recent_projects().1;
+            self.screen = if self.settings.welcomed { Screen::Home } else { Screen::Welcome };
+            self.refresh_projects();
         }
     }
 
     pub fn jobs_sender(&self) -> Option<JobSender> {
-        self.jobs.as_ref().map(|b| b.sender.clone())
+        self.jobs.as_ref().map(|b| b.sender.for_epoch(self.epoch))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -704,6 +726,7 @@ impl AppState {
                 undoable: true,
             },
             text: String::new(),
+            sent_to: None,
         });
         Ok(outcomes)
     }
@@ -748,33 +771,17 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
-        let path = self
-            .project_path
-            .clone()
-            .unwrap_or_else(|| default_project_path(&self.history.project().name));
+        let path = match self.project_path.clone() {
+            Some(path) => path,
+            None => {
+                let name = self.history.project().name.clone();
+                self.claim_project_path(&name)
+            }
+        };
         self.project_path = Some(path.clone());
         self.autosave_dirty = false;
         self.autosave_due = None;
         jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path);
-    }
-
-    pub fn new_project(&mut self) {
-        self.history = History::new(Project::default());
-        self.project_path = None;
-        self.selected_clips.clear();
-        self.selected_word_range = None;
-        self.playhead = 0;
-        self.playing = false;
-        self.messages.clear();
-        self.asset_posters.clear();
-        self.clip_thumbs.clear();
-        self.waveforms.clear();
-        self.pending_file_drops.clear();
-        self.file_drop_preview = None;
-        self.cancel_timeline_drag();
-        self.export = ExportState::new(&self.history.project().name);
-        self.rename_edit = TextEdit::new(&self.history.project().name);
-        self.after_project_change();
     }
 
     pub fn seek(&mut self, frame: Frame) {
@@ -967,6 +974,10 @@ impl AppState {
             }
         }
         if !media.is_empty() {
+            if self.screen != Screen::Editor {
+                self.new_project();
+            }
+            let sender = self.jobs_sender().unwrap_or(sender);
             jobs::spawn_probe(sender, media, self.is_empty());
         }
         if !any && !paths.is_empty() {
@@ -1078,12 +1089,22 @@ impl AppState {
         if prompt.is_empty() || self.agent_busy {
             return;
         }
+        if self.session.is_none() && self.current_agent().is_none() {
+            self.composer = TextEdit::new(&prompt);
+            if self.detecting_agents {
+                self.push_toast("Still looking for your AI. Try again in a few seconds.", false);
+            } else {
+                self.open_welcome();
+            }
+            return;
+        }
         let msg_id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage {
             id: msg_id,
             role: ChatRole::User,
             text: prompt.clone(),
+            sent_to: self.current_model_label(),
         });
         self.composer = TextEdit::new("");
 
@@ -1116,19 +1137,14 @@ impl AppState {
             return;
         }
 
-        // Otherwise create a session from the selected detected agent.
-        let Some(agent) = self
-            .selected_agent
-            .and_then(|k| self.detected_agents.iter().find(|a| a.kind == k && a.path.is_some()))
-            .or_else(|| self.detected_agents.iter().find(|a| a.path.is_some()))
-            .cloned()
-        else {
-            self.push_toast("No coding agent found. Pick one in the composer menu.", true);
+        // Otherwise start one with the chosen agent.
+        let Some((kind, program)) = self.current_agent().and_then(|a| Some((a.kind, a.path.clone()?))) else {
             return;
         };
-        let Some(program) = agent.path else {
-            return;
-        };
+        // Some agents sell each effort as a model of its own.
+        let effort = self.current_effort().cloned();
+        let own_model = effort.as_ref().and_then(|e| e.model.clone());
+        let effort = effort.filter(|e| e.model.is_none()).map(|e| e.id);
         let Some(server) = &self.tool_server else {
             self.push_toast("Tool bridge isn't running yet", true);
             return;
@@ -1140,13 +1156,14 @@ impl AppState {
         let cwd = jobs::support_dir().join("agent");
         let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
-            kind: agent.kind,
+            kind,
             program,
-            model: self.selected_model.clone(),
+            model: own_model.or_else(|| self.settings.model.clone()),
+            effort,
             cwd,
             mcp_exe,
             socket: server.socket().to_path_buf(),
-            resume: None,
+            resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
         };
         let cb_sender = sender.clone();
         let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1181,7 +1198,8 @@ impl AppState {
             return;
         }
         self.transcription_progress.insert(asset.clone(), 0.0);
-        jobs::spawn_transcribe(sender, asset, path, CancelToken::default());
+        let cancel = self.track_transcription();
+        jobs::spawn_transcribe(sender, asset, path, cancel);
     }
 
     /// What transcription is doing right now, in words, or None when idle.
@@ -1210,7 +1228,7 @@ impl AppState {
         self.agent_busy = false;
         let id = self.next_msg_id;
         self.next_msg_id += 1;
-        self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}") });
+        self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}"), sent_to: None });
     }
 
     pub fn starter_prompts(&self) -> Vec<&'static str> {
@@ -1290,8 +1308,10 @@ impl AppState {
         if !events.is_empty() {
             dirty = true;
         }
-        for ev in events {
-            self.handle_job_event(ev);
+        for (epoch, ev) in events {
+            if epoch == self.epoch || !ev.is_about_project() {
+                self.handle_job_event(ev);
+            }
         }
         dirty
     }
@@ -1473,14 +1493,7 @@ impl AppState {
                 }
                 Err(e) => self.push_toast(format!("Couldn't add font: {e}"), true),
             },
-            JobEvent::AgentsDetected(agents) => {
-                if self.selected_agent.is_none()
-                    && let Some(first) = agents.iter().find(|a| a.path.is_some()) {
-                        self.selected_agent = Some(first.kind);
-                        self.selected_model = first.models.first().map(|m| m.id.clone());
-                    }
-                self.detected_agents = agents;
-            }
+            JobEvent::AgentsDetected(agents) => self.agents_detected(agents),
             JobEvent::AgentEvent(ae) => self.handle_agent_event(ae),
             JobEvent::ExportProgress(p) => {
                 self.export.progress = p.clamp(0.0, 1.0);
@@ -1502,51 +1515,43 @@ impl AppState {
             }
             JobEvent::Saved { path, result } => match result {
                 Ok(()) => {
-                    record_recent_project(&path);
-                    self.last_saved_text = Some(format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()));
-                    if !self.recent_projects.contains(&path) {
-                        self.recent_projects.insert(0, path);
+                    // It may have been saved on the way out.
+                    if self.project_path.as_ref() == Some(&path) {
+                        if self.keep_settings {
+                            record_recent_project(&path);
+                        }
+                        self.last_saved_text = Some("Saved".into());
+                    }
+                    self.recent_projects.retain(|p| p != &path);
+                    self.recent_projects.insert(0, path);
+                    if self.screen == Screen::Home {
+                        self.refresh_projects();
                     }
                 }
                 Err(e) => self.push_toast(format!("Couldn't save project: {e}"), true),
             },
             JobEvent::ProjectLoaded { path, result } => match result {
-                Ok(proj) => {
-                    let name = proj.name.clone();
-                    self.history = History::new(proj);
-                    self.project_path = Some(path.clone());
-                    self.rename_edit = TextEdit::new(&name);
-                    self.export = ExportState::new(&name);
-                    self.selected_clips.clear();
-                    self.playhead = 0;
-                    record_recent_project(&path);
-                    self.after_project_change();
-                    // Load thumbnails/waveforms for existing assets.
-                    if let Some(sender) = self.jobs_sender() {
-                        let assets = self.history.project().assets.clone();
-                        for a in assets {
-                            let tc = if a.kind == AssetKind::Image {
-                                1
-                            } else {
-                                (a.duration.ceil() as usize).clamp(4, 16)
-                            };
-                            jobs::spawn_asset_analysis(
-                                sender.clone(),
-                                a.id,
-                                a.path,
-                                a.kind == AssetKind::Image,
-                                a.has_audio,
-                                a.duration,
-                                tc,
-                            );
-                        }
-                    }
-                }
+                Ok(project) => self.open_loaded_project(project, path),
                 Err(e) => self.push_toast(format!("Couldn't open project: {e}"), true),
             },
             JobEvent::ToolCall(req) => {
-                toolhost::handle_tool_call(self, req);
+                if self.agent_busy {
+                    toolhost::handle_tool_call(self, req);
+                } else {
+                    // A stopped turn's last words, perhaps about a project that is no longer open.
+                    let _ = req.reply_tx.send(t3_video_agent::ToolReply::error("This edit was stopped."));
+                }
             }
+            JobEvent::ProjectsListed(cards) => {
+                self.shelf.cards = cards;
+                self.shelf.loaded = true;
+            }
+            JobEvent::ProjectPoster { path, modified, image } => {
+                if let Some(px) = thumb_to_pixels(&image) {
+                    self.shelf.posters.insert(path, (modified, px));
+                }
+            }
+            JobEvent::ProjectsChanged => self.refresh_projects(),
             JobEvent::PreviewFrame(frame) => {
                 self.preview_frame_seq = self.preview_frame_seq.wrapping_add(1);
                 let _ = surface::push_shared_buffer(
@@ -1566,8 +1571,9 @@ impl AppState {
 
     pub fn handle_agent_event(&mut self, ev: AgentEvent) {
         match ev {
-            AgentEvent::Started { .. } => {
+            AgentEvent::Started { session_id } => {
                 self.agent_busy = true;
+                self.conversation = self.settings.agent.map(|kind| (kind, session_id));
             }
             AgentEvent::Text(chunk) => {
                 if let Some(last) = self.messages.last_mut()
@@ -1581,6 +1587,7 @@ impl AppState {
                     id,
                     role: ChatRole::Assistant,
                     text: chunk,
+                    sent_to: None,
                 });
             }
             AgentEvent::Thinking(_) => {}
@@ -1601,6 +1608,7 @@ impl AppState {
                         undoable: matches!(name.as_str(), "set_style" | "apply_style"),
                     },
                     text: String::new(),
+                    sent_to: None,
                 });
                 self.active_tool_ids.insert(id, msg_id);
             }
@@ -1622,20 +1630,6 @@ impl AppState {
         if let Some(sender) = self.jobs_sender() {
             jobs::spawn_load_project(sender, path);
         }
-    }
-
-    pub fn current_agent_label(&self) -> String {
-        if let Some(info) = self
-            .selected_agent
-            .and_then(|k| self.detected_agents.iter().find(|a| a.kind == k))
-        {
-            if let Some(model_id) = &self.selected_model
-                && let Some(m) = info.models.iter().find(|m| &m.id == model_id) {
-                    return format!("{} · {}", info.label, m.label);
-                }
-            return info.label.to_string();
-        }
-        "Pick agent".into()
     }
 
     #[allow(dead_code)]

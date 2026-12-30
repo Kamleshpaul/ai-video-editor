@@ -16,6 +16,8 @@ pub struct SessionConfig {
     pub program: PathBuf,
     /// None: the agent's default.
     pub model: Option<String>,
+    /// An [`AgentEffort`](crate::AgentEffort) id. None: the agent's default.
+    pub effort: Option<String>,
     /// An empty scratch folder the agent runs in, so it never picks up a project's own config.
     pub cwd: PathBuf,
     /// This app's executable, run as `<exe> mcp --socket <socket>`.

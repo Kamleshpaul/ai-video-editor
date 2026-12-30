@@ -46,6 +46,9 @@ pub(crate) fn run_turn(
     if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
         cmd.args(["-m", model]);
     }
+    if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
+        cmd.args(["-c", &format!("model_reasoning_effort={}", toml_quote(effort))]);
+    }
     if let Some(sid) = resume.as_deref().filter(|s| !s.is_empty()) {
         cmd.arg(sid);
     }

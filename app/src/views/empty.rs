@@ -35,7 +35,11 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
                         .color(t.text_primary),
                 )
                 .child(
-                    text("Video, images, or audio. Tell the agent what you want, then export.")
+                    text(if s.settings.by_hand {
+                        "Video, images, or audio. Cut them on the timeline, then export."
+                    } else {
+                        "Video, images, or audio. Tell the AI what you want, then export."
+                    })
                         .font(k.ty.ui)
                         .color(t.text_secondary)
                         .wrap()
@@ -74,57 +78,7 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
                 .color(t.text_muted),
         );
 
-    let mut content = col()
-        .key("empty-state-center")
-        .gap(24.0)
-        .items_center()
-        .child(zone);
-
-    if !s.recent_projects.is_empty() {
-        let mut list = col().w(460.0).gap(4.0);
-        list = list.child(
-            text("Recent projects")
-                .font(crate::theme::section_label_style())
-                .color(t.text_muted)
-                .px(4.0),
-        );
-        for p in s.recent_projects.iter().take(4) {
-            let path = p.clone();
-            let name = p
-                .file_stem()
-                .map(|x| x.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Project".into());
-            list = list.child(
-                row()
-                    .w_full()
-                    .h(34.0)
-                    .px(12.0)
-                    .radius(8.0)
-                    .center_y()
-                    .justify_between()
-                    .fill(t.surface_panel)
-                    .border(1.0, t.border_hairline)
-                    .hover(k.c.hover)
-                    .on_press(move |st: &mut AppState| {
-                        st.open_project_file(path.clone());
-                    })
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .child(icon(&icons::FILM, 13.0).color(t.text_muted))
-                            .child(text(name).font(k.ty.ui_compact).color(t.text_primary)),
-                    )
-                    .child(
-                        text(p.display().to_string())
-                            .font(TextStyle::new(11.0, 400.0))
-                            .color(t.text_muted)
-                            .truncate(),
-                    ),
-            );
-        }
-        content = content.child(list);
-    }
+    let content = col().key("empty-state-center").items_center().child(zone);
 
     col()
         .key("empty-state")
