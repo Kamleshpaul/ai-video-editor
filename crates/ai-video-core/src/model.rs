@@ -1,0 +1,452 @@
+//! The project document. Timeline positions are integer frames at `canvas.fps`; positions inside
+//! source files are seconds.
+use crate::style::{ColorAdjust, StylePack, TextStyle};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub type Frame = i64;
+pub type Id = String;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub canvas: Canvas,
+    pub assets: Vec<Asset>,
+    /// Bottom to top: later tracks draw over earlier ones. There is always at least one video
+    /// track (id "v1", the main storyline), one text track ("t1") and one audio track ("a1").
+    pub tracks: Vec<Track>,
+    pub style: StylePack,
+    /// Captions are derived from asset transcripts through the timeline (see `captions`), so they
+    /// follow every cut. This only holds whether and how they show.
+    pub captions: CaptionSettings,
+    /// Style reference images/videos and notes the user gave the agent.
+    pub references: Vec<StyleReference>,
+    /// Notes the user left at moments of the video, for the agent to act on.
+    pub comments: Vec<Comment>,
+    /// Monotonic counter behind [`Project::fresh_id`].
+    pub next_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Letterbox colour, straight sRGB.
+    pub background: Rgba,
+}
+
+/// Straight (unpremultiplied) sRGB, 0..=1. Serialized as "#RRGGBB" or "#RRGGBBAA".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    Video,
+    Image,
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: Id,
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: AssetKind,
+    /// Seconds. Images have 0.
+    pub duration: f64,
+    /// Upright pixel size (rotation applied). Audio has 0.
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub has_audio: bool,
+    #[serde(default)]
+    pub transcript: Option<Transcript>,
+}
+
+/// Words with times in source seconds, sorted by start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub locale: String,
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    Video,
+    Text,
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: Id,
+    pub name: String,
+    pub kind: TrackKind,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub locked: bool,
+    /// Sorted by start, never overlapping. A transition is described on the incoming clip and
+    /// needs no overlap in the document: the renderer uses source handles, or holds the edge
+    /// frame when there are none.
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: Id,
+    pub start: Frame,
+    pub duration: Frame,
+    pub content: ClipContent,
+    #[serde(default)]
+    pub transform: Transform,
+    /// Linear gain, 0..=4.
+    #[serde(default = "one")]
+    pub volume: f32,
+    /// Audio (and for text/overlay clips, opacity) fades.
+    #[serde(default)]
+    pub fade_in: Frame,
+    #[serde(default)]
+    pub fade_out: Frame,
+    /// From the previous clip on this track into this one.
+    #[serde(default)]
+    pub transition: Option<Transition>,
+    #[serde(default)]
+    pub motion: Motion,
+    #[serde(default)]
+    pub color: ColorAdjust,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClipContent {
+    /// Video, image or audio. Source span = `duration / fps * speed` from `source_in`.
+    Media {
+        asset: Id,
+        #[serde(default)]
+        source_in: f64,
+        #[serde(default = "one")]
+        speed: f32,
+        #[serde(default)]
+        fit: Fit,
+    },
+    Text { text: String, style: TextStyle },
+}
+
+/// Applied after fitting the media to the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transform {
+    /// Centre offset as a fraction of canvas width/height; +x right, +y down.
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    /// Degrees clockwise.
+    pub rotation: f32,
+    pub opacity: f32,
+    /// Corner radius as a fraction of the shorter side (picture-in-picture cards).
+    pub corner_radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Cover the canvas, cropping.
+    #[default]
+    Fill,
+    /// Show everything on the canvas background.
+    Fit,
+    /// Show everything over a blurred, zoomed copy of itself (landscape footage in a reel).
+    BlurFit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    /// Total length, centred on the cut.
+    pub frames: Frame,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    Crossfade,
+    DipToBlack,
+    Flash,
+    SlideLeft,
+    SlideUp,
+    Zoom,
+    Whip,
+}
+
+/// Slow camera move across the whole clip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    None,
+    ZoomIn,
+    ZoomOut,
+    PanLeft,
+    PanRight,
+    /// Quick punch-in over the first ~6 frames, then hold.
+    PunchIn,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionSettings {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StyleReference {
+    pub id: Id,
+    pub path: Option<PathBuf>,
+    pub note: String,
+}
+
+/// "This bit drags", said at one moment. It belongs to the footage shown there, so it stays with
+/// it when edits before it move everything along.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: Id,
+    /// Where it was written.
+    pub at: Frame,
+    #[serde(default)]
+    pub asset: Option<Id>,
+    /// Seconds into that asset.
+    #[serde(default)]
+    pub source: f64,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+pub(crate) fn one() -> f32 {
+    1.0
+}
+
+impl Rgba {
+    pub const WHITE: Self = Self { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    pub const BLACK: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if !h.is_ascii() {
+            return None;
+        }
+        let h: String = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.into() };
+        if h.len() != 6 && h.len() != 8 {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| f32::from(v) / 255.0);
+        Some(Self { r: byte(0)?, g: byte(2)?, b: byte(4)?, a: if h.len() == 8 { byte(6)? } else { 1.0 } })
+    }
+
+    pub fn hex(self) -> String {
+        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if b(self.a) == 255 {
+            format!("#{:02X}{:02X}{:02X}", b(self.r), b(self.g), b(self.b))
+        } else {
+            format!("#{:02X}{:02X}{:02X}{:02X}", b(self.r), b(self.g), b(self.b), b(self.a))
+        }
+    }
+}
+
+impl Serialize for Rgba {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgba {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("bad colour {s:?}, want #RRGGBB[AA]")))
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, corner_radius: 0.0 }
+    }
+}
+
+impl Default for CaptionSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self { width: 1080, height: 1920, fps: 30, background: Rgba::BLACK }
+    }
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        let track = |id: &str, name: &str, kind| Track {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            muted: false,
+            hidden: false,
+            locked: false,
+            clips: Vec::new(),
+        };
+        Self {
+            version: 1,
+            name: "Untitled reel".into(),
+            canvas: Canvas::default(),
+            assets: Vec::new(),
+            tracks: vec![
+                track("v1", "Video", TrackKind::Video),
+                track("v2", "Overlay", TrackKind::Video),
+                track("t1", "Text", TrackKind::Text),
+                track("a1", "Music", TrackKind::Audio),
+            ],
+            style: StylePack::default(),
+            captions: CaptionSettings::default(),
+            references: Vec::new(),
+            comments: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+impl Clip {
+    pub fn end(&self) -> Frame {
+        self.start + self.duration
+    }
+
+    pub fn contains(&self, frame: Frame) -> bool {
+        (self.start..self.end()).contains(&frame)
+    }
+
+    pub fn asset_id(&self) -> Option<&str> {
+        match &self.content {
+            ClipContent::Media { asset, .. } => Some(asset),
+            ClipContent::Text { .. } => None,
+        }
+    }
+}
+
+impl Project {
+    pub fn fresh_id(&mut self, prefix: &str) -> Id {
+        loop {
+            let id = format!("{prefix}{}", self.next_id);
+            self.next_id += 1;
+            let taken = self.assets.iter().any(|a| a.id == id)
+                || self.tracks.iter().any(|t| t.id == id || t.clips.iter().any(|c| c.id == id))
+                || self.references.iter().any(|r| r.id == id)
+                || self.comments.iter().any(|c| c.id == id);
+            if !taken {
+                return id;
+            }
+        }
+    }
+
+    pub fn asset(&self, id: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.id == id)
+    }
+
+    pub fn track(&self, id: &str) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn clip(&self, id: &str) -> Option<(&Track, &Clip)> {
+        self.tracks.iter().find_map(|t| t.clips.iter().find(|c| c.id == id).map(|c| (t, c)))
+    }
+
+    /// End of the last clip on any track.
+    pub fn duration(&self) -> Frame {
+        self.tracks.iter().flat_map(|t| &t.clips).map(Clip::end).max().unwrap_or(0)
+    }
+
+    pub fn seconds(&self, frame: Frame) -> f64 {
+        frame as f64 / f64::from(self.canvas.fps)
+    }
+
+    pub fn frames(&self, seconds: f64) -> Frame {
+        (seconds * f64::from(self.canvas.fps)).round() as Frame
+    }
+
+    /// Source seconds shown at timeline `frame` (not clamped to the clip).
+    pub fn source_time(&self, clip: &Clip, frame: Frame) -> Option<f64> {
+        match &clip.content {
+            ClipContent::Media { source_in, speed, .. } => {
+                Some(source_in + self.seconds(frame - clip.start) * f64::from(*speed))
+            }
+            ClipContent::Text { .. } => None,
+        }
+    }
+
+    /// The clip a comment made at `frame` is about: the topmost footage showing, else what's heard.
+    pub fn clip_at(&self, frame: Frame) -> Option<&Clip> {
+        let on = |kind| {
+            self.tracks
+                .iter()
+                .rev()
+                .filter(move |t| t.kind == kind && !t.hidden)
+                .find_map(|t| t.clips.iter().find(|c| c.contains(frame)))
+        };
+        on(TrackKind::Video).or_else(|| on(TrackKind::Audio))
+    }
+
+    /// Where a comment is now. If its footage was cut, the place it was written.
+    pub fn comment_frame(&self, comment: &Comment) -> Frame {
+        let followed = comment.asset.as_deref().and_then(|asset| {
+            self.tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.asset_id() == Some(asset))
+                .filter_map(|c| match &c.content {
+                    ClipContent::Media { source_in, speed, .. } => {
+                        let into = (comment.source - source_in) / f64::from(speed.max(0.01));
+                        Some(c.start + self.frames(into)).filter(|f| c.contains(*f))
+                    }
+                    ClipContent::Text { .. } => None,
+                })
+                .min_by_key(|f| (f - comment.at).abs())
+        });
+        followed.unwrap_or(comment.at).clamp(0, (self.duration() - 1).max(0))
+    }
+
+    pub fn open_comments(&self) -> impl Iterator<Item = &Comment> {
+        self.comments.iter().filter(|c| !c.done)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Writes atomically: a crash never leaves half a project behind.
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("aivideo.tmp");
+        std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}

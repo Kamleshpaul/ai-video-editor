@@ -1,6 +1,6 @@
 # Third-party notices
 
-T3 Video Editor is an independent project. It is not made or endorsed by T3 Tools Inc.
+AI Video Editor is an independent project. It is not made or endorsed by T3 Tools Inc.
 
 ## T3 Code
 

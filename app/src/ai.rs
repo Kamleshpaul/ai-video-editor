@@ -6,7 +6,7 @@ use crate::projects::Screen;
 use crate::state::AppState;
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
-use t3_video_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
+use ai_video_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
 
 /// Kept between launches.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

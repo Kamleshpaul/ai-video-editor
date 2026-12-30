@@ -4,8 +4,8 @@ use crate::scenes;
 use crate::state::{AppState, ChatRole, DropPlacement, TimelineDrag};
 use crate::views;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
-use t3_video_agent::AgentEvent;
-use t3_video_core::{EditCommand, Frame, Project};
+use ai_video_agent::AgentEvent;
+use ai_video_core::{EditCommand, Frame, Project};
 use std::path::PathBuf;
 
 fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
@@ -14,7 +14,7 @@ fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     let spec = AppSpec {
         setup: Some(|s: &mut AppState, w| s.setup_runtime(w)),
         poll: Some(|s: &mut AppState, secs, _| s.poll(secs)),
-        ..AppSpec::without_init("T3 Video Editor Test", (1360.0, 860.0), views::view)
+        ..AppSpec::without_init("AI Video Editor Test", (1360.0, 860.0), views::view)
     };
     App::new(spec)
         .with_state(state)
@@ -58,7 +58,7 @@ fn v1_duration(rt: &Runtime<AppState>) -> Frame {
 #[test]
 fn split_delete_trim_move_and_undo_through_history() {
     if !sample_project_ready() {
-        eprintln!("skipping edit engine test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping edit engine test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -127,7 +127,7 @@ fn split_delete_trim_move_and_undo_through_history() {
 #[test]
 fn transcript_cut_removes_spoken_words() {
     if !sample_project_ready() {
-        eprintln!("skipping transcript cut test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping transcript cut test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -232,7 +232,7 @@ fn lane_point_for_frame(rt: &Runtime<AppState>, lane_key: &str, frame: Frame) ->
 #[test]
 fn drag_asset_onto_v1_inserts_selects_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -278,7 +278,7 @@ fn drag_asset_onto_v1_inserts_selects_and_undoes() {
 #[test]
 fn drag_asset_onto_v2_shows_ghost_places_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset v2 test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset v2 test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -403,7 +403,7 @@ fn drag_asset_escape_cancels_without_editing() {
 #[test]
 fn plain_click_on_asset_still_appends_to_v1() {
     if !sample_project_ready() {
-        eprintln!("skipping plain click test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping plain click test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -423,7 +423,7 @@ fn plain_click_on_asset_still_appends_to_v1() {
 #[test]
 fn drag_clip_vertically_v1_to_v2_and_refuses_occupied_or_wrong_kind() {
     if !sample_project_ready() {
-        eprintln!("skipping clip drag test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping clip drag test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -535,7 +535,7 @@ fn finder_drop_on_lane_records_target_track_and_frame() {
 #[test]
 fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
     if !sample_project_ready() {
-        eprintln!("skipping occupied v2 asset drag test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping occupied v2 asset drag test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -579,7 +579,7 @@ fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
 #[test]
 fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
     if !sample_project_ready() {
-        eprintln!("skipping v2->v1 clip drag test while t3-video-core::edit::apply is still stubbed");
+        eprintln!("skipping v2->v1 clip drag test while ai-video-core::edit::apply is still stubbed");
         return;
     }
 
@@ -651,7 +651,7 @@ fn working_state() -> AppState {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("t3video-app-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("aivideo-app-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -666,7 +666,7 @@ fn a_new_project_never_takes_another_ones_file() {
     let first = s.claim_project_path("Same name");
     let second = s.claim_project_path("Same name");
     assert_ne!(first, second);
-    assert!(second.ends_with("Same name 2.t3video"), "{second:?}");
+    assert!(second.ends_with("Same name 2.aivideo"), "{second:?}");
 }
 
 #[test]
@@ -674,7 +674,7 @@ fn switching_projects_keeps_each_ones_work_apart() {
     use crate::jobs::JobEvent;
     use crate::projects::Screen;
     let dir = temp_dir("switch");
-    let (a, b) = (dir.join("a.t3video"), dir.join("b.t3video"));
+    let (a, b) = (dir.join("a.aivideo"), dir.join("b.aivideo"));
     let mut s = working_state();
     s.open_loaded_project(named("A"), a.clone());
     assert!(!s.autosave_dirty, "opening is not an edit");
@@ -720,7 +720,7 @@ fn switching_projects_keeps_each_ones_work_apart() {
 #[test]
 fn a_project_cannot_be_left_during_an_export() {
     let mut s = working_state();
-    s.open_loaded_project(named("A"), "/nowhere/a.t3video".into());
+    s.open_loaded_project(named("A"), "/nowhere/a.aivideo".into());
     s.export.phase = crate::state::ExportPhase::Running;
     s.new_project();
     assert_eq!(s.history.project().name, "A");
@@ -729,7 +729,7 @@ fn a_project_cannot_be_left_during_an_export() {
 
 #[test]
 fn the_model_choice_is_kept_and_always_named() {
-    use t3_video_agent::AgentKind;
+    use ai_video_agent::AgentKind;
     let mut s = working_state();
     s.settings.agent = Some(AgentKind::Claude);
     s.settings.model = Some("claude-sonnet-5-6".into());
@@ -911,7 +911,7 @@ fn comments_are_written_at_the_playhead_and_sent_together() {
 }
 
 /// The whole way through with a real agent, on a copy of a project whose footage has transcripts:
-/// `LIVE_PROJECT=copy.t3video LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
+/// `LIVE_PROJECT=copy.aivideo LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
 #[test]
 #[ignore = "uses a signed-in Claude account"]
 fn live_start_screen_then_comments() {
@@ -933,9 +933,9 @@ fn live_start_screen_then_comments() {
         println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
     };
     wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
-    s.choose_model(t3_video_agent::AgentKind::Claude, None);
+    s.choose_model(ai_video_agent::AgentKind::Claude, None);
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
-    s.choose_model(t3_video_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_model(ai_video_agent::AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
 
     s.brief.open = true;
@@ -947,7 +947,7 @@ fn live_start_screen_then_comments() {
     assert!(s.agent_busy);
     wait(&mut s, "edit", &|s| !s.agent_busy);
     let edited = s.history.project().clone();
-    edited.save(&path.with_file_name("live-edit.t3video")).unwrap();
+    edited.save(&path.with_file_name("live-edit.aivideo")).unwrap();
 
     for (at, text) in [(10, "Zoom in closer here"), (90, "Make the captions yellow from here on, whole video is fine")] {
         s.apply_edit("Comment", &[EditCommand::AddComment { at, text: text.into() }]).unwrap();
@@ -958,6 +958,6 @@ fn live_start_screen_then_comments() {
         println!("[{:?}] {}", m.role, m.text);
     }
     println!("{:.1} s long, {} open", s.history.project().seconds(s.history.project().duration()), s.open_comments().len());
-    s.history.project().save(&path.with_file_name("live-fixed.t3video")).unwrap();
+    s.history.project().save(&path.with_file_name("live-fixed.aivideo")).unwrap();
     assert!(s.open_comments().is_empty());
 }

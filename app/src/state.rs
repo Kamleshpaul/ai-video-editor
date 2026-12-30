@@ -9,16 +9,16 @@ use crate::jobs::{
     self, JobBridge, JobEvent, JobSender, Zone, load_recent_projects, record_recent_project, thumb_to_pixels,
 };
 use crate::surface;
-use crate::theme::t3video_theme;
-use crate::toolhost::{self, T3VideoToolHost};
+use crate::theme::aivideo_theme;
+use crate::toolhost::{self, AiVideoToolHost};
 use rune::{NativeSurface, Pixels, TextEdit, Waker};
 use rune_kit::KitTheme;
-use t3_video_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
-use t3_video_core::{
+use ai_video_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
+use ai_video_core::{
     AssetKind, Clip, ClipContent, EditCommand, EditOutcome, Fit, Frame, History, Id, Project,
     StylePack, TrackKind,
 };
-use t3_video_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
+use ai_video_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -475,7 +475,7 @@ impl AppState {
         let style_presets = std::panic::catch_unwind(StylePack::presets).unwrap_or_default();
         let (_, recent_projects) = load_recent_projects();
         Self {
-            theme: t3video_theme(),
+            theme: aivideo_theme(),
             history: History::new(project),
             project_path: None,
             recent_projects,
@@ -597,7 +597,7 @@ impl AppState {
         }
 
         // Start MCP ToolServer safely.
-        let host = Arc::new(T3VideoToolHost::new(sender.clone()));
+        let host = Arc::new(AiVideoToolHost::new(sender.clone()));
         if let Ok(Ok(server)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ToolServer::start(host)
         })) {
@@ -615,7 +615,7 @@ impl AppState {
         if !pending.is_empty() {
             let (proj_files, media_files): (Vec<_>, Vec<_>) = pending
                 .into_iter()
-                .partition(|p| p.extension().and_then(|e| e.to_str()) == Some("t3video"));
+                .partition(|p| p.extension().and_then(|e| e.to_str()) == Some("aivideo"));
             if let Some(p) = proj_files.first() {
                 jobs::spawn_load_project(sender.clone(), p.clone());
             } else {
@@ -935,7 +935,7 @@ impl AppState {
     }
 
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
-        let is_project = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("t3video"));
+        let is_project = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("aivideo"));
         if let Some(project) = paths.iter().find(|p| is_project(p)) {
             self.open_project_file(project.clone());
             return;
@@ -1126,10 +1126,10 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
-        let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("t3-video-editor"));
+        let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ai-video-editor"));
         // Tests run in a binary of their own, which has no `mcp` command.
         #[cfg(test)]
-        let mcp_exe = mcp_exe.ancestors().nth(2).unwrap_or(&mcp_exe).join("t3-video-editor");
+        let mcp_exe = mcp_exe.ancestors().nth(2).unwrap_or(&mcp_exe).join("ai-video-editor");
         let cwd = jobs::support_dir().join("agent");
         let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
@@ -1184,7 +1184,7 @@ impl AppState {
         if self.transcription_progress.is_empty() {
             return None;
         }
-        if t3_video_media::awaiting_speech_permission() {
+        if ai_video_media::awaiting_speech_permission() {
             return Some("Allow speech recognition to get captions".into());
         }
         let left = self.transcription_progress.len();
@@ -1520,7 +1520,7 @@ impl AppState {
                     toolhost::handle_tool_call(self, req);
                 } else {
                     // A stopped turn's last words, perhaps about a project that is no longer open.
-                    let _ = req.reply_tx.send(t3_video_agent::ToolReply::error("This edit was stopped."));
+                    let _ = req.reply_tx.send(ai_video_agent::ToolReply::error("This edit was stopped."));
                 }
             }
             JobEvent::ProjectsListed(cards) => {

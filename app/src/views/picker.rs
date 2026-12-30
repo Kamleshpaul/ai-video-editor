@@ -3,16 +3,16 @@
 
 use crate::ai::{PickerGroup, PickerRow, PickerTab};
 use crate::state::AppState;
-use crate::theme::{T3VideoTokens, brands, icons, mono_style};
+use crate::theme::{AiVideoTokens, brands, icons, mono_style};
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner, TextInput};
-use t3_video_agent::AgentKind;
+use ai_video_agent::AgentKind;
 
 pub const SEARCH_KEY: &str = "model-search";
 const LABEL: TextStyle = TextStyle::new(13.0, 450.0);
 const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
 
-pub fn brand(kind: AgentKind, size: f32, t: T3VideoTokens) -> El {
+pub fn brand(kind: AgentKind, size: f32, t: AiVideoTokens) -> El {
     let (mark, color): (&'static Icon, Color) = match kind {
         AgentKind::Claude => (&brands::CLAUDE, Color::srgb(0xd97757)),
         AgentKind::Codex => (&brands::OPENAI, t.text_primary),
@@ -26,7 +26,7 @@ pub fn brand(kind: AgentKind, size: f32, t: T3VideoTokens) -> El {
 }
 
 /// The button that opens the picker, always naming the model, version and effort in use.
-pub fn trigger(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) -> El {
+pub fn trigger(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
     let label = s.current_model_label();
     let mut button = row()
         .key("agent-picker-trigger")
@@ -77,7 +77,7 @@ pub fn trigger(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) 
     button
 }
 
-fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn menu(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let (groups, more) = s.picker_groups();
     let mut list = col()
         .key("picker-models")
@@ -184,7 +184,7 @@ fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
 }
 
 /// Favourites, then every AI that can be used.
-fn rail(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn rail(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let button = |key: String, label: &'static str, tab: PickerTab, mark: El| {
         let active = s.picker.tab == tab && s.picker.search.text.trim().is_empty();
         row()
@@ -223,7 +223,7 @@ fn rail(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
 }
 
 /// "Claude Code 2.1.358 … Claude Pro": whose models follow, and which account pays for them.
-fn group_header(group: &PickerGroup<'_>, t: T3VideoTokens) -> El {
+fn group_header(group: &PickerGroup<'_>, t: AiVideoTokens) -> El {
     let agent = group.agent;
     let version = agent.version.as_deref().and_then(|v| v.split_whitespace().find(|w| w.contains('.')));
     // A provider's own name doesn't say which app it comes through.
@@ -247,7 +247,7 @@ fn group_header(group: &PickerGroup<'_>, t: T3VideoTokens) -> El {
     header
 }
 
-fn star(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
+fn star(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: AiVideoTokens) -> El {
     let (kind, id) = (item.agent.kind, item.model_id().unwrap_or_default());
     let starred = s.is_favorite(kind, &id);
     el().key(format!("picker-star-{index}"))
@@ -265,7 +265,7 @@ fn star(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoToke
         })
 }
 
-fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
+fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: AiVideoTokens) -> El {
     let kind = item.agent.kind;
     let id = item.model_id();
     let label = item.label();
@@ -291,7 +291,7 @@ fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3Vide
 }
 
 /// The model in use, with its effort as a row of steps filled up to the chosen one.
-fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: T3VideoTokens) -> El {
+fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: AiVideoTokens) -> El {
     let efforts = item.model.map_or(&[][..], |m| &m.efforts);
     let chosen = efforts.iter().position(|e| s.settings.effort.as_deref() == Some(e.id.as_str()));
     let mut card = col()

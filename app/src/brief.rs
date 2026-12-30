@@ -6,7 +6,7 @@ use crate::projects::Screen;
 use crate::state::AppState;
 use rune::TextEdit;
 use std::path::PathBuf;
-use t3_video_core::{AssetKind, EditCommand, StylePack};
+use ai_video_core::{AssetKind, EditCommand, StylePack};
 
 /// A way of editing, not only a look: `look` names the built-in style pack it is drawn with, and
 /// `direction` tells the agent how to cut.

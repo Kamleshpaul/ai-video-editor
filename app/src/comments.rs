@@ -2,7 +2,7 @@
 
 use crate::state::{AppState, format_tc};
 use rune::{TextEdit, Tx};
-use t3_video_core::{Comment, EditCommand, Frame, Id};
+use ai_video_core::{Comment, EditCommand, Frame, Id};
 
 pub const INPUT_KEY: &str = "comment-input";
 

@@ -213,7 +213,7 @@ pub fn open_zone_dialog(zone: Zone, folder: bool, tx: &mut Tx) {
 
 pub fn open_project_dialog(tx: &mut Tx) {
     let mut opts = rune::FileDialogOptions::new()
-        .filter("T3 Video Editor Project", &["t3video"]);
+        .filter("AI Video Editor Project", &["aivideo"]);
     opts.title = "Open project".into();
     tx.open_file(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(path)) = res {

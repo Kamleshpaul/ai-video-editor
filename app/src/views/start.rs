@@ -3,16 +3,16 @@
 use crate::brief::{LENGTHS, RECIPES, Recipe};
 use crate::jobs::Zone;
 use crate::state::{AppState, AspectPreset, format_secs};
-use crate::theme::{T3VideoTokens, icons};
+use crate::theme::{AiVideoTokens, icons};
 use rune::{Align, Color, El, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextArea};
-use t3_video_core::{AssetKind, EditCommand};
+use ai_video_core::{AssetKind, EditCommand};
 
 const WIDTH: f32 = 900.0;
 const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
 const HEADING: TextStyle = TextStyle::new(13.0, 600.0);
 
-pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) -> El {
+pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
     let page = col()
         .w_full()
         .max_w(WIDTH + 48.0)
@@ -49,7 +49,7 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) -> 
         .child(footer(s, k, t, overlays))
 }
 
-fn section(title: &'static str, note: &'static str, t: T3VideoTokens) -> El {
+fn section(title: &'static str, note: &'static str, t: AiVideoTokens) -> El {
     row()
         .gap(8.0)
         .center_y()
@@ -57,7 +57,7 @@ fn section(title: &'static str, note: &'static str, t: T3VideoTokens) -> El {
         .child(text(note).font(SMALL).color(t.text_muted))
 }
 
-fn footage(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn footage(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let mut tiles = Vec::new();
     for a in &s.history.project().assets {
         let tag = if s.is_broll_asset(&a.id) {
@@ -77,7 +77,7 @@ fn footage(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .grow(3.0)
 }
 
-fn references(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn references(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let mut tiles = Vec::new();
     for r in &s.history.project().references {
         let name = r.path.as_ref().and_then(|p| p.file_name()).map_or(r.note.clone(), |n| n.to_string_lossy().into());
@@ -106,7 +106,7 @@ fn zone(
     note: &'static str,
     tiles: Vec<El>,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
 ) -> El {
     let over = s.brief.hover == Some(zone);
     let name = if zone == Zone::References { "references" } else { "footage" };
@@ -182,7 +182,7 @@ fn tile(
     poster: Option<&Pixels>,
     remove: EditCommand,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
 ) -> El {
     let mut picture = el().w_full().h(58.0).radius(6.0).clip_rounded(6.0).fill(k.c.layer_03).center();
     picture = match poster {
@@ -221,7 +221,7 @@ fn tile(
         .child(text(name.to_string()).font(TextStyle::new(10.5, 400.0)).color(t.text_secondary).truncate())
 }
 
-fn styles(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn styles(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let note = if s.history.project().references.is_empty() {
         "Or leave it to the AI"
     } else {
@@ -238,7 +238,7 @@ fn styles(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
     col().w_full().gap(10.0).child(section("Style", note, t)).child(grid)
 }
 
-fn style_card(s: &AppState, index: usize, recipe: &Recipe, k: &Kit, t: T3VideoTokens) -> El {
+fn style_card(s: &AppState, index: usize, recipe: &Recipe, k: &Kit, t: AiVideoTokens) -> El {
     let active = s.brief.recipe == Some(index);
     let mut sample = row().w_full().h(56.0).gap(5.0).center().fill(Color::srgb(0x17181c));
     if let Some(pack) = s.recipe_look(recipe) {
@@ -278,7 +278,7 @@ fn style_card(s: &AppState, index: usize, recipe: &Recipe, k: &Kit, t: T3VideoTo
         )
 }
 
-fn details(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let chip = |key: String, label: String, active: bool| {
         row()
             .key(key)
@@ -336,7 +336,7 @@ fn details(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .child(col().w_full().gap(10.0).child(section("Tell the AI more", "Optional, in any language", t)).child(about))
 }
 
-fn footer(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) -> El {
+fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
     let mut right = row().gap(8.0).center_y();
     if !s.is_empty() {
         right = right.child(

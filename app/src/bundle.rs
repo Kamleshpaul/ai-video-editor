@@ -1,5 +1,5 @@
-//! Builds `dist/T3 Video Editor.app`, makes its icon from `assets/icon.png`, writes `Info.plist`,
-//! and ad-hoc signs the bundle so macOS speech recognition and `.t3video` document opening work.
+//! Builds `dist/AI Video Editor.app`, makes its icon from `assets/icon.png`, writes `Info.plist`,
+//! and ad-hoc signs the bundle so macOS speech recognition and `.aivideo` document opening work.
 
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -16,17 +16,17 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>T3 Video Editor</string>
+    <string>AI Video Editor</string>
     <key>CFBundleExecutable</key>
-    <string>t3-video-editor</string>
+    <string>ai-video-editor</string>
     <key>CFBundleIconFile</key>
-    <string>T3 Video Editor</string>
+    <string>AI Video Editor</string>
     <key>CFBundleIdentifier</key>
-    <string>app.t3videoeditor.editor</string>
+    <string>app.aivideoeditor.editor</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>T3 Video Editor</string>
+    <string>AI Video Editor</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -40,23 +40,23 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>T3 Video Editor transcribes spoken words in your clips so captions follow every cut and you can edit video by editing text.</string>
+    <string>AI Video Editor transcribes spoken words in your clips so captions follow every cut and you can edit video by editing text.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>T3 Video Editor Project</string>
+            <string>AI Video Editor Project</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>CFBundleTypeExtensions</key>
             <array>
-                <string>t3video</string>
+                <string>aivideo</string>
             </array>
             <key>LSItemContentTypes</key>
             <array>
-                <string>app.t3videoeditor.project</string>
+                <string>app.aivideoeditor.project</string>
             </array>
         </dict>
     </array>
@@ -64,9 +64,9 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
-            <string>app.t3videoeditor.project</string>
+            <string>app.aivideoeditor.project</string>
             <key>UTTypeDescription</key>
-            <string>T3 Video Editor Project</string>
+            <string>AI Video Editor Project</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.json</string>
@@ -76,7 +76,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>t3video</string>
+                    <string>aivideo</string>
                 </array>
             </dict>
         </dict>
@@ -96,7 +96,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     let dist = out_dir
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("dist"));
-    let app = dist.join("T3 Video Editor.app");
+    let app = dist.join("AI Video Editor.app");
     let contents = app.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
@@ -107,7 +107,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     fs::create_dir_all(&macos).context("create MacOS dir")?;
     fs::create_dir_all(&resources).context("create Resources dir")?;
 
-    let dst_exe = macos.join("t3-video-editor");
+    let dst_exe = macos.join("ai-video-editor");
     fs::copy(&exe, &dst_exe)
         .with_context(|| format!("copy {} to {}", exe.display(), dst_exe.display()))?;
     #[cfg(unix)]
@@ -124,7 +124,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     )
     .context("write Info.plist")?;
 
-    let iconset = dist.join("T3 Video Editor.iconset");
+    let iconset = dist.join("AI Video Editor.iconset");
     if iconset.exists() {
         let _ = fs::remove_dir_all(&iconset);
     }
@@ -161,7 +161,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     }
     let _ = fs::remove_file(&source);
 
-    let icns = resources.join("T3 Video Editor.icns");
+    let icns = resources.join("AI Video Editor.icns");
     let status = Command::new("iconutil")
         .args(["-c", "icns"])
         .arg(&iconset)

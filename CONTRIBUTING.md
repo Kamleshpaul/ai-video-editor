@@ -8,10 +8,10 @@ You need a Mac with macOS 14 or later, Xcode's command line tools (`xcode-select
 [Rust](https://rustup.rs) 1.99 or later.
 
 ```sh
-git clone https://github.com/Kamleshpaul/t3video.git
-cd t3video
-cargo run --release -p t3-video-editor -- bundle --out dist
-open "dist/T3 Video Editor.app"
+git clone https://github.com/Kamleshpaul/ai-video-editor.git
+cd ai-video-editor
+cargo run --release -p ai-video-editor -- bundle --out dist
+open "dist/AI Video Editor.app"
 ```
 
 The first build takes a while.
@@ -20,9 +20,9 @@ The first build takes a while.
 
 | Folder | What it does |
 | --- | --- |
-| `crates/t3-video-core` | Projects, edits, undo, captions and styles |
-| `crates/t3-video-media` | Reading, previewing and exporting video, and speech recognition |
-| `crates/t3-video-agent` | Finding AI apps and talking to them |
+| `crates/ai-video-core` | Projects, edits, undo, captions and styles |
+| `crates/ai-video-media` | Reading, previewing and exporting video, and speech recognition |
+| `crates/ai-video-agent` | Finding AI apps and talking to them |
 | `app` | The window and the command line |
 
 [AGENTS.md](AGENTS.md) has the rules for the code. The main ones:

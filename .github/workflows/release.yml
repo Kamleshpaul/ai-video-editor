@@ -38,16 +38,16 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo run --release -p t3-video-editor -- bundle --out dist
+        run: cargo run --release -p ai-video-editor -- bundle --out dist
       - name: Check and zip
         run: |
-          app="dist/T3 Video Editor.app"
+          app="dist/AI Video Editor.app"
           codesign --verify --deep --strict "$app"
           built="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
           test "$built" = "${VERSION%%-*}"
           cd dist
-          zip="T3-Video-Editor-$VERSION-mac-arm64.zip"
-          ditto -c -k --keepParent "T3 Video Editor.app" "$zip"
+          zip="AI-Video-Editor-$VERSION-mac-arm64.zip"
+          ditto -c -k --keepParent "AI Video Editor.app" "$zip"
           shasum -a 256 "$zip" > "$zip.sha256"
       - name: Attach to the release
         env:

@@ -3,6 +3,65 @@
 version = 4
 
 [[package]]
+name = "ai-video-agent"
+version = "0.1.0"
+dependencies = [
+ "ai-video-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "ai-video-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "ai-video-editor"
+version = "0.1.0"
+dependencies = [
+ "ai-video-agent",
+ "ai-video-core",
+ "ai-video-media",
+ "anyhow",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ai-video-media"
+version = "0.1.0"
+dependencies = [
+ "ai-video-core",
+ "block2",
+ "dispatch2",
+ "objc2",
+ "objc2-av-foundation",
+ "objc2-avf-audio",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image",
+ "objc2-core-media",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-speech",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1281,65 +1340,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "t3-video-agent"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "t3-video-core",
- "thiserror",
-]
-
-[[package]]
-name = "t3-video-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "t3-video-editor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "objc2-core-foundation",
- "objc2-core-video",
- "rune",
- "rune-kit",
- "serde",
- "serde_json",
- "t3-video-agent",
- "t3-video-core",
- "t3-video-media",
-]
-
-[[package]]
-name = "t3-video-media"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "objc2",
- "objc2-av-foundation",
- "objc2-avf-audio",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image",
- "objc2-core-media",
- "objc2-core-text",
- "objc2-core-video",
- "objc2-foundation",
- "objc2-image-io",
- "objc2-speech",
- "serde",
- "serde_json",
- "t3-video-core",
- "thiserror",
 ]
 
 [[package]]

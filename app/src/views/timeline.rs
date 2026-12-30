@@ -5,14 +5,14 @@ use crate::state::{
     AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
     TimelineFileDropPreview, format_secs,
 };
-use crate::theme::{T3VideoTokens, icons, mono_style};
+use crate::theme::{AiVideoTokens, icons, mono_style};
 use rune::{
     Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
     Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
 };
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
-use t3_video_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind};
+use ai_video_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind};
 use std::path::Path;
 
 const HEADER_W: f32 = 138.0;
@@ -27,7 +27,7 @@ pub fn view(
     s: &AppState,
     cx: &mut Cx<AppState>,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     height: f32,
 ) -> El {
     let lanes_w = cx
@@ -54,7 +54,7 @@ pub fn view(
         .child(body)
 }
 
-fn media_strip(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let p = s.history.project();
 
     let add_btn = row()
@@ -216,7 +216,7 @@ fn media_strip(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .child(items)
 }
 
-fn timeline_toolbar(s: &AppState, k: &Kit, t: T3VideoTokens, compact_h: bool) -> El {
+fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) -> El {
     let split_btn = row()
         .key("tl-split-btn")
         .role("button")
@@ -363,7 +363,7 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: T3VideoTokens, compact_h: bool) ->
         )
 }
 
-fn timeline_body(s: &AppState, k: &Kit, t: T3VideoTokens, lanes_w: f32) -> El {
+fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
     let p = s.history.project();
     let fps = f64::from(p.canvas.fps.max(1));
     let ppf = s.zoom_ppf;
@@ -542,7 +542,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: T3VideoTokens, lanes_w: f32) -> El {
         .child(lanes_viewport)
 }
 
-fn track_header(track: &Track, k: &Kit, t: T3VideoTokens) -> El {
+fn track_header(track: &Track, k: &Kit, t: AiVideoTokens) -> El {
     let h = track_height(track.kind);
     let tid_mute = track.id.clone();
     let tid_lock = track.id.clone();
@@ -630,7 +630,7 @@ fn track_header(track: &Track, k: &Kit, t: T3VideoTokens) -> El {
         .child(toggles)
 }
 
-fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: T3VideoTokens) -> El {
+fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: AiVideoTokens) -> El {
     let h = track_height(track.kind);
     let tid_accept = track.id.clone();
     let tid_hover = track.id.clone();
@@ -771,7 +771,7 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: T3VideoToke
     lane
 }
 
-fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: T3VideoTokens) -> El {
+fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTokens) -> El {
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
     let x = frame_to_x(clip.start as f64, scroll, ppf);
@@ -1004,7 +1004,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: T3VideoTo
     box_el
 }
 
-fn captions_lane(s: &AppState, lane_w: f32, t: T3VideoTokens) -> El {
+fn captions_lane(s: &AppState, lane_w: f32, t: AiVideoTokens) -> El {
     let p = s.history.project();
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
@@ -1021,7 +1021,7 @@ fn captions_lane(s: &AppState, lane_w: f32, t: T3VideoTokens) -> El {
 
     // Derive cue chunks safely (falls back to transcript grouping if core cue helper is still stubbed).
     let cues = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        t3_video_core::captions::caption_cues(p)
+        ai_video_core::captions::caption_cues(p)
     }))
     .unwrap_or_default();
 
@@ -1093,7 +1093,7 @@ fn active_drop_placement(s: &AppState) -> Option<&DropPlacement> {
     }
 }
 
-fn lane_drop_highlight(s: &AppState, track_id: &str, t: T3VideoTokens) -> (Color, Option<Color>) {
+fn lane_drop_highlight(s: &AppState, track_id: &str, t: AiVideoTokens) -> (Color, Option<Color>) {
     if let Some(fp) = &s.file_drop_preview
         && fp.track_id == track_id
     {
@@ -1662,7 +1662,7 @@ fn v1_packed_order_unchanged(project: &Project, clip_id: &str, start: Frame) -> 
     insert_idx == orig_idx
 }
 
-fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: T3VideoTokens) -> El {
+fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: AiVideoTokens) -> El {
     let p = s.history.project();
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
@@ -1914,7 +1914,7 @@ fn drag_preview_asset_el(
     kind: AssetKind,
     name: &str,
     dur_text: &str,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
 ) -> El {
     let thumb = if let Some(px) = s.asset_posters.get(asset_id) {
         el().size(34.0, 22.0)
@@ -1971,7 +1971,7 @@ fn drag_preview_asset_el(
         )
 }
 
-fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: T3VideoTokens) -> El {
+fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: AiVideoTokens) -> El {
     let kind_icon = match kind {
         TrackKind::Video => &icons::FILM,
         TrackKind::Audio => &icons::MUSIC,

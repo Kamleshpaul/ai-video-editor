@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="T3 Video Editor icon">
+  <img src="assets/icon.png" width="128" alt="AI Video Editor icon">
 </p>
 
-<h1 align="center">T3 Video Editor</h1>
+<h1 align="center">AI Video Editor</h1>
 
 <p align="center">
   A video editor for Mac that you talk to.<br>
@@ -27,8 +27,8 @@
 
 You need a Mac with Apple silicon and macOS 14 or later.
 
-1. Download the zip from [Releases](https://github.com/Kamleshpaul/t3video/releases) and open it.
-2. Move T3 Video Editor to your Applications folder and open it.
+1. Download the zip from [Releases](https://github.com/Kamleshpaul/ai-video-editor/releases) and open it.
+2. Move AI Video Editor to your Applications folder and open it.
 3. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
    Privacy & Security, and press "Open Anyway".
 
@@ -37,10 +37,10 @@ You need a Mac with Apple silicon and macOS 14 or later.
 You need Xcode's command line tools and [Rust](https://rustup.rs) 1.99 or later.
 
 ```sh
-git clone https://github.com/Kamleshpaul/t3video.git
-cd t3video
-cargo run --release -p t3-video-editor -- bundle --out dist
-open "dist/T3 Video Editor.app"
+git clone https://github.com/Kamleshpaul/ai-video-editor.git
+cd ai-video-editor
+cargo run --release -p ai-video-editor -- bundle --out dist
+open "dist/AI Video Editor.app"
 ```
 
 Open the app, not the bare binary: macOS only gives speech recognition to an app.
@@ -62,7 +62,7 @@ Everything an agent does is a normal edit, so you can undo it or adjust it by ha
 
 ## Agents
 
-T3 Video Editor uses the agent CLIs already installed and signed in on your Mac: Claude Code, Codex,
+AI Video Editor uses the agent CLIs already installed and signed in on your Mac: Claude Code, Codex,
 OpenCode, Antigravity, Gemini, Cursor and Copilot. Agents get the app's editing tools for the open
 project.
 
@@ -72,14 +72,14 @@ Press it to change them.
 ## Command line
 
 ```sh
-t3-video-editor new reel.t3video talk.mp4 broll.mp4 music.m4a
-t3-video-editor prompt reel.t3video "make a 20 second reel with captions" --agent claude --model sonnet --effort low
-t3-video-editor frame reel.t3video --at 3 -o still.png
-t3-video-editor export reel.t3video -o reel.mp4 --size 1080
+ai-video-editor new reel.aivideo talk.mp4 broll.mp4 music.m4a
+ai-video-editor prompt reel.aivideo "make a 20 second reel with captions" --agent claude --model sonnet --effort low
+ai-video-editor frame reel.aivideo --at 3 -o still.png
+ai-video-editor export reel.aivideo -o reel.mp4 --size 1080
 ```
 
-Run `t3-video-editor help` for the rest. In the installed app it is at
-`/Applications/T3 Video Editor.app/Contents/MacOS/t3-video-editor`.
+Run `ai-video-editor help` for the rest. In the installed app it is at
+`/Applications/AI Video Editor.app/Contents/MacOS/ai-video-editor`.
 
 ## Contributing
 
@@ -90,4 +90,4 @@ web view.
 ## Licence
 
 [MIT](LICENSE). Some AI app logos come from [T3 Code](https://github.com/pingdotgg/t3code); see
-[third-party notices](THIRD_PARTY_NOTICES.md). This is not an official T3 product.
+[third-party notices](THIRD_PARTY_NOTICES.md).

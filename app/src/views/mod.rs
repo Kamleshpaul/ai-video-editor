@@ -15,13 +15,13 @@ pub mod welcome;
 
 use crate::projects::Screen;
 use crate::state::{AppState, ContextMenuKind};
-use crate::theme::T3VideoTokens;
+use crate::theme::AiVideoTokens;
 use rune::{Color, Cx, Drag, El, Tx, col, el, row, text};
 use rune_kit::{Kit, KitCx, Toast, ToastRegion};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
-    let t = T3VideoTokens::for_scheme(dark);
+    let t = AiVideoTokens::for_scheme(dark);
     let chrome = cx.chrome_insets();
 
     cx.with_kit(&s.theme, |cx| {
@@ -104,7 +104,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         }
 
         let root = col()
-            .key("t3video-root")
+            .key("aivideo-root")
             .w_full()
             .h_full()
             .fill(t.surface_canvas)
@@ -127,10 +127,10 @@ fn editor_shell(
     s: &AppState,
     cx: &mut Cx<AppState>,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     overlays: &mut Vec<El>,
 ) -> El {
-    let win_size = cx.layout_size("t3video-root").unwrap_or([1360.0, 860.0]);
+    let win_size = cx.layout_size("aivideo-root").unwrap_or([1360.0, 860.0]);
     let narrow = win_size[0] < 1120.0;
 
     let agent_w = if narrow {
@@ -189,7 +189,7 @@ fn editor_shell(
         .child(bottom)
 }
 
-pub fn h_rule(key: &str, t: T3VideoTokens) -> El {
+pub fn h_rule(key: &str, t: AiVideoTokens) -> El {
     el().key(key)
         .w_full()
         .h(1.0)
@@ -197,7 +197,7 @@ pub fn h_rule(key: &str, t: T3VideoTokens) -> El {
         .a11y_hidden()
 }
 
-pub fn v_rule(key: &str, t: T3VideoTokens) -> El {
+pub fn v_rule(key: &str, t: AiVideoTokens) -> El {
     el().key(key)
         .w(1.0)
         .h_full()
@@ -207,7 +207,7 @@ pub fn v_rule(key: &str, t: T3VideoTokens) -> El {
 
 fn v_resize_handle(
     key: &'static str,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     on_dx: fn(&mut AppState, f32),
 ) -> El {
     el().key(key)
@@ -226,7 +226,7 @@ fn v_resize_handle(
 
 fn h_resize_handle(
     key: &'static str,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     on_dy: fn(&mut AppState, f32),
 ) -> El {
     el().key(key)
@@ -246,7 +246,7 @@ fn h_resize_handle(
 fn context_menu_overlay(
     menu: &crate::state::ContextMenuState,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
 ) -> El {
     let dismiss = el()
         .key("ctx-menu-dismiss")
@@ -308,7 +308,7 @@ fn context_menu_overlay(
                 .child(ctx_item("Add title", "", k, t, move |st, _| {
                     let _ = st.apply_edit(
                         "Add title",
-                        &[t3_video_core::EditCommand::AddText {
+                        &[ai_video_core::EditCommand::AddText {
                             text: "New title".into(),
                             at: f,
                             duration: 90,
@@ -337,7 +337,7 @@ fn ctx_item(
     label: &'static str,
     shortcut: &'static str,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut r = row()

@@ -6,9 +6,9 @@ use rune::{Pixels, TextEdit};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use t3_video_agent::AgentKind;
-use t3_video_core::{AssetKind, History, Project};
-use t3_video_media::CancelToken;
+use ai_video_agent::AgentKind;
+use ai_video_core::{AssetKind, History, Project};
+use ai_video_media::CancelToken;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -42,7 +42,7 @@ impl AppState {
         let first = jobs::default_project_path(name);
         let stem = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let path = std::iter::once(first.clone())
-            .chain((2..).map(|n| first.with_file_name(format!("{stem} {n}.t3video"))))
+            .chain((2..).map(|n| first.with_file_name(format!("{stem} {n}.aivideo"))))
             .find(|p| !self.shelf.claimed.contains(p) && !p.exists())
             .unwrap_or(first);
         self.shelf.claimed.insert(path.clone());

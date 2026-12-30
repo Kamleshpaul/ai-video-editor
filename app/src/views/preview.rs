@@ -3,12 +3,12 @@
 //! optional safe-area guides, and transport controls underneath.
 
 use crate::state::{AppState, PreviewDrag, format_tc};
-use crate::theme::{T3VideoTokens, icons, mono_medium, mono_style};
+use crate::theme::{AiVideoTokens, icons, mono_medium, mono_style};
 use rune::{Color, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
-use t3_video_core::{ClipContent, EditCommand, Rgba};
+use ai_video_core::{ClipContent, EditCommand, Rgba};
 
-pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let proj = s.history.project();
     let ratio = (proj.canvas.width.max(1) as f32) / (proj.canvas.height.max(1) as f32);
 
@@ -196,10 +196,10 @@ fn scene_overlays(s: &AppState) -> El {
             };
             let is_hi = i == active_idx;
             let mut chip = el().px(if is_hi { 4.0 } else { 0.0 }).py(1.0).radius(4.0);
-            if is_hi && p.style.caption.highlight == t3_video_core::Highlight::Box {
+            if is_hi && p.style.caption.highlight == ai_video_core::Highlight::Box {
                 chip = chip.fill(hi);
             }
-            let c = if is_hi && p.style.caption.highlight == t3_video_core::Highlight::Box {
+            let c = if is_hi && p.style.caption.highlight == ai_video_core::Highlight::Box {
                 Color::BLACK
             } else if is_hi {
                 hi
@@ -239,7 +239,7 @@ fn scene_overlays(s: &AppState) -> El {
     layer
 }
 
-fn safe_area_overlay(t: T3VideoTokens) -> El {
+fn safe_area_overlay(t: AiVideoTokens) -> El {
     el().key("safe-area-guides")
         .absolute(0.0, 0.0)
         .w_full()
@@ -266,7 +266,7 @@ fn safe_area_overlay(t: T3VideoTokens) -> El {
         )
 }
 
-fn selection_gizmo(s: &AppState, clip_id: String, t: T3VideoTokens) -> El {
+fn selection_gizmo(s: &AppState, clip_id: String, t: AiVideoTokens) -> El {
     let Some((_, clip)) = s.history.project().clip(&clip_id) else {
         return el();
     };
@@ -394,7 +394,7 @@ fn handle_clip_transform_drag(
     }
 }
 
-fn transport_bar(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+fn transport_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let p = s.history.project();
     let fps = p.canvas.fps;
     let total = p.duration();

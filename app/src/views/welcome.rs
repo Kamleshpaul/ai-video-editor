@@ -4,12 +4,12 @@ use super::picker::brand;
 use crate::jobs;
 use crate::projects::Screen;
 use crate::state::AppState;
-use crate::theme::{T3VideoTokens, icons};
+use crate::theme::{AiVideoTokens, icons};
 use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
-use t3_video_agent::AgentInfo;
+use ai_video_agent::AgentInfo;
 
-pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let mut list = col().w_full().gap(6.0);
     if s.detected_agents.is_empty() {
         list = list.child(
@@ -90,7 +90,7 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .child(el().grow(1.0))
 }
 
-fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: T3VideoTokens) -> El {
+fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: AiVideoTokens) -> El {
     let kind = agent.kind;
     let installed = agent.path.is_some();
     let using = !s.settings.by_hand && s.settings.welcomed && s.settings.agent == Some(kind) && agent.ready();

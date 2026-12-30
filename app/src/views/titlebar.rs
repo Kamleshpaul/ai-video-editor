@@ -3,17 +3,17 @@
 
 use crate::projects::Screen;
 use crate::state::{AppState, AspectPreset};
-use crate::theme::{T3VideoTokens, icons};
+use crate::theme::{AiVideoTokens, icons};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
-use t3_video_core::EditCommand;
+use ai_video_core::EditCommand;
 
 pub const TITLEBAR_H: f32 = 42.0;
 
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     leading_inset: f32,
     overlays: &mut Vec<El>,
 ) -> El {
@@ -30,7 +30,7 @@ pub fn view(
             .center_y()
             .fill(t.surface_chrome)
             .window_drag()
-            .child(text("T3 Video Editor").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary));
+            .child(text("AI Video Editor").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary));
     }
 
     let proj = s.history.project();
@@ -385,7 +385,7 @@ fn menu_row(
     label: &'static str,
     shortcut: &'static str,
     k: &Kit,
-    t: T3VideoTokens,
+    t: AiVideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     row()
