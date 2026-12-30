@@ -17,6 +17,7 @@
 
 - **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Gemini and others.
 - **Copy a look you like.** Drop in reference videos, or pick one of eight ready-made styles.
+- **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.
 - **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
 - **Stay in control.** There's a full timeline, and everything the AI does can be undone.
 - **Export for Reels, Shorts and TikTok.**
@@ -54,11 +55,14 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
    their captions and colours. Or pick one of the ready-made styles.
 4. Choose a length and shape, and press "Edit my video". Allow speech recognition when macOS asks:
    captions and "Remove pauses" need it.
-5. Watch it. Pause anywhere and press C to leave a comment. Add as many as you like, then press
+5. If the AI asks something, press an option, type your own answer, or press "You decide".
+6. Watch it. Pause anywhere and press C to leave a comment. Add as many as you like, then press
    "Fix all".
-6. Press Export.
+7. Drag a title in the preview to move it, or its corner to resize it.
+8. Press Export.
 
-Everything an agent does is a normal edit, so you can undo it or adjust it by hand.
+Everything an agent does is a normal edit, so you can undo it or adjust it by hand. Each project keeps
+its conversation for the next time you open it.
 
 ## Agents
 

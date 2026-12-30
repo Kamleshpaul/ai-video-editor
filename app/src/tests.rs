@@ -853,7 +853,7 @@ fn a_dropped_folder_is_sorted_by_what_its_folders_are_called() {
 
 #[test]
 fn the_start_screen_becomes_one_message() {
-    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "start").unwrap().1);
+    let mut rt = test_runtime(scene("start"));
     rt.frame(0.016);
     assert!(rt.state.starting());
     rt.click("start-style-2");
@@ -878,7 +878,7 @@ fn the_start_screen_becomes_one_message() {
 
 #[test]
 fn choosing_a_language_writes_the_captions_again() {
-    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "start").unwrap().1);
+    let mut rt = test_runtime(scene("start"));
     rt.frame(0.016);
     let running = rt.state.track_transcription();
     rt.click("start-language-hi-IN");
@@ -976,4 +976,275 @@ fn live_start_screen_then_comments() {
     println!("{:.1} s long, {} open", s.history.project().seconds(s.history.project().duration()), s.open_comments().len());
     s.history.project().save(&path.with_file_name("live-fixed.aivideo")).unwrap();
     assert!(s.open_comments().is_empty());
+}
+
+fn scene(name: &str) -> fn(&mut AppState) {
+    scenes::SCENES.iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+fn one_question(several: bool) -> serde_json::Value {
+    serde_json::json!([{"question": "How long?", "several": several, "options": [{"label": "15 s"}, {"label": "30 s"}]}])
+}
+
+#[test]
+fn pressing_an_option_answers_a_lone_question() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.ask(&one_question(false)).unwrap();
+    rt.frame(0.016);
+    rt.click("question-0-option-1");
+    assert!(rt.state.questions.is_empty());
+    let last = rt.state.messages.last().unwrap();
+    assert!(matches!(last.role, ChatRole::User));
+    assert_eq!(last.text, "How long?\n30 s");
+}
+
+#[test]
+fn several_options_and_a_typed_answer_go_together() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.ask(&one_question(true)).unwrap();
+    rt.frame(0.016);
+    assert!(!rt.state.may_answer());
+    rt.click("question-0-option-0");
+    rt.click("question-0-option-1");
+    assert_eq!(rt.state.questions.len(), 1, "more may be picked");
+    rt.click("question-0-option-0");
+    rt.state.questions[0].typed = rune::TextEdit::new("or 20 s");
+    rt.frame(0.032);
+    rt.click("questions-send");
+    assert_eq!(rt.state.messages.last().unwrap().text, "How long?\n30 s, or 20 s");
+}
+
+#[test]
+fn an_answer_given_early_waits_for_the_turn_to_end() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.agent_busy = true;
+    rt.state.ask(&one_question(false)).unwrap();
+    let before = rt.state.messages.len();
+    rt.state.pick_option(0, 0);
+    assert_eq!(rt.state.messages.len(), before);
+    rt.state.handle_agent_event(AgentEvent::Finished);
+    assert_eq!(rt.state.messages.last().unwrap().text, "How long?\n15 s");
+    assert!(rt.state.answer_waiting.is_none());
+}
+
+#[test]
+fn questions_that_cannot_be_shown_are_refused() {
+    let mut s = AppState::new(Vec::new());
+    for bad in [serde_json::json!([]), serde_json::json!("hi"), serde_json::json!([{"question": " "}]), serde_json::Value::Null] {
+        assert!(s.ask(&bad).is_err(), "{bad}");
+    }
+    assert!(s.questions.is_empty());
+}
+
+fn title_style(rt: &Runtime<AppState>) -> ai_video_core::TextStyle {
+    match &rt.state.history.project().clip("c_t1").unwrap().1.content {
+        ai_video_core::ClipContent::Text { style, .. } => style.clone(),
+        _ => panic!("c_t1 is a title"),
+    }
+}
+
+fn centre(r: [f32; 4]) -> (f32, f32) {
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+#[test]
+fn a_title_is_moved_and_resized_where_it_is_seen() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips.clear();
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let before = title_style(&rt);
+    let steps = rt.state.history.depth();
+    let from = centre(rect_of(&rt, "preview-clip-c_t1"));
+    let canvas = rect_of(&rt, "preview-frame");
+    drag_pointer(&mut rt, from, (from.0 + 30.0, from.1 + canvas[3] * 0.1), 4);
+    rt.pointer_up(from.0 + 30.0, from.1 + canvas[3] * 0.1);
+    rt.frame(0.016);
+    let moved = title_style(&rt);
+    assert_eq!(rt.state.selected_clips, ["c_t1"]);
+    assert!((moved.y - before.y - 0.1).abs() < 0.01, "{} -> {}", before.y, moved.y);
+    assert!((moved.x - before.x - 30.0 / canvas[2]).abs() < 0.01);
+    assert_eq!(rt.state.history.depth(), steps + 1, "one drag is one step");
+
+    let corner = centre(rect_of(&rt, "gizmo-handle-br"));
+    drag_pointer(&mut rt, corner, (corner.0 + 20.0, corner.1 + 10.0), 3);
+    rt.pointer_up(corner.0 + 20.0, corner.1 + 10.0);
+    rt.frame(0.016);
+    assert!(title_style(&rt).size > moved.size);
+
+    let steps = rt.state.history.depth();
+    let at = centre(rect_of(&rt, "preview-clip-c_t1"));
+    drag_pointer(&mut rt, at, at, 1);
+    rt.pointer_up(at.0, at.1);
+    assert_eq!(rt.state.history.depth(), steps, "a press alone changes nothing");
+}
+
+#[test]
+fn a_typed_title_is_kept_without_enter_and_undone_at_once() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.select_clip("c_t1".into(), false);
+    rt.frame(0.016);
+    let text = |rt: &Runtime<AppState>| match &rt.state.history.project().clip("c_t1").unwrap().1.content {
+        ai_video_core::ClipContent::Text { text, .. } => text.clone(),
+        _ => String::new(),
+    };
+    let (before, steps) = (text(&rt), rt.state.history.depth());
+    for typed in ["K", "Ky", "", "Kyoto"] {
+        rt.state.caption_edit_cache = rune::TextEdit::new(typed);
+        rt.frame(0.016);
+        assert!(!text(&rt).is_empty());
+    }
+    assert_eq!(text(&rt), "Kyoto");
+    assert_eq!(rt.state.history.depth(), steps + 1);
+    rt.state.undo();
+    rt.frame(0.016);
+    assert_eq!(text(&rt), before);
+    assert_eq!(rt.state.caption_edit_cache.text, before);
+}
+
+#[test]
+fn deleting_a_title_leaves_the_others_in_place() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    let start = rt.state.history.project().clip("c_t2").unwrap().1.start;
+    rt.state.select_clip("c_t1".into(), false);
+    rt.state.delete_selected();
+    assert!(rt.state.history.project().clip("c_t1").is_none());
+    assert_eq!(rt.state.history.project().clip("c_t2").unwrap().1.start, start);
+}
+
+#[test]
+fn an_ai_edit_is_undone_as_a_whole_only_while_it_is_the_newest() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    let rename = |name: &str| EditCommand::Rename { name: name.into() };
+    let original = rt.state.history.project().name.clone();
+    rt.state.send_message("Rename it", "");
+    rt.state.apply_edit_from_agent("Rename", &[rename("A")]).unwrap();
+    rt.state.apply_edit_from_agent("Rename", &[rename("B")]).unwrap();
+    rt.state.handle_agent_event(AgentEvent::Finished);
+    assert_eq!(rt.state.undoable_turn(), Some(2));
+    rt.frame(0.016);
+    rt.click("undo-turn");
+    assert_eq!(rt.state.history.project().name, original);
+    assert_eq!(rt.state.undoable_turn(), None);
+
+    rt.state.send_message("Again", "");
+    rt.state.apply_edit_from_agent("Rename", &[rename("C")]).unwrap();
+    rt.state.apply_edit_from_agent("Rename", &[rename("D")]).unwrap();
+    rt.state.apply_edit("By hand", &[rename("Mine")]).unwrap();
+    rt.state.handle_agent_event(AgentEvent::Finished);
+    assert_eq!(rt.state.undoable_turn(), None, "it would take the user's own edit along");
+}
+
+#[test]
+fn no_step_looks_busy_after_the_turn_is_over() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.handle_agent_event(AgentEvent::ToolStarted { id: "x".into(), name: "view_frame".into(), arguments: "{}".into() });
+    rt.state.handle_agent_event(AgentEvent::Finished);
+    assert!(!rt.state.messages.iter().any(|m| matches!(m.role, ChatRole::Tool { ok: None, .. })));
+}
+
+#[test]
+fn an_empty_project_does_not_play() {
+    let mut s = AppState::new(Vec::new());
+    s.play();
+    assert!(!s.playing);
+}
+
+#[test]
+fn a_lost_file_is_reconnected_when_imported_again() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    let asset = rt.state.history.project().assets[0].clone();
+    let elsewhere = PathBuf::from("/Volumes/New").join(asset.path.file_name().unwrap());
+    assert!(!rt.state.reconnect(&elsewhere, asset.duration), "nothing is missing yet");
+    rt.state.report_missing(vec![asset.id.clone()]);
+    assert!(!rt.state.reconnect(&elsewhere, asset.duration + 5.0), "another recording with the same name");
+    assert!(rt.state.reconnect(&elsewhere, asset.duration));
+    assert_eq!(rt.state.history.project().asset(&asset.id).unwrap().path, elsewhere);
+    rt.state.undo();
+    assert_eq!(rt.state.history.project().asset(&asset.id).unwrap().path, elsewhere);
+}
+
+#[test]
+fn a_conversation_is_still_there_after_a_restart() {
+    let dir = temp_dir("chat");
+    let path = dir.join("Trip.aivideo");
+    named("Trip").save(&path).unwrap();
+    let wait = |s: &mut AppState, done: &dyn Fn(&AppState) -> bool| {
+        for i in 0..400 {
+            if done(s) {
+                return;
+            }
+            s.poll(f64::from(i) * 0.01);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("gave up waiting");
+    };
+    let open = |s: &mut AppState| crate::jobs::spawn_load_project(s.jobs_sender().unwrap(), path.clone());
+
+    let mut s = working_state();
+    s.keep_settings = true;
+    open(&mut s);
+    wait(&mut s, &|s| s.project_path.as_deref() == Some(path.as_path()));
+    s.send_message("Cut the pauses", "");
+    s.handle_agent_event(AgentEvent::Started { session_id: "one".into() });
+    s.handle_agent_event(AgentEvent::Text("Done.".into()));
+    s.handle_agent_event(AgentEvent::Finished);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let mut again = working_state();
+    open(&mut again);
+    wait(&mut again, &|s| s.project_path.as_deref() == Some(path.as_path()));
+    let texts: Vec<&str> = again.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["Cut the pauses", "Done."]);
+    assert!(again.old_conversation);
+    // An agent that no longer knows the conversation gets a new one next time.
+    again.handle_agent_event(AgentEvent::Failed("No conversation found".into()));
+    assert!(again.conversation.is_none());
+
+    crate::jobs::spawn_save_chat(again.jobs_sender().unwrap(), path.clone(), None);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut fresh = working_state();
+    open(&mut fresh);
+    wait(&mut fresh, &|s| s.project_path.as_deref() == Some(path.as_path()));
+    assert!(fresh.messages.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "uses a signed-in Claude account"]
+fn live_the_ai_asks_and_goes_on_with_the_answer() {
+    use std::time::{Duration, Instant};
+    let path = PathBuf::from(std::env::var("LIVE_PROJECT").unwrap());
+    let mut s = AppState::new(Vec::new());
+    s.open_empty_window = true;
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    s.show_for_test(Project::load(&path).unwrap(), path);
+    let began = Instant::now();
+    let wait = |s: &mut AppState, what: &str, done: &dyn Fn(&AppState) -> bool| {
+        let from = Instant::now();
+        while !done(s) {
+            assert!(from.elapsed() < Duration::from_secs(200), "gave up waiting for {what}");
+            s.poll(began.elapsed().as_secs_f64());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
+    };
+    wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
+    s.choose_model(ai_video_agent::AgentKind::Claude, None);
+    let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
+    s.choose_model(ai_video_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_effort("low");
+    s.send_prompt("Add a title with my shop's name at the start. You don't know the name or which look I want, so ask me first.");
+    wait(&mut s, "questions", &|s| !s.questions.is_empty());
+    for (i, q) in s.questions.iter_mut().enumerate() {
+        println!("? {} {:?}", q.text, q.options);
+        q.typed = rune::TextEdit::new(if i == 0 { "Chai Point" } else { "you choose" });
+    }
+    s.send_answers();
+    wait(&mut s, "edit", &|s| !s.agent_busy && s.answer_waiting.is_none());
+    for m in &s.messages {
+        println!("[{:?}] {}", m.role, m.text);
+    }
+    let said = serde_json::to_string(s.history.project().as_ref()).unwrap();
+    assert!(said.contains("Chai Point"));
 }

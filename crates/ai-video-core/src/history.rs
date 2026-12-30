@@ -43,6 +43,48 @@ impl History {
         Ok(out)
     }
 
+    /// The project with `commands` applied, without keeping it: what an edit in progress looks like.
+    pub fn preview(&self, commands: &[EditCommand]) -> Result<Project, EditError> {
+        let mut next = (*self.current).clone();
+        for (i, c) in commands.iter().enumerate() {
+            crate::edit::apply(&mut next, c).map_err(|e| e.at(i))?;
+        }
+        Ok(next)
+    }
+
+    /// Records something found out about the project rather than done to it, such as what is said
+    /// in a clip. It is no undo step, and undoing or redoing other edits keeps it.
+    pub fn learn(&mut self, command: &EditCommand) -> Result<(), EditError> {
+        let mut next = (*self.current).clone();
+        crate::edit::apply(&mut next, command)?;
+        self.current = Arc::new(next);
+        for (_, past) in self.undo.iter_mut().chain(&mut self.redo) {
+            // A step from before the clip was imported has nothing to record it on.
+            let mut known = (**past).clone();
+            if crate::edit::apply(&mut known, command).is_ok() {
+                *past = Arc::new(known);
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Like [`History::apply`], but part of the step before it: typing one title is one undo.
+    pub fn apply_joined(&mut self, commands: &[EditCommand]) -> Result<(), EditError> {
+        let next = self.preview(commands)?;
+        if next != *self.current {
+            self.current = Arc::new(next);
+            self.redo.clear();
+            self.revision += 1;
+        }
+        Ok(())
+    }
+
+    /// How many steps can be undone.
+    pub fn depth(&self) -> usize {
+        self.undo.len()
+    }
+
     /// Label of the undone step.
     pub fn undo(&mut self) -> Option<String> {
         let (label, prev) = self.undo.pop()?;

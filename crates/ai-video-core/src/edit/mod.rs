@@ -8,7 +8,7 @@ use crate::model::*;
 use crate::style::{ColorAdjust, StylePack, TextStyle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use validate::*;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +19,8 @@ pub enum EditCommand {
     AddAsset { asset: Asset },
     /// Removes the asset and every clip that uses it.
     RemoveAsset { asset: Id },
+    /// The asset's file is now somewhere else.
+    RelinkAsset { asset: Id, path: PathBuf },
     SetTranscript { asset: Id, transcript: Transcript },
     /// Fix a misheard word. Empty text removes it from captions (the footage stays).
     EditWord { asset: Id, index: usize, text: String },
@@ -245,6 +247,7 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
     match command {
         EditCommand::AddAsset { asset } => apply_add_asset(project, asset),
         EditCommand::RemoveAsset { asset } => apply_remove_asset(project, asset),
+        EditCommand::RelinkAsset { asset, path } => apply_relink_asset(project, asset, path),
         EditCommand::SetTranscript { asset, transcript } => {
             apply_set_transcript(project, asset, transcript)
         }
@@ -435,6 +438,17 @@ fn apply_add_asset(project: &mut Project, asset: &Asset) -> Result<EditOutcome, 
     let name = stored.name.clone();
     project.assets.push(stored);
     Ok(EditOutcome { created: vec![id], summary: format!("Added asset {name}") })
+}
+
+fn apply_relink_asset(project: &mut Project, asset_id: &str, path: &Path) -> Result<EditOutcome, EditError> {
+    if project.assets.iter().any(|a| a.path == path && a.id != asset_id) {
+        return Err(EditError::new(format!("{} is already in the project", path.display())));
+    }
+    let Some(asset) = project.assets.iter_mut().find(|a| a.id == asset_id) else {
+        return Err(EditError::new(format!("unknown asset {asset_id:?}")));
+    };
+    asset.path = path.to_path_buf();
+    Ok(EditOutcome { created: Vec::new(), summary: format!("Found {}", asset.name) })
 }
 
 fn apply_remove_asset(project: &mut Project, asset_id: &str) -> Result<EditOutcome, EditError> {

@@ -1116,3 +1116,34 @@ fn comments_stay_with_their_footage() {
     h.apply("Remove", &[EditCommand::RemoveComment { comment: comment.id }]).unwrap();
     assert!(h.project().comments.is_empty());
 }
+
+#[test]
+fn what_is_learned_survives_undo_and_is_no_step() {
+    let mut h = History::new(Project::default());
+    let asset = Asset { id: "m1".into(), path: "/a/talk.mp4".into(), name: "talk".into(), kind: AssetKind::Video, duration: 4.0, width: 1080, height: 1920, fps: 30.0, has_audio: true, transcript: None };
+    h.apply("Import", &[EditCommand::AddAsset { asset }]).unwrap();
+    h.apply("Rename", &[EditCommand::Rename { name: "Mine".into() }]).unwrap();
+    let transcript = Transcript { locale: "en".into(), words: vec![Word { text: "hello".into(), start: 0.0, end: 0.5 }] };
+    h.learn(&EditCommand::SetTranscript { asset: "m1".into(), transcript }).unwrap();
+
+    assert_eq!(h.undo().as_deref(), Some("Rename"), "the captions are not what gets undone");
+    assert!(h.project().asset("m1").unwrap().transcript.is_some());
+    h.redo();
+    assert!(h.project().asset("m1").unwrap().transcript.is_some() && h.project().name == "Mine");
+    h.undo();
+    h.undo();
+    assert!(h.project().assets.is_empty());
+}
+
+#[test]
+fn joined_edits_are_one_step_and_a_preview_is_none() {
+    let mut h = History::new(Project::default());
+    let name = |n: &str| [EditCommand::Rename { name: n.into() }];
+    let before = h.project().name.clone();
+    h.apply("Rename", &name("a")).unwrap();
+    h.apply_joined(&name("ab")).unwrap();
+    assert_eq!(h.preview(&name("abc")).unwrap().name, "abc");
+    assert_eq!((h.project().name.as_str(), h.depth()), ("ab", 1));
+    h.undo();
+    assert_eq!(h.project().name, before);
+}

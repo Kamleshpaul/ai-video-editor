@@ -21,6 +21,7 @@ const EDIT_TIMELINE_DESCRIPTION: &str = r##"Apply a batch of EditCommands to the
 EditCommand examples:
 - add_asset: {"op":"add_asset","asset":{"id":"","path":"/path/to/clip.mp4","name":"clip.mp4","kind":"video","duration":10.5,"width":1080,"height":1920,"fps":30.0,"has_audio":true}}
 - remove_asset: {"op":"remove_asset","asset":"a1"}
+- relink_asset: {"op":"relink_asset","asset":"a1","path":"/where/it/is/now/clip.mp4"}
 - set_transcript: {"op":"set_transcript","asset":"a1","transcript":{"locale":"en-US","words":[{"text":"Hello","start":0.1,"end":0.4}]}}
 - edit_word: {"op":"edit_word","asset":"a1","index":0,"text":"Hi"}
 - add_clip: {"op":"add_clip","asset":"a1","track":"v1","at":0,"source_in":0.5,"source_out":4.5,"fit":"fill"}
@@ -52,7 +53,7 @@ EditCommand examples:
 - rename: {"op":"rename","name":"Morning Coffee Reel"}"##;
 
 /// Every tool's name.
-pub const TOOLS: [&str; 12] = [
+pub const TOOLS: [&str; 13] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -64,6 +65,7 @@ pub const TOOLS: [&str; 12] = [
     "view_asset",
     "view_reference",
     "transcribe",
+    "ask_user",
     "undo",
 ];
 
@@ -127,6 +129,7 @@ pub fn definitions() -> Vec<Value> {
                                     "enum": [
                                         "add_asset",
                                         "remove_asset",
+                                        "relink_asset",
                                         "set_transcript",
                                         "edit_word",
                                         "add_clip",
@@ -296,6 +299,51 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ask_user",
+            "description": "Shows the person questions with options to press and a box to type another answer. Use it instead of writing a question in your reply. It returns at once: end your turn right after it, and the answer arrives as their next message.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "question": {
+                                    "type": "string",
+                                    "description": "One short question in the person's own language."
+                                },
+                                "options": {
+                                    "type": "array",
+                                    "maxItems": 6,
+                                    "description": "2 to 4 real choices, the one you recommend first. Leave empty when only they know the answer, such as a name.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": { "type": "string", "description": "A few words." },
+                                            "description": { "type": "string", "description": "What choosing it does to the video, in one short line. Optional." }
+                                        },
+                                        "required": ["label"],
+                                        "additionalProperties": false
+                                    }
+                                },
+                                "several": {
+                                    "type": "boolean",
+                                    "description": "True when more than one option may be picked."
+                                }
+                            },
+                            "required": ["question"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["questions"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "undo",
             "description": "Undoes the last edit step in the project history.",
             "inputSchema": {
@@ -338,6 +386,7 @@ mod tests {
             "view_asset",
             "view_reference",
             "transcribe",
+            "ask_user",
             "undo",
         ]
         .into_iter()
@@ -379,6 +428,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 31, "expected all 31 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 32, "expected all 32 EditCommand variants documented");
     }
 }

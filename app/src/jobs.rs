@@ -8,7 +8,7 @@ use ai_video_core::{Frame, Id, Project, Transcript};
 use ai_video_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -68,7 +68,7 @@ pub enum JobEvent {
     },
     ProjectLoaded {
         path: PathBuf,
-        result: Result<Project, String>,
+        result: Result<LoadedProject, String>,
     },
     ProjectsListed(Vec<ProjectCard>),
     ProjectPoster {
@@ -465,9 +465,55 @@ pub fn spawn_save_project(sender: JobSender, project: Arc<Project>, path: PathBu
     });
 }
 
+pub struct LoadedProject {
+    pub project: Project,
+    /// Assets whose file isn't there.
+    pub missing: Vec<Id>,
+    pub chat: Option<crate::projects::Chat>,
+}
+
+/// Where a project's conversation is kept between launches.
+fn chat_path(project: &Path) -> PathBuf {
+    let name: String = project.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    // Long paths don't fit in a file name; the end is what tells projects apart.
+    let from = name.char_indices().rev().nth(180).map_or(0, |(i, _)| i);
+    // Tests leave the user's own conversations alone.
+    let base = if cfg!(test) { std::env::temp_dir().join("aivideo-app-tests") } else { support_dir() };
+    base.join("chats").join(format!("{}.json", &name[from..]))
+}
+
+/// Writes a project's conversation, or forgets it.
+pub fn spawn_save_chat(sender: JobSender, project: PathBuf, chat: Option<crate::projects::Chat>) {
+    static ORDER: AtomicU64 = AtomicU64::new(0);
+    static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+    let turn = ORDER.fetch_add(1, Ordering::SeqCst) + 1;
+    spawn_guarded(sender, "Saving the conversation", move |_| {
+        let path = chat_path(&project);
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let last = written.entry(path.clone()).or_default();
+        if *last > turn {
+            return;
+        }
+        *last = turn;
+        // Losing a conversation is no reason to interrupt anyone.
+        let Some(chat) = chat else {
+            let _ = std::fs::remove_file(path);
+            return;
+        };
+        if let (Some(dir), Ok(json)) = (path.parent(), serde_json::to_vec(&chat)) {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&path, json);
+        }
+    });
+}
+
 pub fn spawn_load_project(sender: JobSender, path: PathBuf) {
     spawn_guarded(sender, "Opening project", move |s| {
-        let result = crate::cli::load_project_resolved(&path).map_err(|e| e.to_string());
+        let result = crate::cli::load_project_resolved(&path).map_err(|e| e.to_string()).map(|project| LoadedProject {
+            missing: project.assets.iter().filter(|a| !a.path.exists()).map(|a| a.id.clone()).collect(),
+            chat: std::fs::read(chat_path(&path)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            project,
+        });
         s.send(JobEvent::ProjectLoaded { path, result });
     });
 }

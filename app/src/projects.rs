@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use ai_video_agent::AgentKind;
-use ai_video_core::{AssetKind, History, Project};
+use ai_video_core::{AssetKind, EditCommand, History, Project};
 use ai_video_media::CancelToken;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub enum Screen {
     Editor,
 }
 
-/// A project's conversation while another project is open.
+/// A project's conversation while it isn't open.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Chat {
     messages: Vec<ChatMessage>,
     conversation: Option<(AgentKind, String)>,
@@ -32,6 +33,8 @@ pub struct Shelf {
     /// With the time of the save they show.
     pub posters: HashMap<PathBuf, (SystemTime, Pixels)>,
     chats: HashMap<PathBuf, Chat>,
+    /// Those read from disk.
+    old_chats: HashSet<PathBuf>,
     /// Names given out this session; the file itself may not have been written yet.
     claimed: HashSet<PathBuf>,
 }
@@ -66,6 +69,11 @@ impl AppState {
                 messages: std::mem::take(&mut self.messages),
                 conversation: self.conversation.take(),
             };
+            if self.keep_settings
+                && let Some(sender) = self.jobs_sender()
+            {
+                jobs::spawn_save_chat(sender, path.clone(), Some(chat.clone()));
+            }
             self.shelf.chats.insert(path, chat);
         }
         self.end_session();
@@ -74,6 +82,61 @@ impl AppState {
         }
         // Whatever is still running was for this project; its results no longer count.
         self.epoch += 1;
+        true
+    }
+
+    /// Keeps the conversation for the next time the app runs.
+    pub fn save_chat(&self) {
+        if self.keep_settings
+            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
+        {
+            let chat = Chat { messages: self.messages.clone(), conversation: self.conversation.clone() };
+            jobs::spawn_save_chat(sender, path, Some(chat));
+        }
+    }
+
+    /// A conversation read from disk, unless this run of the app has a newer one.
+    pub fn remember_chat(&mut self, path: &Path, chat: Option<Chat>) {
+        let Some(chat) = chat else { return };
+        if self.shelf.chats.contains_key(path) || self.project_path.as_deref() == Some(path) {
+            return;
+        }
+        self.next_msg_id = chat.messages.iter().map(|m| m.id + 1).fold(self.next_msg_id, u64::max);
+        self.shelf.chats.insert(path.to_path_buf(), chat);
+        self.shelf.old_chats.insert(path.to_path_buf());
+    }
+
+    pub fn report_missing(&mut self, missing: Vec<ai_video_core::Id>) {
+        let names: Vec<String> = missing.iter().filter_map(|id| self.history.project().asset(id)).map(|a| a.name.clone()).collect();
+        self.missing = missing.into_iter().collect();
+        if let [first, rest @ ..] = names.as_slice() {
+            let what = if rest.is_empty() { first.clone() } else { format!("{first} and {} more", rest.len()) };
+            self.push_toast(format!("Can't find {what}. If you moved or renamed the folder, import it again to reconnect."), true);
+        }
+    }
+
+    /// An imported file that is one the project lost takes its place. True when it was.
+    pub fn reconnect(&mut self, path: &Path, duration: f64) -> bool {
+        let p = self.history.project();
+        let found = p.assets.iter().find(|a| {
+            self.missing.contains(&a.id) && a.path.file_name() == path.file_name() && (a.duration - duration).abs() < 0.2
+        });
+        let Some((id, image, audio)) = found.map(|a| (a.id.clone(), a.kind == AssetKind::Image, a.has_audio)) else {
+            return false;
+        };
+        let relink = EditCommand::RelinkAsset { asset: id.clone(), path: path.to_path_buf() };
+        // Undoing something else must not lose the file again.
+        if self.history.learn(&relink).is_err() {
+            return false;
+        }
+        self.missing.remove(&id);
+        self.after_project_change();
+        self.pending_file_drops.remove(path);
+        if let Some(sender) = self.jobs_sender() {
+            let thumbs = if image { 1 } else { (duration.ceil() as usize).clamp(4, 16) };
+            jobs::spawn_asset_analysis(sender, id, path.to_path_buf(), image, audio, duration, thumbs);
+        }
+        self.push_toast(format!("Reconnected {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
         true
     }
 
@@ -104,6 +167,12 @@ impl AppState {
         self.rename_edit = TextEdit::new(&name);
         self.preview_composite = None;
 
+        self.questions.clear();
+        self.answer_waiting = None;
+        self.ai_turn = Default::default();
+        self.missing.clear();
+        self.preview_drag = None;
+        self.old_conversation = path.as_ref().is_some_and(|p| self.shelf.old_chats.remove(p));
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p));
         (self.messages, self.conversation) = chat.map(|c| (c.messages, c.conversation)).unwrap_or_default();
         self.project_path = path;
@@ -175,6 +244,8 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else { return };
         self.shelf.cards.retain(|c| c.path != path);
         self.shelf.chats.remove(path);
+        // The next project may get the same name.
+        jobs::spawn_save_chat(sender.clone(), path.to_path_buf(), None);
         jobs::spawn_trash_project(sender, path.to_path_buf());
     }
 

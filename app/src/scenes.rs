@@ -30,6 +30,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("dragging", scene_dragging),
     ("start", scene_start),
     ("comments", scene_comments),
+    ("questions", scene_questions),
+    ("title-selected", scene_title_selected),
     ("welcome", scene_welcome),
     ("home", scene_home),
     ("model-picker", scene_model_picker),
@@ -63,6 +65,25 @@ fn scene_comments(s: &mut AppState) {
         let _ = s.history.apply("Comment", &[ai_video_core::EditCommand::AddComment { at, text: text.into() }]);
     }
     s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
+}
+
+fn scene_questions(s: &mut AppState) {
+    populate_rich_project(s);
+    let asked = s.ask(&serde_json::json!([
+        {"question": "Who is this reel for?", "options": [
+            {"label": "First-time visitors", "description": "Explain the basics and keep the map shot"},
+            {"label": "Food lovers", "description": "Open on the market and the coffee"}]},
+        {"question": "Which shots must stay?", "several": true, "options": [
+            {"label": "Temple gate"}, {"label": "Coffee pour"}, {"label": "Night street"}]}
+    ]));
+    debug_assert!(asked.is_ok());
+    s.pick_option(0, 1);
+    s.pick_option(1, 0);
+}
+
+fn scene_title_selected(s: &mut AppState) {
+    populate_rich_project(s);
+    s.select_clip("c_t1".into(), false);
 }
 
 fn scene_welcome(s: &mut AppState) {

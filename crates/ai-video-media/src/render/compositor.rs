@@ -184,6 +184,8 @@ pub(crate) fn draw_frame_with_cues(
                             fps,
                         )
                     {
+                        let opacity = clip.transform.opacity.clamp(0.0, 1.0) as f64;
+                        let txt_img = if opacity < 0.999 { multiply_alpha(&txt_img, opacity) } else { txt_img };
                         acc = composite_over(&txt_img, &acc, canvas_rect);
                     }
                 }

@@ -229,7 +229,7 @@ mod tests {
             self.max_active.fetch_max(cur, Ordering::SeqCst);
             let reply = match name {
                 "slow" => {
-                    std::thread::sleep(Duration::from_millis(120));
+                    std::thread::sleep(Duration::from_millis(500));
                     ToolReply::text("slow-done")
                 }
                 "image" => ToolReply {

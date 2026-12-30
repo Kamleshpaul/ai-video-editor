@@ -199,7 +199,7 @@ impl ExportState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 pub enum ChatRole {
     User,
@@ -212,7 +212,7 @@ pub enum ChatRole {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChatMessage {
     pub id: u64,
     pub role: ChatRole,
@@ -342,18 +342,34 @@ pub struct ContextMenuState {
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
+/// A clip being moved or resized in the preview.
 pub struct PreviewDrag {
-    pub clip_id: Option<Id>,
-    pub is_caption: bool,
+    pub clip: Id,
     pub scaling: bool,
-    pub start_x: f32,
-    pub start_y: f32,
-    pub start_scale: f32,
-    pub live_x: f32,
-    pub live_y: f32,
-    pub live_scale: f32,
+    pub start: Placement,
+    pub live: Placement,
     pub snap_x: bool,
     pub snap_y: bool,
+}
+
+/// Where a clip sits on the canvas: its centre as fractions of the canvas, and how much larger
+/// it is than its own size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+/// What the AI changed in its last turn.
+#[derive(Default)]
+pub struct AiTurn {
+    /// Steps that could be undone when the turn began.
+    from: usize,
+    edits: usize,
+    /// The project right after its last edit.
+    revision: u64,
+    last_message: u64,
 }
 
 pub struct AppState {
@@ -405,6 +421,23 @@ pub struct AppState {
     pub preview_frame_seq: u64,
     pub preview_composite: Option<Pixels>,
     pub preview_drag: Option<PreviewDrag>,
+    /// The canvas on screen, in points.
+    pub preview_size: (f32, f32),
+    /// While set, edits are only shown in the preview: a slider or clip is still being dragged.
+    pub trying: bool,
+    /// The title in `caption_edit_cache` as the project has it, and the revision typing it made.
+    title_synced: String,
+    title_revision: Option<u64>,
+    pub questions: Vec<crate::questions::Question>,
+    /// An answer given before the AI's turn was over.
+    pub answer_waiting: Option<String>,
+    /// Nobody is watching: a command-line run.
+    pub unattended: bool,
+    pub ai_turn: AiTurn,
+    /// The conversation came from an earlier run of the app; the agent may have forgotten it.
+    pub old_conversation: bool,
+    /// Assets whose file isn't where it was.
+    pub missing: std::collections::HashSet<Id>,
 
     // Titlebar controls
     pub aspect_menu_open: bool,
@@ -518,6 +551,16 @@ impl AppState {
             preview_frame_seq: 0,
             preview_composite: None,
             preview_drag: None,
+            preview_size: (300.0, 533.0),
+            trying: false,
+            title_synced: String::new(),
+            title_revision: None,
+            questions: Vec::new(),
+            answer_waiting: None,
+            unattended: false,
+            ai_turn: AiTurn::default(),
+            old_conversation: false,
+            missing: Default::default(),
 
             aspect_menu_open: false,
             recent_menu_open: false,
@@ -661,6 +704,14 @@ impl AppState {
         label: &str,
         commands: &[EditCommand],
     ) -> Result<Vec<EditOutcome>, String> {
+        if self.trying {
+            if let Ok(project) = self.history.preview(commands)
+                && let Some(player) = &self.player
+            {
+                player.set_project(Arc::new(project));
+            }
+            return Ok(Vec::new());
+        }
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.history.apply(label, commands)
         }));
@@ -692,6 +743,7 @@ impl AppState {
         label: &str,
         commands: &[EditCommand],
     ) -> Result<Vec<EditOutcome>, String> {
+        self.sync_title();
         let outcomes = self.apply_edit(label, commands)?;
         let summary = outcomes
             .iter()
@@ -718,7 +770,72 @@ impl AppState {
             text: String::new(),
             sent_to: None,
         });
+        self.ai_turn.edits += 1;
+        self.ai_turn.revision = self.history.revision();
+        self.ai_turn.last_message = msg_id;
         Ok(outcomes)
+    }
+
+    /// Writes a title being typed into the project, or shows one that was changed elsewhere.
+    /// Typing one title is one undo step.
+    pub fn sync_title(&mut self) {
+        let Some(clip) = self.selected_clip() else { return };
+        let ClipContent::Text { text, .. } = &clip.content else { return };
+        let (id, text) = (clip.id.clone(), text.clone());
+        let typed = self.caption_edit_cache.text.clone();
+        if typed == self.title_synced {
+            if text != typed {
+                self.caption_edit_cache = TextEdit::new(&text);
+                self.title_synced = text;
+            }
+            return;
+        }
+        // An empty title isn't one; wait for the next letter.
+        if typed.trim().is_empty() {
+            return;
+        }
+        let edit = EditCommand::UpdateClip {
+            clip: id,
+            volume: None,
+            fade_in: None,
+            fade_out: None,
+            transform: None,
+            fit: None,
+            motion: None,
+            color: None,
+            text: Some(typed.clone()),
+            style: None,
+        };
+        if self.title_revision == Some(self.history.revision()) {
+            if self.history.apply_joined(&[edit]).is_ok() {
+                self.after_project_change();
+            }
+        } else {
+            let _ = self.apply_edit("Edit title", &[edit]);
+        }
+        self.title_revision = Some(self.history.revision());
+        self.title_synced = typed;
+    }
+
+    /// The row whose edit is the newest thing that happened, so "Undo" there means it.
+    pub fn undoable_message(&self) -> Option<u64> {
+        (self.ai_turn.edits > 0 && self.ai_turn.revision == self.history.revision()).then_some(self.ai_turn.last_message)
+    }
+
+    /// How many edits the AI's finished turn made, while nothing else has happened since.
+    pub fn undoable_turn(&self) -> Option<usize> {
+        let turn = &self.ai_turn;
+        let untouched = self.undoable_message().is_some() && self.history.depth() == turn.from + turn.edits;
+        (!self.agent_busy && turn.edits > 1 && untouched).then_some(turn.edits)
+    }
+
+    pub fn undo_ai_turn(&mut self) {
+        let Some(edits) = self.undoable_turn() else { return };
+        for _ in 0..edits {
+            self.history.undo();
+        }
+        self.after_project_change();
+        self.push_toast("Undid the AI's edit", false);
     }
 
     pub fn after_project_change(&mut self) {
@@ -736,14 +853,15 @@ impl AppState {
         // Drop selection ids that no longer exist.
         self.selected_clips.retain(|id| proj.clip(id).is_some());
 
-        // Debounced autosave (1.5 s after last edit).
+        // Autosave soon after the last edit: quitting doesn't wait for it.
         if !self.scene_mode {
             self.autosave_dirty = true;
-            self.autosave_due = Some(self.now_secs + 1.5);
+            self.autosave_due = Some(self.now_secs + 0.4);
         }
     }
 
     pub fn undo(&mut self) -> Option<String> {
+        self.sync_title();
         let label = self.history.undo()?;
         self.after_project_change();
         self.push_toast(format!("Undid {label}"), false);
@@ -800,7 +918,10 @@ impl AppState {
 
     pub fn play(&mut self) {
         let dur = self.history.project().duration();
-        if dur > 0 && self.playhead >= dur {
+        if dur == 0 {
+            return;
+        }
+        if self.playhead >= dur {
             self.seek(0);
         }
         self.playing = true;
@@ -861,16 +982,21 @@ impl AppState {
         } else {
             "Delete clips"
         };
-        let _ = self.apply_edit(
-            label,
-            &[EditCommand::DeleteClips {
-                clips,
-                ripple: true,
-            }],
-        );
+        // The story closes up. Titles, overlays and music stay where they belong in it.
+        let on_story = |id: &Id| self.history.project().clip(id).is_some_and(|(t, _)| t.id == "v1");
+        let (story, others): (Vec<Id>, Vec<Id>) = clips.into_iter().partition(on_story);
+        let mut commands = Vec::new();
+        if !others.is_empty() {
+            commands.push(EditCommand::DeleteClips { clips: others, ripple: false });
+        }
+        if !story.is_empty() {
+            commands.push(EditCommand::DeleteClips { clips: story, ripple: true });
+        }
+        let _ = self.apply_edit(label, &commands);
     }
 
     pub fn select_clip(&mut self, id: Id, extend: bool) {
+        self.sync_title();
         if extend {
             if let Some(pos) = self.selected_clips.iter().position(|x| x == &id) {
                 self.selected_clips.remove(pos);
@@ -884,6 +1010,8 @@ impl AppState {
         if let Some(clip) = self.selected_clip().cloned() {
             if let ClipContent::Text { text, .. } = &clip.content {
                 self.caption_edit_cache = TextEdit::new(text);
+                self.title_synced = text.clone();
+                self.title_revision = None;
             }
             self.inspector_tab = InspectorTab::Clip;
             self.inspector_open = true;
@@ -897,6 +1025,7 @@ impl AppState {
     }
 
     pub fn deselect_all(&mut self) {
+        self.sync_title();
         self.selected_clips.clear();
         self.selected_word_range = None;
         self.word_edit_target = None;
@@ -1052,6 +1181,7 @@ impl AppState {
             return;
         }
         self.composer = TextEdit::new("");
+        self.questions.clear();
         self.send_message(&prompt, "");
     }
 
@@ -1078,6 +1208,8 @@ impl AppState {
             text: prompt.to_string(),
             sent_to: self.current_model_label(),
         });
+
+        self.ai_turn = AiTurn { from: self.history.depth(), ..Default::default() };
 
         // Build attachment context note.
         let att_note = if self.attachments.is_empty() {
@@ -1202,10 +1334,27 @@ impl AppState {
 
     /// Ends the turn and says why in the thread, where it stays readable.
     fn agent_failed(&mut self, why: String) {
-        self.agent_busy = false;
+        self.turn_over();
         let id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}"), sent_to: None });
+        if std::mem::take(&mut self.old_conversation) {
+            // The next message starts a new conversation instead of failing the same way.
+            self.end_session();
+            self.conversation = None;
+        }
+        self.save_chat();
+    }
+
+    /// Nothing more is coming, so no step may look as if it were still running.
+    fn turn_over(&mut self) {
+        self.agent_busy = false;
+        self.active_tool_ids.clear();
+        for m in &mut self.messages {
+            if let ChatRole::Tool { ok: ok @ None, .. } = &mut m.role {
+                *ok = Some(false);
+            }
+        }
     }
 
     pub fn starter_prompts(&self) -> Vec<&'static str> {
@@ -1233,6 +1382,7 @@ impl AppState {
     pub fn poll(&mut self, secs: f64) -> bool {
         self.now_secs = secs;
         let mut dirty = false;
+        self.sync_title();
 
         // Expire old toasts.
         let prev_toasts = self.toasts.len();
@@ -1307,6 +1457,9 @@ impl AppState {
                     let has_audio = info.has_audio;
                     let duration = info.duration;
                     let landscape = info.width > info.height && info.height > 0;
+                    if self.reconnect(&path, duration) {
+                        return;
+                    }
                     let asset = info.into_asset(&path);
                     let asset_name = asset.name.clone();
                     let kind = asset.kind;
@@ -1444,13 +1597,17 @@ impl AppState {
                 self.transcription_progress.remove(&asset_id);
                 match result {
                     Ok(transcript) => {
-                        let _ = self.apply_edit(
-                            "Add transcript",
-                            &[EditCommand::SetTranscript {
-                                asset: asset_id,
-                                transcript,
-                            }],
-                        );
+                        let ai_was_last = self.undoable_message().is_some();
+                        let typing = self.title_revision == Some(self.history.revision());
+                        if self.history.learn(&EditCommand::SetTranscript { asset: asset_id, transcript }).is_ok() {
+                            self.after_project_change();
+                            if ai_was_last {
+                                self.ai_turn.revision = self.history.revision();
+                            }
+                            if typing {
+                                self.title_revision = Some(self.history.revision());
+                            }
+                        }
                     }
                     Err(e) => {
                         self.push_toast(format!("Transcription unavailable: {e}"), false);
@@ -1512,7 +1669,11 @@ impl AppState {
                 Err(e) => self.push_toast(format!("Couldn't save project: {e}"), true),
             },
             JobEvent::ProjectLoaded { path, result } => match result {
-                Ok(project) => self.open_loaded_project(project, path),
+                Ok(loaded) => {
+                    self.remember_chat(&path, loaded.chat);
+                    self.open_loaded_project(loaded.project, path);
+                    self.report_missing(loaded.missing);
+                }
                 Err(e) => self.push_toast(format!("Couldn't open project: {e}"), true),
             },
             JobEvent::ToolCall(req) => {
@@ -1601,7 +1762,12 @@ impl AppState {
                         }
             }
             AgentEvent::Finished => {
-                self.agent_busy = false;
+                self.turn_over();
+                self.old_conversation = false;
+                self.save_chat();
+                if let Some(answer) = self.answer_waiting.take() {
+                    self.send_message(&answer, "");
+                }
             }
             AgentEvent::Failed(msg) => self.agent_failed(msg),
         }
@@ -1631,6 +1797,7 @@ fn humanize_tool_name(name: &str) -> String {
         "apply_style" => "Applied style preset".into(),
         "list_fonts" => "Searched fonts".into(),
         "view_frame" => "Reviewed frame".into(),
+        "ask_user" => "Asked you".into(),
         "view_asset" => "Inspected clip".into(),
         "view_reference" => "Checked reference".into(),
         "transcribe" => "Transcribed audio".into(),

@@ -268,6 +268,17 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                 let _ = reply_tx.send(reply);
             });
         }
+        "ask_user" => {
+            let reply = if state.unattended {
+                ToolReply::text("Nobody is there to answer. Use your best judgement and carry on.")
+            } else {
+                match state.ask(args.get("questions").unwrap_or(&Value::Null)) {
+                    Ok(()) => ToolReply::text("The questions are on screen. End your turn now; the answer arrives as the next message."),
+                    Err(e) => ToolReply::error(e),
+                }
+            };
+            let _ = reply_tx.send(reply);
+        }
         "undo" => {
             let reply = match state.undo() {
                 Some(label) => ToolReply::text(format!("Undid: {label}")),

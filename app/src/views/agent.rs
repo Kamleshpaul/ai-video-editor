@@ -6,7 +6,7 @@ use crate::state::{AppState, ChatMessage, ChatRole};
 use crate::theme::{AiVideoTokens, icons};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
-    ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
 };
 
 pub fn view(
@@ -66,7 +66,19 @@ pub fn view(
         thread = thread.child(empty_thread(s, k, t));
     } else {
         for msg in &s.messages {
-            thread = thread.child(message_row(msg, k, t));
+            thread = thread.child(message_row(msg, s.undoable_message() == Some(msg.id), k, t));
+        }
+        if let Some(edits) = s.undoable_turn() {
+            thread = thread.child(
+                row().child(
+                    Button::new(format!("Undo all {edits} changes"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(|st: &mut AppState| st.undo_ai_turn())
+                        .build(k)
+                        .key("undo-turn"),
+                ),
+            );
         }
         if s.agent_busy {
             thread = thread.child(working_row(k, t));
@@ -74,6 +86,9 @@ pub fn view(
     }
 
     let mut composer = col().w_full().gap(8.0);
+    if let Some(questions) = super::questions::card(s, k, t) {
+        composer = composer.child(el().w_full().px(10.0).child(questions));
+    }
     if let Some(comments) = super::comments::list(s, k, t) {
         composer = composer.child(el().w_full().px(10.0).child(comments));
     }
@@ -137,7 +152,7 @@ fn empty_thread(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     wrap.child(chips)
 }
 
-fn message_row(msg: &ChatMessage, k: &Kit, t: AiVideoTokens) -> El {
+fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: AiVideoTokens) -> El {
     match &msg.role {
         ChatRole::User => col()
             .key(format!("msg-{}", msg.id))
@@ -217,7 +232,7 @@ fn message_row(msg: &ChatMessage, k: &Kit, t: AiVideoTokens) -> El {
                                 .truncate(),
                         ),
                 );
-            if *undoable && *ok == Some(true) {
+            if newest_edit && *undoable && *ok == Some(true) {
                 r = r.child(
                     row()
                         .role("button")

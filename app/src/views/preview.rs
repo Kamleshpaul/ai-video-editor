@@ -2,11 +2,11 @@
 //! headless scenes), interactive selection/reposition/scale overlay with centre snap lines,
 //! optional safe-area guides, and transport controls underneath.
 
-use crate::state::{AppState, PreviewDrag, format_tc};
+use crate::state::{AppState, Placement, PreviewDrag, format_tc};
 use crate::theme::{AiVideoTokens, icons, mono_medium, mono_style};
 use rune::{Color, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
-use ai_video_core::{ClipContent, EditCommand, Rgba};
+use ai_video_core::{AssetKind, Clip, ClipContent, EditCommand, Fit, Project, Rgba, Transform};
 
 pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let proj = s.history.project();
@@ -18,7 +18,8 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .w_full()
         .h_full()
         .fill(Color::BLACK)
-        .clip_rounded(6.0);
+        .clip_rounded(6.0)
+        .on_layout(|st: &mut AppState, [_, _, w, h]| st.preview_size = (w, h));
 
     if let Some(composite) = &s.preview_composite {
         // Headless AppSpec scenes draw a rich pre-composited frame + live styled text overlays
@@ -68,12 +69,8 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         }
     }
 
-    // Selection gizmo for currently selected clip in preview.
-    if let Some(sel_clip) = s.selected_clip() {
-        canvas_inner = canvas_inner.child(selection_gizmo(s, sel_clip.id.clone(), t));
-    }
+    canvas_inner = canvas_inner.child(handles(s, t));
 
-    // Click empty preview area to select top clip under playhead or deselect.
     let stage = col()
         .key("preview-stage")
         .w_full()
@@ -137,33 +134,12 @@ fn scene_overlays(s: &AppState) -> El {
                 } else {
                     txt.clone()
                 };
-                let (cx_frac, cy_frac) = if let Some(d) = &s.preview_drag {
-                    if d.clip_id.as_deref() == Some(clip.id.as_str()) {
-                        (d.live_x, d.live_y)
-                    } else {
-                        (style.x, style.y)
-                    }
-                } else {
-                    (style.x, style.y)
-                };
-                let _ = cx_frac;
-                let cid = clip.id.clone();
-                let sx = style.x;
-                let sy = style.y;
-                let scale = clip.transform.scale;
                 let title_px = (style.size * 0.145).clamp(11.0, 19.0);
                 layer = layer.child(
-                    el().key(format!("preview-text-{cid}"))
-                        .absolute_frac(0.06, cy_frac - 0.06)
+                    el().key(format!("preview-text-{}", clip.id))
+                        .absolute_frac(0.06, style.y - 0.06)
                         .right_frac(0.06)
                         .center()
-                        .cursor(rune::Cursor::Move)
-                        .on_press(move |st: &mut AppState| {
-                            st.select_clip(cid.clone(), false);
-                        })
-                        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
-                            handle_text_drag(st, *drag, sx, sy, scale, tx);
-                        })
                         .child(
                             text(display)
                                 .font(TextStyle {
@@ -266,130 +242,201 @@ fn safe_area_overlay(t: AiVideoTokens) -> El {
         )
 }
 
-fn selection_gizmo(s: &AppState, clip_id: String, t: AiVideoTokens) -> El {
-    let Some((_, clip)) = s.history.project().clip(&clip_id) else {
-        return el();
-    };
-    let tr = clip.transform;
-    let cid_move = clip_id.clone();
-    let cid_scale = clip_id;
-    let sx = tr.x;
-    let sy = tr.y;
-    let sc = tr.scale;
+const SMALLEST_TITLE: f32 = 16.0;
+const LARGEST_TITLE: f32 = 400.0;
 
-    el().key("preview-selection-gizmo")
-        .absolute_frac(0.08 + tr.x * 0.5, 0.14 + tr.y * 0.5)
-        .right_frac(0.08 - tr.x * 0.5)
-        .bottom_frac(0.16 - tr.y * 0.5)
-        .border(1.5, t.selection_ring)
-        .radius(4.0)
-        .cursor(rune::Cursor::Move)
-        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
-            handle_clip_transform_drag(st, &cid_move, *drag, sx, sy, sc, false, tx);
-        })
-        // Bottom-right scale handle
-        .child(
-            el().key("gizmo-handle-br")
-                .right_frac(-0.025)
-                .bottom_frac(-0.015)
-                .size(10.0, 10.0)
-                .radius(2.0)
+/// Where a clip sits, when it can be seen at all. A title's scale is its type size.
+pub fn placement(project: &Project, clip: &Clip) -> Option<Placement> {
+    match &clip.content {
+        ClipContent::Text { style, .. } => Some(Placement { x: style.x, y: style.y, scale: style.size }),
+        ClipContent::Media { asset, .. } => {
+            let asset = project.asset(asset)?;
+            let tr = clip.transform;
+            (asset.kind != AssetKind::Audio).then_some(Placement { x: 0.5 + tr.x, y: 0.5 + tr.y, scale: tr.scale })
+        }
+    }
+}
+
+/// The edit that puts a clip there.
+pub fn place(clip: &Clip, at: Placement) -> EditCommand {
+    let (mut transform, mut style) = (None, None);
+    match &clip.content {
+        ClipContent::Text { style: now, .. } => {
+            style = Some(ai_video_core::TextStyle { x: at.x, y: at.y, size: at.scale, ..now.clone() });
+        }
+        ClipContent::Media { .. } => {
+            transform = Some(Transform { x: at.x - 0.5, y: at.y - 0.5, scale: at.scale, ..clip.transform });
+        }
+    }
+    EditCommand::UpdateClip {
+        clip: clip.id.clone(),
+        volume: None,
+        fade_in: None,
+        fade_out: None,
+        transform,
+        fit: None,
+        motion: None,
+        color: None,
+        text: None,
+        style,
+    }
+}
+
+/// How much of the canvas a clip covers, as fractions of its width and height.
+fn extent(project: &Project, clip: &Clip, scale: f32) -> (f32, f32) {
+    let (cw, ch) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
+    match &clip.content {
+        ClipContent::Text { text, style } => {
+            // Near enough for a frame around it; the renderer measures the real letters.
+            let size = scale * cw.min(ch) / 1080.0;
+            let letter = size * if style.uppercase { 0.64 } else { 0.54 };
+            let room = style.max_width.clamp(0.1, 1.0) * cw;
+            let (mut lines, mut widest) = (0.0_f32, 0.0_f32);
+            for line in text.lines() {
+                let width = line.chars().count() as f32 * letter;
+                let rows = (width / room).ceil().max(1.0);
+                lines += rows;
+                // Wrapped lines are balanced, so none of them fills the room.
+                let longest = if rows > 1.0 { width / rows * 1.15 } else { width };
+                widest = widest.max(longest.min(room));
+            }
+            let pad = size * 0.3;
+            ((widest + pad * 2.0) / cw, (lines.max(1.0) * size * style.line_height.max(0.8) + pad) / ch)
+        }
+        ClipContent::Media { asset, fit, .. } => {
+            let (mut w, mut h) = (1.0, 1.0);
+            if *fit == Fit::Fit
+                && let Some(a) = project.asset(asset)
+                && a.width > 0
+                && a.height > 0
+            {
+                let wider = (a.width as f32 / a.height as f32) / (cw / ch);
+                if wider > 1.0 { h = 1.0 / wider } else { w = wider }
+            }
+            (w * scale, h * scale)
+        }
+    }
+}
+
+fn on_screen(s: &AppState, clip: &Clip) -> bool {
+    let shown = s.history.project().tracks.iter().any(|t| !t.hidden && t.clips.iter().any(|c| c.id == clip.id));
+    shown && clip.contains(s.playhead)
+}
+
+fn boxed(key: String, at: Placement, (w, h): (f32, f32)) -> El {
+    el().key(key)
+        .absolute_frac(at.x - w * 0.5, at.y - h * 0.5)
+        .right_frac(1.0 - at.x - w * 0.5)
+        .bottom_frac(1.0 - at.y - h * 0.5)
+}
+
+/// The selected clip's frame and handle, and every visible title, ready to be pressed or dragged.
+/// Selecting a title keeps its key, so the press that selects it can go on to move it.
+fn handles(s: &AppState, t: AiVideoTokens) -> El {
+    let p = s.history.project();
+    let mut layer = el().key("preview-handles").absolute(0.0, 0.0).w_full().h_full();
+    let mut corner = None;
+    if let Some(clip) = s.selected_clip().filter(|c| on_screen(s, c))
+        && let Some(now) = placement(p, clip)
+    {
+        let at = s.preview_drag.as_ref().filter(|d| d.clip == clip.id).map_or(now, |d| d.live);
+        let size = extent(p, clip, at.scale);
+        let id = clip.id.clone();
+        layer = layer.child(
+            boxed(format!("preview-clip-{id}"), at, size)
+                .border(1.5, t.selection_ring)
+                .radius(4.0)
+                .cursor(rune::Cursor::Move)
+                .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| drag_clip(st, &id, *drag, false, tx)),
+        );
+        // A clip that fills the canvas keeps its handle within reach.
+        let (pw, ph) = s.preview_size;
+        let (hx, hy) = (7.0 / pw.max(14.0), 7.0 / ph.max(14.0));
+        let (x, y) = ((at.x + size.0 * 0.5).clamp(hx, 1.0 - hx), (at.y + size.1 * 0.5).clamp(hy, 1.0 - hy));
+        let id = clip.id.clone();
+        corner = Some(
+            boxed("gizmo-handle-br".into(), Placement { x, y, scale: 1.0 }, (hx * 2.0, hy * 2.0))
+                .radius(3.0)
                 .fill(Color::WHITE)
                 .border(1.5, t.selection_ring)
                 .cursor(rune::Cursor::ResizeNwse)
-                .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
-                    handle_clip_transform_drag(st, &cid_scale, *drag, sx, sy, sc, true, tx);
-                }),
-        )
+                .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| drag_clip(st, &id, *drag, true, tx)),
+        );
+    }
+    for clip in p.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips) {
+        let title = matches!(clip.content, ClipContent::Text { .. });
+        if !title || !clip.contains(s.playhead) || s.selected_clips.first() == Some(&clip.id) {
+            continue;
+        }
+        let Some(at) = placement(p, clip) else { continue };
+        let id = clip.id.clone();
+        layer = layer.child(
+            boxed(format!("preview-clip-{id}"), at, extent(p, clip, at.scale))
+                .radius(4.0)
+                .cursor(rune::Cursor::Move)
+                .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| drag_clip(st, &id, *drag, false, tx)),
+        );
+    }
+    layer.children(corner)
 }
 
-fn handle_text_drag(
-    st: &mut AppState,
-    drag: Drag,
-    origin_x: f32,
-    origin_y: f32,
-    origin_scale: f32,
-    tx: &mut Tx,
-) {
-    let Some(cid) = st.selected_clips.first().cloned() else {
-        return;
-    };
-    handle_clip_transform_drag(st, &cid, drag, origin_x, origin_y, origin_scale, false, tx);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_clip_transform_drag(
-    st: &mut AppState,
-    clip_id: &str,
-    drag: Drag,
-    origin_x: f32,
-    origin_y: f32,
-    origin_scale: f32,
-    scaling: bool,
-    tx: &mut Tx,
-) {
+fn drag_clip(st: &mut AppState, id: &str, drag: Drag, scaling: bool, tx: &mut Tx) {
     match drag.phase {
         Phase::Down => {
-            st.preview_drag = Some(PreviewDrag {
-                clip_id: Some(clip_id.to_string()),
-                is_caption: false,
+            if st.selected_clips.first().map(String::as_str) != Some(id) {
+                st.select_clip(id.to_string(), false);
+            }
+            // The clip is dragged as it is now, with anything just typed.
+            st.sync_title();
+            let p = st.history.project();
+            let start = p.clip(id).and_then(|(_, c)| placement(p, c));
+            st.preview_drag = start.map(|start| PreviewDrag {
+                clip: id.to_string(),
                 scaling,
-                start_x: origin_x,
-                start_y: origin_y,
-                start_scale: origin_scale,
-                live_x: origin_x,
-                live_y: origin_y,
-                live_scale: origin_scale,
+                start,
+                live: start,
                 snap_x: false,
                 snap_y: false,
             });
             tx.instant();
         }
         Phase::Move => {
-            if let Some(d) = &mut st.preview_drag {
-                if scaling {
-                    let delta = (drag.dx + drag.dy) * 0.004;
-                    d.live_scale = (d.start_scale + delta).clamp(0.2, 4.0);
-                } else {
-                    let mut nx = d.start_x + drag.dx / 300.0;
-                    let mut ny = d.start_y + drag.dy / 520.0;
-                    d.snap_x = nx.abs() < 0.03;
-                    d.snap_y = ny.abs() < 0.03;
-                    if d.snap_x {
-                        nx = 0.0;
-                    }
-                    if d.snap_y {
-                        ny = 0.0;
-                    }
-                    d.live_x = nx.clamp(-0.6, 0.6);
-                    d.live_y = ny.clamp(-0.6, 0.6);
-                }
-                tx.instant();
+            let (pw, ph) = (st.preview_size.0.max(1.0), st.preview_size.1.max(1.0));
+            let project = st.history.project().clone();
+            let Some((_, clip)) = project.clip(id) else { return };
+            let Some(d) = st.preview_drag.as_mut().filter(|d| d.clip == id) else { return };
+            if d.scaling {
+                // The corner follows the pointer; the centre stays.
+                let (w, h) = extent(&project, clip, d.start.scale);
+                let (hw, hh) = (w * pw * 0.5, h * ph * 0.5);
+                let grown = ((hw + drag.dx) * hw + (hh + drag.dy) * hh) / (hw * hw + hh * hh).max(1.0);
+                let (least, most) = match clip.content {
+                    ClipContent::Text { .. } => (SMALLEST_TITLE, LARGEST_TITLE),
+                    ClipContent::Media { .. } => (0.1, 5.0),
+                };
+                d.live.scale = (d.start.scale * grown).clamp(least, most);
+            } else {
+                let (x, y) = (d.start.x + drag.dx / pw, d.start.y + drag.dy / ph);
+                d.snap_x = (x - 0.5).abs() * pw < 6.0;
+                d.snap_y = (y - 0.5).abs() * ph < 6.0;
+                d.live.x = if d.snap_x { 0.5 } else { x.clamp(0.0, 1.0) };
+                d.live.y = if d.snap_y { 0.5 } else { y.clamp(0.0, 1.0) };
             }
+            let edit = place(clip, d.live);
+            st.trying = true;
+            let _ = st.apply_edit("Move", &[edit]);
+            st.trying = false;
+            tx.instant();
         }
         Phase::Up => {
-            if let Some(d) = st.preview_drag.take()
-                && let Some((_, clip)) = st.history.project().clip(clip_id) {
-                    let mut tr = clip.transform;
-                    tr.x = d.live_x;
-                    tr.y = d.live_y;
-                    tr.scale = d.live_scale;
-                    let _ = st.apply_edit(
-                        "Adjust clip position",
-                        &[EditCommand::UpdateClip {
-                            clip: clip_id.to_string(),
-                            volume: None,
-                            fade_in: None,
-                            fade_out: None,
-                            transform: Some(tr),
-                            fit: None,
-                            motion: None,
-                            color: None,
-                            text: None,
-                            style: None,
-                        }],
-                    );
-                }
+            let Some(d) = st.preview_drag.take().filter(|d| d.clip == id) else { return };
+            let edit = st.history.project().clip(id).map(|(_, clip)| place(clip, d.live));
+            // A press that didn't go anywhere, or was called off with Escape, is not an edit.
+            if d.live == d.start || drag.escaped {
+                st.after_project_change();
+            } else if let Some(edit) = edit {
+                let _ = st.apply_edit(if d.scaling { "Resize clip" } else { "Move clip" }, &[edit]);
+            }
         }
     }
 }

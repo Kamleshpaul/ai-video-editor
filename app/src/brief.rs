@@ -237,6 +237,7 @@ impl AppState {
             Some(seconds) => format!("The finished video must be within 2 seconds of {seconds} s, unless there isn't enough good footage."),
             None => "Choose the length the material deserves.".to_string(),
         });
+        details.push("Look at the footage first. If something that shapes the whole video is still open after that, such as which of several subjects it should be about, ask with `ask_user` before cutting.".to_string());
         (asked, details.join("\n"))
     }
 }

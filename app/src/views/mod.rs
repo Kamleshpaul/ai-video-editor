@@ -8,6 +8,7 @@ pub mod home;
 pub mod inspector;
 pub mod picker;
 pub mod preview;
+pub mod questions;
 pub mod start;
 pub mod timeline;
 pub mod titlebar;

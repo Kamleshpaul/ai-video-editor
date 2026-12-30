@@ -26,6 +26,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> 
                 .child(footage(s, k, t))
                 .child(references(s, k, t)),
         )
+        .child(about(s, k, t))
         .child(styles(s, k, t))
         .child(details(s, k, t));
 
@@ -151,7 +152,7 @@ fn zone(
     col()
         .key(format!("start-{name}"))
         .w(0.0)
-        .min_h(214.0)
+        .min_h(150.0)
         .padding(14.0)
         .gap(12.0)
         .radius(12.0)
@@ -323,14 +324,6 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .on_press(move |st: &mut AppState| st.choose_language(language)),
         );
     }
-    let about = TextArea::new(&s.brief.about)
-        .label("What is the video about?")
-        .placeholder("What is it about? Anything to keep, leave out or say on screen?")
-        .auto_grow(2, 5)
-        .on_edit(|st: &mut AppState| &mut st.brief.about)
-        .build(k)
-        .key("start-about")
-        .w_full();
     col()
         .w_full()
         .gap(18.0)
@@ -342,7 +335,18 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .child(col().gap(10.0).child(section("Shape", "", t)).child(shapes)),
         )
         .child(col().gap(10.0).child(section("Spoken language", "For captions", t)).child(languages))
-        .child(col().w_full().gap(10.0).child(section("Tell the AI more", "Optional, in any language", t)).child(about))
+}
+
+fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+    let about = TextArea::new(&s.brief.about)
+        .label("What is the video about?")
+        .placeholder("What is it about? Anything to keep, leave out or say on screen?")
+        .auto_grow(2, 5)
+        .on_edit(|st: &mut AppState| &mut st.brief.about)
+        .build(k)
+        .key("start-about")
+        .w_full();
+    col().w_full().gap(10.0).child(section("Tell the AI more", "Optional, in any language", t)).child(about)
 }
 
 fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {

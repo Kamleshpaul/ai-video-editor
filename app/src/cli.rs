@@ -295,6 +295,7 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
     state.history = History::new(load_project_resolved(path)?);
     state.project_path = Some(path.to_path_buf());
     state.open_empty_window = true;
+    state.unattended = true;
     state.setup_runtime(Arc::new(|| {}));
 
     let started = Instant::now();

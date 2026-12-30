@@ -366,7 +366,6 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
     match &clip.content {
         ClipContent::Text { text: txt, style } => {
-            let cid_txt = cid.clone();
             let cid_sz = cid.clone();
             let cid_op = cid.clone();
             let clip_copy = clip.clone();
@@ -381,24 +380,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         TextInput::new(&s.caption_edit_cache)
                             .placeholder(txt.clone())
                             .on_edit(|st: &mut AppState| &mut st.caption_edit_cache)
-                            .on_submit(move |st: &mut AppState, _| {
-                                let val = st.caption_edit_cache.text.clone();
-                                let _ = st.apply_edit(
-                                    "Edit title text",
-                                    &[EditCommand::UpdateClip {
-                                        clip: cid_txt.clone(),
-                                        volume: None,
-                                        fade_in: None,
-                                        fade_out: None,
-                                        transform: None,
-                                        fit: None,
-                                        motion: None,
-                                        color: None,
-                                        text: Some(val),
-                                        style: None,
-                                    }],
-                                );
-                            })
+                            .on_submit(|st: &mut AppState, _| st.sync_title())
                             .build(k)
                             .w_full(),
                     ),
@@ -955,9 +937,10 @@ fn slider_row(
                 .range(min..=max)
                 .fill()
                 .on_change(move |st: &mut AppState, v: f32, done: bool| {
-                    if done {
-                        on_set(st, v);
-                    }
+                    // Until it is let go, the value is only tried out in the preview.
+                    st.trying = !done;
+                    on_set(st, v);
+                    st.trying = false;
                 })
                 .build(k),
         )
