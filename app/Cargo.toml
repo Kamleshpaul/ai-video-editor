@@ -1,0 +1,16 @@
+[package]
+name = "rushes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Prompt-driven short-form video editor for macOS"
+
+[dependencies]
+rushes-core.workspace = true
+rushes-media.workspace = true
+rushes-agent.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
