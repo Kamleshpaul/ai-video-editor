@@ -16,11 +16,14 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
 ## Make a reel
 
 1. Choose an AI app to edit with, or "Edit by hand". You can change this later.
-2. Make a new project and drop in your clips. Each project keeps its own file and conversation.
-3. Allow speech recognition when macOS asks. Captions and "Remove pauses" need it.
-4. Type what you want: "Cut this to 20 seconds, start with the best line, add
-   bold yellow captions and fade the music out."
-5. Attach an image to show the style you want, or name a font.
+2. Make a new project and drop in your videos, or a whole folder. Folders inside it named `b-roll`
+   and `reference` are used for that.
+3. Drop videos you like under "Edit it like these". The AI measures how fast they cut and looks at
+   their captions and colours. Or pick one of the ready-made styles.
+4. Choose a length and shape, and press "Edit my video". Allow speech recognition when macOS asks:
+   captions and "Remove pauses" need it.
+5. Watch it. Pause anywhere and press C to leave a comment. Add as many as you like, then press
+   "Fix all".
 6. Press Export.
 
 Everything an agent does is a normal edit, so you can undo it or adjust it by hand.

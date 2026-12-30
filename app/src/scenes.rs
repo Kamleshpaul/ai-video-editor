@@ -27,6 +27,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("export-sheet", scene_export_sheet),
     ("exporting", scene_exporting),
     ("dragging", scene_dragging),
+    ("start", scene_start),
+    ("comments", scene_comments),
     ("welcome", scene_welcome),
     ("home", scene_home),
     ("model-picker", scene_model_picker),
@@ -40,6 +42,26 @@ fn scene_empty(s: &mut AppState) {
     s.selected_clips.clear();
     s.detected_agents = fake_agents();
     use_claude(s);
+}
+
+fn scene_start(s: &mut AppState) {
+    populate_rich_project(s);
+    s.messages.clear();
+    s.brief.open = true;
+    s.brief.recipe = Some(1);
+    s.brief.length = Some(30);
+    s.brief.broll = s.history.project().assets.iter().filter(|a| a.id.contains("broll")).map(|a| a.path.clone()).collect();
+    if let Some(id) = s.history.project().references.first().map(|r| r.id.clone()) {
+        s.asset_posters.insert(id, synth_thumb(160, 90, [70, 30, 60], [240, 160, 90], 6));
+    }
+}
+
+fn scene_comments(s: &mut AppState) {
+    populate_rich_project(s);
+    for (at, text) in [(45, "Start closer on my face"), (190, "This shot is too long"), (330, "Bigger title, and make it yellow")] {
+        let _ = s.history.apply("Comment", &[t3_video_core::EditCommand::AddComment { at, text: text.into() }]);
+    }
+    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
 }
 
 fn scene_welcome(s: &mut AppState) {
@@ -510,6 +532,7 @@ pub fn populate_rich_project(s: &mut AppState) {
         tracks: vec![v1, v2, t1, a1],
         style: style_pack,
         captions: CaptionSettings { enabled: true },
+        comments: Vec::new(),
         references: vec![StyleReference {
             id: "r1".into(),
             path: Some(PathBuf::from("/Users/demo/Pictures/ref_grade.png")),

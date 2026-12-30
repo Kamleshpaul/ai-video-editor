@@ -347,6 +347,9 @@ fn tool_get_project(state: &AppState) -> ToolReply {
         "style": p.style,
         "captions": p.captions,
         "references": p.references,
+        "comments": state.open_comments().iter().map(|(at, c)| json!({
+            "id": c.id, "frame": at, "s": p.seconds(*at), "text": c.text,
+        })).collect::<Vec<_>>(),
         "undo_label": state.history.undo_label(),
     });
     ToolReply::text(serde_json::to_string_pretty(&summary).unwrap_or_default())
@@ -454,22 +457,27 @@ fn load_reference_images(path: &Path, content: &mut Vec<ToolContent>) {
         .to_lowercase();
     let is_video = matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm");
     if is_video {
-        if let Ok(info) = t3_video_media::probe(path) {
-            let d = info.duration.max(0.1);
-            let times = [d * 0.2, d * 0.5, d * 0.8];
-            let _ = t3_video_media::thumbnails(path, &times, 480, &mut |i, img| {
-                if let Ok(bytes) = encode_thumb_png(&img) {
-                    content.push(ToolContent::Text(format!(
-                        "Reference frame at {:.2}s",
-                        times.get(i).copied().unwrap_or(0.0)
-                    )));
-                    content.push(ToolContent::Image {
-                        mime: "image/png",
-                        data: bytes,
-                    });
+        let studied = t3_video_media::pace(path, 90.0).and_then(|pace| {
+            let times = pace.shot_middles(8);
+            Ok((t3_video_media::contact_sheet(path, &times)?, pace, times))
+        });
+        match studied {
+            Ok((sheet, pace, times)) => {
+                let list = |times: &[f64]| times.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(", ");
+                let opening = pace.cuts.iter().filter(|c| **c < 3.0).count();
+                content.push(ToolContent::Text(format!(
+                    "First {:.1} s: {} hard cuts, so a shot lasts {:.1} s on average; {opening} of them in the first 3 s. Cuts at (s): {}. The picture shows moments at {} s, left to right, top to bottom.",
+                    pace.seconds,
+                    pace.cuts.len(),
+                    pace.average_shot(),
+                    if pace.cuts.is_empty() { "none".into() } else { list(&pace.cuts[..pace.cuts.len().min(60)]) },
+                    list(&times),
+                )));
+                if let Ok(data) = encode_thumb_png(&sheet) {
+                    content.push(ToolContent::Image { mime: "image/png", data });
                 }
-                true
-            });
+            }
+            Err(e) => content.push(ToolContent::Text(format!("Couldn't read this video: {e}"))),
         }
     } else if let Ok(img) = t3_video_media::load_image(path, 720)
         && let Ok(bytes) = encode_thumb_png(&img) {

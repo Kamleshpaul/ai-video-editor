@@ -38,7 +38,17 @@ pub fn view(
                 .child(Spinner::new().size(12.0).build(k))
                 .child(text("Working").font(k.ty.small).color(t.text_muted))
         } else {
-            el()
+            row()
+                .key("agent-setup")
+                .role("button")
+                .label("Footage, references and style")
+                .h(24.0)
+                .px(7.0)
+                .radius(6.0)
+                .center_y()
+                .hover(k.c.hover)
+                .on_press(|st: &mut AppState| st.brief.open = true)
+                .child(text("References and style").font(k.ty.small).color(t.text_secondary))
         });
 
     // Scrollable thread
@@ -63,7 +73,11 @@ pub fn view(
         }
     }
 
-    let composer = composer_box(s, k, t, overlays);
+    let mut composer = col().w_full().gap(8.0);
+    if let Some(comments) = super::comments::list(s, k, t) {
+        composer = composer.child(el().w_full().px(10.0).child(comments));
+    }
+    let composer = composer.child(composer_box(s, k, t, overlays));
 
     col()
         .key("agent-pane")

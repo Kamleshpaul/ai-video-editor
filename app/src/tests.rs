@@ -815,3 +815,138 @@ fn ages_and_sign_in_scripts_read_right() {
     let script = crate::jobs::sign_in_script(std::path::Path::new("/a b/it's"), &["auth", "login"]);
     assert!(script.contains(r"'/a b/it'\''s' auth login"), "{script}");
 }
+
+#[test]
+fn a_dropped_folder_is_sorted_by_what_its_folders_are_called() {
+    use crate::jobs::{Sorted, Zone};
+    let dir = temp_dir("sort");
+    for file in [
+        "raw/talk.MP4", "raw/.DS_Store", "raw/notes.txt", "B-Roll/coffee.mov", "references/a.mp4", "references/music.mp3",
+        "song.m4a", "Brand.otf", "output/old-edit.mp4",
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let sorted = Sorted::sort(std::slice::from_ref(&dir), Zone::Footage);
+    assert_eq!(sorted.footage, [dir.join("raw/talk.MP4"), dir.join("song.m4a")]);
+    assert_eq!(sorted.broll, [dir.join("B-Roll/coffee.mov")]);
+    assert_eq!(sorted.references, [dir.join("references/a.mp4")]);
+    assert_eq!(sorted.fonts, [dir.join("Brand.otf")]);
+    // Dropped on the references side, all of it is reference.
+    let sorted = Sorted::sort(&[dir.join("raw"), dir.join("B-Roll")], Zone::References);
+    assert_eq!(sorted.references.len(), 2);
+    assert!(sorted.footage.is_empty() && sorted.broll.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_start_screen_becomes_one_message() {
+    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "start").unwrap().1);
+    rt.frame(0.016);
+    assert!(rt.state.starting());
+    rt.click("start-style-2");
+    rt.click("start-length-60");
+    rt.state.brief.about = rune::TextEdit::new("My weekend in Kyoto");
+    let (asked, details) = rt.state.brief_message();
+    assert_eq!(
+        asked,
+        "Edit my footage into a finished 60-second video, documentary style, edited like my reference.\n\nMy weekend in Kyoto"
+    );
+    assert!(details.contains("Call `view_reference`") && details.contains("B-roll, not on the timeline yet: a_broll1"), "{details}");
+    rt.click("start-timeline");
+    assert!(!rt.state.starting());
+    rt.frame(0.016);
+    rt.click("agent-setup");
+    assert!(rt.state.starting());
+
+    // Nothing is sent while files are still being read.
+    rt.state.brief.reading = 1;
+    assert!(!rt.state.may_start());
+}
+
+#[test]
+fn every_style_has_a_look() {
+    let s = AppState::new(Vec::new());
+    for recipe in &crate::brief::RECIPES {
+        assert!(s.recipe_look(recipe).is_some(), "{} needs the {} look", recipe.name, recipe.look);
+    }
+}
+
+#[test]
+fn comments_are_written_at_the_playhead_and_sent_together() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.brief.open = false;
+    rt.frame(0.016);
+    let key = |c: &str| KeyEvent { key: Key::Text(c.into()), mods: Mods::default() };
+    for (at, words) in [(200, "too long"), (60, "zoom in")] {
+        rt.state.seek(at);
+        rt.key(key("c"));
+        rt.frame(0.016);
+        assert_eq!(rt.state.comment_draft.as_ref().map(|d| d.at), Some(at));
+        rt.state.comment_draft.as_mut().unwrap().text = rune::TextEdit::new(words);
+        rt.frame(0.016);
+        rt.click("comment-add");
+        rt.frame(0.016);
+    }
+    let open: Vec<_> = rt.state.open_comments().iter().map(|(at, c)| (*at, c.text.clone())).collect();
+    assert_eq!(open, [(60, "zoom in".to_string()), (200, "too long".to_string())]);
+
+    // Without an AI the comments wait; nothing is lost.
+    rt.state.detected_agents.clear();
+    rt.click("comments-fix");
+    assert_eq!(rt.state.screen, crate::projects::Screen::Welcome);
+    assert_eq!(rt.state.open_comments().len(), 2);
+}
+
+/// The whole way through with a real agent, on a copy of a project whose footage has transcripts:
+/// `LIVE_PROJECT=copy.t3video LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
+#[test]
+#[ignore = "uses a signed-in Claude account"]
+fn live_start_screen_then_comments() {
+    use std::time::{Duration, Instant};
+    let path = PathBuf::from(std::env::var("LIVE_PROJECT").unwrap());
+    let reference = PathBuf::from(std::env::var("LIVE_REFERENCE").unwrap());
+    let mut s = AppState::new(Vec::new());
+    s.open_empty_window = true;
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    s.show_for_test(Project::load(&path).unwrap(), path.clone());
+    let began = Instant::now();
+    let wait = |s: &mut AppState, what: &str, done: &dyn Fn(&AppState) -> bool| {
+        let from = Instant::now();
+        while !done(s) {
+            assert!(from.elapsed() < Duration::from_secs(420), "gave up waiting for {what}");
+            s.poll(began.elapsed().as_secs_f64());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
+    };
+    wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
+    s.choose_model(t3_video_agent::AgentKind::Claude, None);
+    let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
+    s.choose_model(t3_video_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_effort("low");
+
+    s.brief.open = true;
+    s.add_files(&[reference], crate::jobs::Zone::References);
+    wait(&mut s, "reference", &|s| s.brief.reading == 0 && !s.history.project().references.is_empty());
+    s.brief.recipe = Some(1);
+    s.brief.length = Some(15);
+    s.start_ai_edit();
+    assert!(s.agent_busy);
+    wait(&mut s, "edit", &|s| !s.agent_busy);
+    let edited = s.history.project().clone();
+    edited.save(&path.with_file_name("live-edit.t3video")).unwrap();
+
+    for (at, text) in [(10, "Zoom in closer here"), (90, "Make the captions yellow from here on, whole video is fine")] {
+        s.apply_edit("Comment", &[EditCommand::AddComment { at, text: text.into() }]).unwrap();
+    }
+    s.fix_comments();
+    wait(&mut s, "comments", &|s| !s.agent_busy);
+    for m in &s.messages {
+        println!("[{:?}] {}", m.role, m.text);
+    }
+    println!("{:.1} s long, {} open", s.history.project().seconds(s.history.project().duration()), s.open_comments().len());
+    s.history.project().save(&path.with_file_name("live-fixed.t3video")).unwrap();
+    assert!(s.open_comments().is_empty());
+}

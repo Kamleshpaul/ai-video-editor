@@ -1076,3 +1076,43 @@ fn property_random_edits_preserve_invariants_and_undo_cleanly() {
     assert_eq!(**h2.project(), initial);
     assert!(h2.undo().is_none());
 }
+
+#[test]
+fn comments_stay_with_their_footage() {
+    let mut h = History::new(Project::default());
+    let asset = Asset {
+        id: String::new(),
+        path: "talk.mp4".into(),
+        name: "talk".into(),
+        kind: AssetKind::Video,
+        duration: 20.0,
+        width: 1080,
+        height: 1920,
+        fps: 30.0,
+        has_audio: true,
+        transcript: None,
+    };
+    let id = h.apply("Import", &[EditCommand::AddAsset { asset }]).unwrap()[0].created[0].clone();
+    h.apply("Place", &[EditCommand::AddClip {
+        asset: id, track: None, at: None, source_in: 0.0, source_out: None, fit: None,
+    }]).unwrap();
+    h.apply("Comment", &[EditCommand::AddComment { at: 300, text: "  too slow ".into() }]).unwrap();
+    let comment = h.project().comments[0].clone();
+    assert_eq!((comment.text.as_str(), h.project().comment_frame(&comment)), ("too slow", 300));
+
+    // Three seconds go from before it, then the footage it is about goes too.
+    h.apply("Cut", &[EditCommand::CutRange { start: 60, end: 150 }]).unwrap();
+    assert_eq!(h.project().comment_frame(&comment), 210);
+    h.apply("Cut", &[EditCommand::CutRange { start: 200, end: 220 }]).unwrap();
+    assert_eq!(h.project().comment_frame(&comment), 300);
+
+    h.apply("Fix", &[EditCommand::UpdateComment { comment: comment.id.clone(), text: None, done: Some(true) }]).unwrap();
+    assert_eq!(h.project().open_comments().count(), 0);
+    h.undo();
+    assert_eq!(h.project().open_comments().count(), 1, "undoing the fix asks for it again");
+
+    assert!(h.apply("Empty", &[EditCommand::AddComment { at: 0, text: "  ".into() }]).is_err());
+    assert!(h.apply("Gone", &[EditCommand::RemoveComment { comment: "n999".into() }]).is_err());
+    h.apply("Remove", &[EditCommand::RemoveComment { comment: comment.id }]).unwrap();
+    assert!(h.project().comments.is_empty());
+}

@@ -1,12 +1,14 @@
 //! Root view shell and pane layout.
 
 pub mod agent;
+pub mod comments;
 pub mod empty;
 pub mod export;
 pub mod home;
 pub mod inspector;
 pub mod picker;
 pub mod preview;
+pub mod start;
 pub mod timeline;
 pub mod titlebar;
 pub mod welcome;
@@ -33,6 +35,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             welcome::view(s, k, t)
         } else if s.screen == Screen::Home {
             home::view(s, k, t)
+        } else if s.starting() && !s.export.open {
+            start::view(s, k, t, &mut overlays)
         } else if s.is_empty() && !s.export.open && s.messages.is_empty() {
             empty::view(s, k, t)
         } else {

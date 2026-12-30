@@ -7,7 +7,8 @@ media frameworks. No ffmpeg, no C/C++/Swift, no web view, no async runtime (thre
 - `crates/t3-video-media`: probing, thumbnails, waveforms, speech, compositor, preview, export.
 - `crates/t3-video-agent`: finds agent CLIs, runs conversations, MCP tool bridge.
 - `app`: the Rune window and the `t3-video-editor` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
-  `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort.
+  `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort;
+  `brief.rs` is the start screen (styles are `RECIPES`); `comments.rs` is notes for the AI to fix.
 
 Rules
 - Every change to a project is an `EditCommand` through `History`. UI and agents share it.

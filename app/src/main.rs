@@ -1,8 +1,10 @@
 //! T3 Video Editor — prompt-driven short-form video editor for macOS.
 
 mod ai;
+mod brief;
 mod bundle;
 mod cli;
+mod comments;
 mod jobs;
 mod keys;
 mod projects;

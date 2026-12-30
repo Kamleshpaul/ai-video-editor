@@ -2,9 +2,11 @@
 //! `History::apply` via `AppState::apply_edit`.
 
 use crate::ai::{Picker, Settings};
+use crate::brief::Brief;
+use crate::comments::CommentDraft;
 use crate::projects::{Screen, Shelf};
 use crate::jobs::{
-    self, JobBridge, JobEvent, JobSender, load_recent_projects, record_recent_project, thumb_to_pixels,
+    self, JobBridge, JobEvent, JobSender, Zone, load_recent_projects, record_recent_project, thumb_to_pixels,
 };
 use crate::surface;
 use crate::theme::t3video_theme;
@@ -410,6 +412,8 @@ pub struct AppState {
     pub timeline_drag: TimelineDrag,
     pub context_menu: Option<ContextMenuState>,
     pub drop_hover: bool,
+    pub brief: Brief,
+    pub comment_draft: Option<CommentDraft>,
     pub pending_file_drops: HashMap<PathBuf, (Id, Frame)>,
     pub file_drop_preview: Option<TimelineFileDropPreview>,
 
@@ -522,6 +526,8 @@ impl AppState {
             timeline_drag: TimelineDrag::None,
             context_menu: None,
             drop_hover: false,
+            brief: Brief::default(),
+            comment_draft: None,
             pending_file_drops: HashMap::new(),
             file_drop_preview: None,
 
@@ -710,7 +716,8 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let display = if !summary.is_empty() {
+        // A long list says less than the agent's own words for it.
+        let display = if !summary.is_empty() && (outcomes.len() <= 3 || label.trim().is_empty()) {
             summary
         } else {
             label.to_string()
@@ -941,48 +948,16 @@ impl AppState {
             }
         }
         self.file_drop_preview = None;
-        self.import_paths(paths);
+        self.add_files(paths, Zone::Footage);
     }
 
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
-        let Some(sender) = self.jobs_sender() else {
+        let is_project = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("t3video"));
+        if let Some(project) = paths.iter().find(|p| is_project(p)) {
+            self.open_project_file(project.clone());
             return;
-        };
-        let mut any = false;
-        let mut media = Vec::new();
-        for path in paths {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            match ext.as_str() {
-                "t3video" => {
-                    jobs::spawn_load_project(sender.clone(), path.clone());
-                    any = true;
-                }
-                "ttf" | "otf" | "ttc" => {
-                    jobs::spawn_register_font(sender.clone(), path.clone());
-                    any = true;
-                }
-                "mp4" | "mov" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" | "aif" | "jpg" | "jpeg"
-                | "png" | "heic" | "webp" | "gif" => {
-                    media.push(path.clone());
-                    any = true;
-                }
-                _ => {}
-            }
         }
-        if !media.is_empty() {
-            if self.screen != Screen::Editor {
-                self.new_project();
-            }
-            let sender = self.jobs_sender().unwrap_or(sender);
-            jobs::spawn_probe(sender, media, self.is_empty());
-        }
-        if !any && !paths.is_empty() {
-            self.push_toast("Unsupported file type", true);
-        }
+        self.add_files(paths, Zone::Footage);
     }
 
     pub fn attach_paths(&mut self, paths: &[PathBuf]) {
@@ -1089,24 +1064,37 @@ impl AppState {
         if prompt.is_empty() || self.agent_busy {
             return;
         }
-        if self.session.is_none() && self.current_agent().is_none() {
+        if !self.agent_ready() {
             self.composer = TextEdit::new(&prompt);
-            if self.detecting_agents {
-                self.push_toast("Still looking for your AI. Try again in a few seconds.", false);
-            } else {
-                self.open_welcome();
-            }
             return;
         }
+        self.composer = TextEdit::new("");
+        self.send_message(&prompt, "");
+    }
+
+    /// Whether a message can go out. If not, says so or offers to connect an AI.
+    pub fn agent_ready(&mut self) -> bool {
+        if self.session.is_some() || self.current_agent().is_some() {
+            return true;
+        }
+        if self.detecting_agents {
+            self.push_toast("Still looking for your AI. Try again in a few seconds.", false);
+        } else {
+            self.open_welcome();
+        }
+        false
+    }
+
+    /// Sends `prompt`, which the thread shows, with `details` only the agent reads.
+    pub fn send_message(&mut self, prompt: &str, details: &str) {
         let msg_id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage {
             id: msg_id,
             role: ChatRole::User,
-            text: prompt.clone(),
+            text: prompt.to_string(),
             sent_to: self.current_model_label(),
         });
-        self.composer = TextEdit::new("");
 
         // Build attachment context note.
         let att_note = if self.attachments.is_empty() {
@@ -1126,7 +1114,10 @@ impl AppState {
             self.attachments.clear();
             format!("\n\nAttached:\n{}", lines.join("\n"))
         };
-        let full_message = format!("{prompt}{att_note}");
+        let mut full_message = format!("{prompt}{att_note}");
+        if !details.is_empty() {
+            full_message.push_str(&format!("\n\n{details}"));
+        }
 
         // If a session is already running (including fake sessions in tests), reuse it.
         if let Some(session) = &self.session {
@@ -1153,6 +1144,9 @@ impl AppState {
             return;
         };
         let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("t3-video-editor"));
+        // Tests run in a binary of their own, which has no `mcp` command.
+        #[cfg(test)]
+        let mcp_exe = mcp_exe.ancestors().nth(2).unwrap_or(&mcp_exe).join("t3-video-editor");
         let cwd = jobs::support_dir().join("agent");
         let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
@@ -1322,7 +1316,9 @@ impl AppState {
                 path,
                 auto_place,
                 result,
-            } => match result {
+            } => {
+                self.brief.reading = self.brief.reading.saturating_sub(1);
+                match result {
                 Ok(info) => {
                     let is_image = info.kind == AssetKind::Image;
                     let has_audio = info.has_audio;
@@ -1434,7 +1430,9 @@ impl AppState {
                     self.pending_file_drops.remove(&path);
                     self.push_toast(format!("Couldn't import file: {e}"), true);
                 }
-            },
+                }
+            }
+            JobEvent::FilesSorted(sorted) => self.files_sorted(sorted),
             JobEvent::Poster { asset_id, image } => {
                 if let Some(px) = thumb_to_pixels(&image) {
                     self.asset_posters.insert(asset_id, px);

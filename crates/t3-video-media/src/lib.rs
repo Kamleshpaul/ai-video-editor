@@ -7,11 +7,13 @@
 
 pub mod analysis;
 pub mod fonts;
+pub mod pace;
 pub mod render;
 pub mod speech;
 
 pub use analysis::{MediaInfo, ThumbImage, load_image, probe, thumbnails, waveform};
 pub use fonts::{FontInfo, families, register_font};
+pub use pace::{Pace, contact_sheet, pace};
 pub use render::{
     CancelToken, ExportCodec, ExportSettings, PlayerFrame, PreviewPlayer, SharedPixelBuffer, export, render_frame,
     render_png,

@@ -349,6 +349,12 @@ pub mod icons {
         body: r#"<path d="M4.2 6.2L8 10L11.8 6.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
     };
 
+    pub static COMMENT: Icon = Icon {
+        name: "t3video-comment",
+        view: 16.0,
+        body: r#"<path d="M3.5 2.8H12.5A1.3 1.3 0 0 1 13.8 4.1V9.9A1.3 1.3 0 0 1 12.5 11.2H7.6L4.6 13.6V11.2H3.5A1.3 1.3 0 0 1 2.2 9.9V4.1A1.3 1.3 0 0 1 3.5 2.8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+    };
+
     pub static CLOSE: Icon = Icon {
         name: "t3video-close",
         view: 16.0,

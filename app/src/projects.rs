@@ -94,6 +94,8 @@ impl AppState {
         self.pending_file_drops.clear();
         self.file_drop_preview = None;
         self.attachments.clear();
+        self.brief = Default::default();
+        self.comment_draft = None;
         self.active_tool_ids.clear();
         self.composer = TextEdit::new("");
         self.last_saved_text = None;
@@ -109,6 +111,12 @@ impl AppState {
         // Nothing has been edited yet.
         self.autosave_dirty = false;
         self.autosave_due = None;
+    }
+
+    #[cfg(test)]
+    pub fn show_for_test(&mut self, project: Project, path: PathBuf) {
+        self.show_project(project, Some(path));
+        self.screen = Screen::Editor;
     }
 
     pub fn new_project(&mut self) {
@@ -128,6 +136,11 @@ impl AppState {
             jobs::record_recent_project(&path);
         }
         let Some(sender) = self.jobs_sender() else { return };
+        for r in self.history.project().references.clone() {
+            if let Some(path) = r.path {
+                jobs::spawn_poster(sender.clone(), r.id, path);
+            }
+        }
         for a in self.history.project().assets.clone() {
             let image = a.kind == AssetKind::Image;
             let thumbs = if image { 1 } else { (a.duration.ceil() as usize).clamp(4, 16) };

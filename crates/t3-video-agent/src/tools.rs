@@ -46,6 +46,9 @@ EditCommand examples:
 - set_captions: {"op":"set_captions","enabled":true}
 - add_reference: {"op":"add_reference","path":"/path/to/ref.png","note":"Clean yellow captions"}
 - remove_reference: {"op":"remove_reference","reference":"r1"}
+- add_comment: {"op":"add_comment","at":90,"text":"Too slow here"}
+- update_comment: {"op":"update_comment","comment":"n1","done":true}
+- remove_comment: {"op":"remove_comment","comment":"n1"}
 - rename: {"op":"rename","name":"Morning Coffee Reel"}"##;
 
 /// Every tool's name.
@@ -81,7 +84,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "get_project",
-            "description": "Returns a compact summary of the open project: canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), current style, caption settings, style references, selection, and playhead.",
+            "description": "Returns a compact summary of the open project: canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), current style, caption settings, style references, the user's open comments, selection, and playhead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -149,6 +152,9 @@ pub fn definitions() -> Vec<Value> {
                                         "set_captions",
                                         "add_reference",
                                         "remove_reference",
+                                        "add_comment",
+                                        "update_comment",
+                                        "remove_comment",
                                         "rename"
                                     ]
                                 }
@@ -369,6 +375,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 28, "expected all 28 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 31, "expected all 31 EditCommand variants documented");
     }
 }

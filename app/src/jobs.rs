@@ -30,6 +30,7 @@ pub enum JobEvent {
         auto_place: bool,
         result: Result<MediaInfo, String>,
     },
+    FilesSorted(Sorted),
     Poster {
         asset_id: Id,
         image: ThumbImage,
@@ -91,6 +92,7 @@ impl JobEvent {
         matches!(
             self,
             Self::Probed { .. }
+                | Self::FilesSorted(_)
                 | Self::Poster { .. }
                 | Self::Thumbnail { .. }
                 | Self::Waveform { .. }
@@ -213,6 +215,97 @@ pub fn spawn_probe(sender: JobSender, paths: Vec<PathBuf>, auto_place: bool) {
             let result = t3_video_media::probe(&path).map_err(|e| e.to_string());
             s.send(JobEvent::Probed { path, auto_place, result });
         }
+    });
+}
+
+/// Where on the start screen something was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Footage,
+    Broll,
+    References,
+}
+
+/// Dropped files and folders, taken apart by what they are for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sorted {
+    pub footage: Vec<PathBuf>,
+    pub broll: Vec<PathBuf>,
+    pub references: Vec<PathBuf>,
+    pub fonts: Vec<PathBuf>,
+    /// Files past the most that are taken at once.
+    pub left_out: usize,
+}
+
+impl Sorted {
+    const MOST: usize = 120;
+
+    pub fn is_empty(&self) -> bool {
+        self.footage.is_empty() && self.broll.is_empty() && self.references.is_empty() && self.fonts.is_empty()
+    }
+
+    /// Looks through folders. One named "b-roll" or "reference" says what its files are for.
+    pub fn sort(paths: &[PathBuf], zone: Zone) -> Self {
+        let mut sorted = Self::default();
+        for path in paths {
+            sorted.take(path, zone, 0);
+        }
+        sorted
+    }
+
+    fn take(&mut self, path: &Path, zone: Zone, depth: usize) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if name.starts_with('.') || depth > 5 {
+            return;
+        }
+        if path.is_dir() {
+            if depth > 0 && matches!(name.as_str(), "output" | "outputs" | "export" | "exports") {
+                return;
+            }
+            let zone = match zone {
+                Zone::Footage if name.contains("reference") || name == "style" => Zone::References,
+                Zone::Footage if ["b-roll", "broll", "b roll", "b_roll"].iter().any(|b| name.contains(b)) => Zone::Broll,
+                zone => zone,
+            };
+            let mut inside: Vec<PathBuf> =
+                std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            inside.retain(|p| !p.is_symlink());
+            inside.sort();
+            for path in inside {
+                self.take(&path, zone, depth + 1);
+            }
+            return;
+        }
+        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let picture = matches!(
+            ext.as_str(),
+            "mp4" | "mov" | "m4v" | "jpg" | "jpeg" | "png" | "heic" | "webp" | "gif"
+        );
+        let sound = matches!(ext.as_str(), "mp3" | "m4a" | "wav" | "aiff" | "aif");
+        let list = match zone {
+            _ if matches!(ext.as_str(), "ttf" | "otf" | "ttc") => &mut self.fonts,
+            Zone::References if picture => &mut self.references,
+            Zone::Broll if picture => &mut self.broll,
+            Zone::Footage | Zone::Broll if picture || sound => &mut self.footage,
+            _ => return,
+        };
+        if list.len() < Self::MOST { list.push(path.to_path_buf()) } else { self.left_out += 1 }
+    }
+}
+
+pub fn spawn_sort_files(sender: JobSender, paths: Vec<PathBuf>, zone: Zone) {
+    spawn_guarded(sender, "Looking through your files", move |s| {
+        s.send(JobEvent::FilesSorted(Sorted::sort(&paths, zone)));
+    });
+}
+
+/// One picture of a style reference.
+pub fn spawn_poster(sender: JobSender, id: Id, path: PathBuf) {
+    spawn_guarded(sender, "Reading a reference", move |s| {
+        let _ = t3_video_media::thumbnails(&path, &[1.0], 180, &mut |_, image| {
+            s.send(JobEvent::Poster { asset_id: id.clone(), image });
+            true
+        });
     });
 }
 

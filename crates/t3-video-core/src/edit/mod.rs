@@ -176,7 +176,30 @@ pub enum EditCommand {
         note: String,
     },
     RemoveReference { reference: Id },
+    AddComment { at: Frame, text: String },
+    UpdateComment {
+        comment: Id,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        done: Option<bool>,
+    },
+    RemoveComment { comment: Id },
     Rename { name: String },
+}
+
+fn comment_text(text: &str) -> Result<String, EditError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(EditError::new("a comment needs some text"));
+    }
+    Ok(text.to_string())
+}
+
+fn comment_mut<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut Comment, EditError> {
+    let known: Vec<&str> = project.comments.iter().map(|c| c.id.as_str()).collect();
+    let missing = EditError::new(format!("no comment '{id}'; there are: {}", known.join(", ")));
+    project.comments.iter_mut().find(|c| c.id == id).ok_or(missing)
 }
 
 fn yes() -> bool {
@@ -342,6 +365,33 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
                 created: Vec::new(),
                 summary: format!("Removed reference {reference}"),
             })
+        }
+        EditCommand::AddComment { at, text } => {
+            let text = comment_text(text)?;
+            let at = (*at).clamp(0, (project.duration() - 1).max(0));
+            let shown = project.clip_at(at);
+            let asset = shown.and_then(Clip::asset_id).map(str::to_string);
+            let source = shown.and_then(|c| project.source_time(c, at)).unwrap_or(0.0);
+            let id = project.fresh_id("n");
+            project.comments.push(Comment { id: id.clone(), at, asset, source, text, done: false });
+            Ok(EditOutcome { created: vec![id], summary: "Added comment".into() })
+        }
+        EditCommand::UpdateComment { comment, text, done } => {
+            let text = text.as_deref().map(comment_text).transpose()?;
+            let found = comment_mut(project, comment)?;
+            if let Some(text) = text {
+                found.text = text;
+            }
+            if let Some(done) = done {
+                found.done = *done;
+            }
+            let summary = if *done == Some(true) { "Marked comment done" } else { "Changed comment" };
+            Ok(EditOutcome { created: Vec::new(), summary: summary.into() })
+        }
+        EditCommand::RemoveComment { comment } => {
+            comment_mut(project, comment)?;
+            project.comments.retain(|c| c.id != *comment);
+            Ok(EditOutcome { created: Vec::new(), summary: "Removed comment".into() })
         }
         EditCommand::Rename { name } => {
             let trimmed = name.trim();

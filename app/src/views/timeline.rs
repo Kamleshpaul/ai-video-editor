@@ -449,6 +449,13 @@ fn timeline_body(s: &AppState, k: &Kit, t: T3VideoTokens, lanes_w: f32) -> El {
         }
     }
 
+    for (at, comment) in s.open_comments() {
+        let x = frame_to_x(at as f64, scroll, ppf);
+        if (0.0..track_area_w).contains(&x) {
+            ruler = ruler.child(super::comments::pin(&comment.id, x, RULER_H, at, t));
+        }
+    }
+
     // Track lanes
     let mut lanes_col = col()
         .key("tl-lanes-stack")

@@ -266,3 +266,63 @@ fn transcribe_guards_missing_usage_description() {
         assert!(err.contains("NSSpeechRecognitionUsageDescription"), "unexpected err: {err}");
     }
 }
+
+/// Three shots of 1.0, 0.5 and 1.5 seconds with movement in each, written by our own exporter.
+#[test]
+fn pace_finds_the_cuts_and_nothing_else() {
+    use t3_video_core::{Asset, EditCommand, History, Motion, Project};
+    let shots = ["still_a.png", "still_b.png", "still_c.png"];
+    let dir = std::env::temp_dir().join(format!("t3video-pace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = History::new(Project::default());
+    let canvas = EditCommand::SetCanvas { width: Some(360), height: Some(640), fps: Some(30), background: None };
+    h.apply("Canvas", &[canvas]).unwrap();
+    for (i, (name, seconds)) in shots.iter().zip([1.0, 0.5, 1.5]).enumerate() {
+        let path = dir.join(name);
+        write_checks(&path, i as u8);
+        let asset: Asset = probe(&path).unwrap().into_asset(&path);
+        let id = h.apply("Add", &[EditCommand::AddAsset { asset }]).unwrap()[0].created[0].clone();
+        let clip = h.apply("Place", &[EditCommand::AddClip {
+            asset: id, track: Some("v1".into()), at: None, source_in: 0.0, source_out: Some(seconds), fit: None,
+        }]).unwrap()[0].created[0].clone();
+        h.apply("Move", &[EditCommand::UpdateClip {
+            clip, volume: None, fade_in: None, fade_out: None, transform: None, fit: None,
+            motion: Some(Motion::ZoomIn), color: None, text: None, style: None,
+        }]).unwrap();
+    }
+    let video = dir.join("cut.mp4");
+    let settings = t3_video_media::ExportSettings {
+        short_side: 360, fps: 30, codec: t3_video_media::ExportCodec::H264, bitrate: None,
+    };
+    t3_video_media::export(h.project(), &video, &settings, &|_| {}, &CancelToken::default()).unwrap();
+
+    let pace = t3_video_media::pace(&video, 60.0).unwrap();
+    assert_eq!(pace.cuts.len(), 2, "{pace:?}");
+    assert!((pace.cuts[0] - 1.0).abs() < 0.05 && (pace.cuts[1] - 1.5).abs() < 0.05, "{pace:?}");
+    assert!((pace.average_shot() - 1.0).abs() < 0.05);
+    assert_eq!(pace.shot_middles(2).len(), 2);
+
+    let sheet = t3_video_media::contact_sheet(&video, &pace.shot_middles(8)).unwrap();
+    assert_eq!(sheet.rgba.len(), (sheet.width * sheet.height * 4) as usize);
+    assert!(sheet.width > sheet.height, "four upright pictures in a row: {}x{}", sheet.width, sheet.height);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A checkerboard in one of three colours, as a BMP under any name ImageIO will sniff.
+fn write_checks(path: &Path, which: u8) {
+    let (w, h) = (360u32, 640u32);
+    let mut bytes = b"BM".to_vec();
+    for v in [54 + w * h * 4, 0, 54, 40, w, h, 1 | 32 << 16, 0, w * h * 4, 2835, 2835, 0, 0] {
+        bytes.extend(v.to_le_bytes());
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let on = (x / 60 + y / 60) % 2 == 0;
+            let level = if on { 220 } else { 60 };
+            let mut pixel = [20, 20, 20, 255];
+            pixel[which as usize % 3] = level;
+            bytes.extend(pixel);
+        }
+    }
+    std::fs::write(path, bytes).unwrap();
+}

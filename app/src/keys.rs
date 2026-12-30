@@ -1,5 +1,6 @@
 //! Keyboard shortcuts. Text fields keep their own keys (`tx.text_focused()`).
 
+use crate::jobs::Zone;
 use crate::projects::Screen;
 use crate::state::AppState;
 use rune::{Key, KeyEvent, Tx};
@@ -23,6 +24,10 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     {
         s.choose_picker_row(n as usize - 1);
         return true;
+    }
+
+    if s.starting() && !ev.mods.cmd && ev.key != Key::Escape {
+        return false;
     }
 
     // Global command shortcuts work even while editing, except undo/redo inside text fields.
@@ -79,6 +84,9 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if ev.key == Key::Escape {
         if s.renaming_project {
             s.renaming_project = false;
+            return true;
+        }
+        if s.comment_draft.take().is_some() {
             return true;
         }
         if s.word_edit_target.is_some() {
@@ -146,6 +154,10 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                 s.step_frames(10);
                 true
             }
+            "c" | "C" => {
+                s.start_comment(tx);
+                true
+            }
             "b" | "B" => {
                 s.split_at_playhead();
                 true
@@ -171,6 +183,30 @@ pub fn open_import_dialog(tx: &mut Tx) {
     tx.open_files(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(paths)) = res {
             s.import_paths(&paths);
+        }
+    });
+}
+
+pub fn open_zone_dialog(zone: Zone, folder: bool, tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new();
+    let what = if zone == Zone::References { "Choose references" } else { "Choose footage" };
+    opts.title = what.into();
+    if folder {
+        tx.open_folder(opts, move |s: &mut AppState, res, _| {
+            if let Ok(Some(path)) = res {
+                s.add_files(&[path], zone);
+            }
+        });
+        return;
+    }
+    let kinds: &[&str] = if zone == Zone::References {
+        &["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "webp"]
+    } else {
+        &["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aiff", "jpg", "jpeg", "png", "heic", "webp", "gif"]
+    };
+    tx.open_files(opts.filter("Media", kinds), move |s: &mut AppState, res, _| {
+        if let Ok(Some(paths)) = res {
+            s.add_files(&paths, zone);
         }
     });
 }

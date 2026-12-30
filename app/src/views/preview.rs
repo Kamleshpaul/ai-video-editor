@@ -102,7 +102,7 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
 
     let transport = transport_bar(s, k, t);
 
-    col()
+    let mut pane = col()
         .key("preview-pane")
         .grow(1.0)
         .min_w(260.0)
@@ -110,8 +110,11 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .min_h(0.0)
         .fill(t.surface_stage)
         .child(stage)
-        .child(super::h_rule("transport-rule", t))
-        .child(transport)
+        .child(super::h_rule("transport-rule", t));
+    if let Some(draft) = super::comments::draft_bar(s, k, t) {
+        pane = pane.child(draft).child(super::h_rule("comment-rule", t));
+    }
+    pane.child(transport)
 }
 
 fn scene_overlays(s: &AppState) -> El {
@@ -461,6 +464,11 @@ fn transport_bar(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
         .font(mono_style(10.5))
         .color(t.text_muted);
 
+    let mut right = row().gap(6.0).center_y();
+    if !s.settings.by_hand {
+        right = right.child(super::comments::button(s, k, t));
+    }
+
     row()
         .key("transport-bar")
         .w_full()
@@ -479,13 +487,7 @@ fn transport_bar(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
                 .child(play_btn)
                 .child(step_fwd),
         )
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(dims)
-                .child(safe_btn),
-        )
+        .child(right.child(dims).child(safe_btn))
 }
 
 pub fn rgba_to_color(c: Rgba) -> Color {

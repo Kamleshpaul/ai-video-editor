@@ -23,6 +23,8 @@ pub struct Project {
     pub captions: CaptionSettings,
     /// Style reference images/videos and notes the user gave the agent.
     pub references: Vec<StyleReference>,
+    /// Notes the user left at moments of the video, for the agent to act on.
+    pub comments: Vec<Comment>,
     /// Monotonic counter behind [`Project::fresh_id`].
     pub next_id: u64,
 }
@@ -224,6 +226,23 @@ pub struct StyleReference {
     pub note: String,
 }
 
+/// "This bit drags", said at one moment. It belongs to the footage shown there, so it stays with
+/// it when edits before it move everything along.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: Id,
+    /// Where it was written.
+    pub at: Frame,
+    #[serde(default)]
+    pub asset: Option<Id>,
+    /// Seconds into that asset.
+    #[serde(default)]
+    pub source: f64,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
 pub(crate) fn one() -> f32 {
     1.0
 }
@@ -311,6 +330,7 @@ impl Default for Project {
             style: StylePack::default(),
             captions: CaptionSettings::default(),
             references: Vec::new(),
+            comments: Vec::new(),
             next_id: 1,
         }
     }
@@ -340,7 +360,8 @@ impl Project {
             self.next_id += 1;
             let taken = self.assets.iter().any(|a| a.id == id)
                 || self.tracks.iter().any(|t| t.id == id || t.clips.iter().any(|c| c.id == id))
-                || self.references.iter().any(|r| r.id == id);
+                || self.references.iter().any(|r| r.id == id)
+                || self.comments.iter().any(|c| c.id == id);
             if !taken {
                 return id;
             }
@@ -380,6 +401,41 @@ impl Project {
             }
             ClipContent::Text { .. } => None,
         }
+    }
+
+    /// The clip a comment made at `frame` is about: the topmost footage showing, else what's heard.
+    pub fn clip_at(&self, frame: Frame) -> Option<&Clip> {
+        let on = |kind| {
+            self.tracks
+                .iter()
+                .rev()
+                .filter(move |t| t.kind == kind && !t.hidden)
+                .find_map(|t| t.clips.iter().find(|c| c.contains(frame)))
+        };
+        on(TrackKind::Video).or_else(|| on(TrackKind::Audio))
+    }
+
+    /// Where a comment is now. If its footage was cut, the place it was written.
+    pub fn comment_frame(&self, comment: &Comment) -> Frame {
+        let followed = comment.asset.as_deref().and_then(|asset| {
+            self.tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.asset_id() == Some(asset))
+                .filter_map(|c| match &c.content {
+                    ClipContent::Media { source_in, speed, .. } => {
+                        let into = (comment.source - source_in) / f64::from(speed.max(0.01));
+                        Some(c.start + self.frames(into)).filter(|f| c.contains(*f))
+                    }
+                    ClipContent::Text { .. } => None,
+                })
+                .min_by_key(|f| (f - comment.at).abs())
+        });
+        followed.unwrap_or(comment.at).clamp(0, (self.duration() - 1).max(0))
+    }
+
+    pub fn open_comments(&self) -> impl Iterator<Item = &Comment> {
+        self.comments.iter().filter(|c| !c.done)
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
