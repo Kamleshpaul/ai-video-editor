@@ -1,0 +1,1441 @@
+//! Every change that can be made to a project. The JSON form is what agents send, so it is
+//! forgiving: optional fields default sensibly and errors say how to fix the call.
+mod cuts;
+mod patch;
+mod validate;
+
+use crate::model::*;
+use crate::style::{ColorAdjust, StylePack, TextStyle};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use validate::*;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EditCommand {
+    /// Adds a probed file to the library. `asset.id` may be empty: a fresh one is assigned and
+    /// returned. Adding the same path twice returns the existing asset.
+    AddAsset { asset: Asset },
+    /// Removes the asset and every clip that uses it.
+    RemoveAsset { asset: Id },
+    SetTranscript { asset: Id, transcript: Transcript },
+    /// Fix a misheard word. Empty text removes it from captions (the footage stays).
+    EditWord { asset: Id, index: usize, text: String },
+
+    /// Places media. `track` defaults to v1 for video/images and a1 for audio. `at` defaults to
+    /// the end of that track. On v1, inserting at a point inside or between clips pushes later
+    /// clips right (splitting a clip under `at`); on other tracks it must not collide, else a
+    /// free track of that kind is used or created. `source_out` defaults to the end of the
+    /// source (3 s for images).
+    AddClip {
+        asset: Id,
+        #[serde(default)]
+        track: Option<Id>,
+        #[serde(default)]
+        at: Option<Frame>,
+        #[serde(default)]
+        source_in: f64,
+        #[serde(default)]
+        source_out: Option<f64>,
+        #[serde(default)]
+        fit: Option<Fit>,
+    },
+    /// A title. `style` defaults to the pack's title style.
+    AddText {
+        text: String,
+        at: Frame,
+        duration: Frame,
+        #[serde(default)]
+        track: Option<Id>,
+        #[serde(default)]
+        style: Option<TextStyle>,
+    },
+    /// Split clips under `at` (one clip, or every unlocked track's when `clip` is None).
+    Split {
+        at: Frame,
+        #[serde(default)]
+        clip: Option<Id>,
+    },
+    /// `ripple` closes the gap. Rippling on v1 also shifts text/overlay clips after the gap by
+    /// the same amount, so titles stay on their moments; music (audio tracks) never shifts.
+    DeleteClips {
+        clips: Vec<Id>,
+        #[serde(default = "yes")]
+        ripple: bool,
+    },
+    /// Cut timeline range [start, end) out of every non-audio track and close the gap.
+    CutRange { start: Frame, end: Frame },
+    /// Cut these transcript words out of the video (text-based editing): the source ranges go
+    /// from every clip using the asset, and the gaps close. Ranges are inclusive word indices.
+    CutWords { asset: Id, ranges: Vec<(usize, usize)> },
+    /// Cut pauses longer than `min_seconds` between words out of v1 clips whose asset has a
+    /// transcript, leaving `keep_seconds` of air on each side of speech.
+    RemoveSilences {
+        #[serde(default = "half")]
+        min_seconds: f64,
+        #[serde(default = "tenth")]
+        keep_seconds: f64,
+    },
+    /// New edges on the timeline. Moving the head changes `source_in`. Clamped to the source and
+    /// to neighbours; with `ripple`, later clips on the track move with the tail (v1 rules as in
+    /// DeleteClips).
+    Trim {
+        clip: Id,
+        #[serde(default)]
+        start: Option<Frame>,
+        #[serde(default)]
+        end: Option<Frame>,
+        #[serde(default)]
+        ripple: bool,
+    },
+    /// Move to `start` (and optionally another track of the same kind). On v1 this reorders: the
+    /// clip is taken out (gap closed) and inserted at `start`, so the storyline stays gapless.
+    MoveClip {
+        clip: Id,
+        start: Frame,
+        #[serde(default)]
+        track: Option<Id>,
+    },
+    /// Keeps the source span, so duration changes; later clips on v1 ripple. 0.1..=8.
+    SetSpeed { clip: Id, speed: f32 },
+    /// Any subset of a clip's look and sound. Omitted fields are unchanged.
+    UpdateClip {
+        clip: Id,
+        #[serde(default)]
+        volume: Option<f32>,
+        #[serde(default)]
+        fade_in: Option<Frame>,
+        #[serde(default)]
+        fade_out: Option<Frame>,
+        #[serde(default)]
+        transform: Option<Transform>,
+        #[serde(default)]
+        fit: Option<Fit>,
+        #[serde(default)]
+        motion: Option<Motion>,
+        #[serde(default)]
+        color: Option<ColorAdjust>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        style: Option<TextStyle>,
+    },
+    /// `None` removes it. On a clip with no clip right before it, only DipToBlack/Flash/Zoom
+    /// make sense; others are an error.
+    SetTransition {
+        clip: Id,
+        #[serde(default)]
+        transition: Option<Transition>,
+    },
+    /// Puts the same transition on every v1 cut (None clears all).
+    SetAllTransitions {
+        #[serde(default)]
+        transition: Option<Transition>,
+    },
+
+    AddTrack {
+        kind: TrackKind,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Only when empty, and never the last track of its kind.
+    RemoveTrack { track: Id },
+    UpdateTrack {
+        track: Id,
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default)]
+        hidden: Option<bool>,
+        #[serde(default)]
+        locked: Option<bool>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+
+    /// Changing fps rescales every timeline position.
+    SetCanvas {
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        background: Option<Rgba>,
+    },
+    SetStyle { style: Box<StylePack> },
+    /// JSON merge-patch onto the current pack, e.g. {"caption":{"font":"Futura"}}.
+    PatchStyle { patch: serde_json::Value },
+    AddFont { path: PathBuf },
+    SetCaptions { enabled: bool },
+    AddReference {
+        #[serde(default)]
+        path: Option<PathBuf>,
+        #[serde(default)]
+        note: String,
+    },
+    RemoveReference { reference: Id },
+    Rename { name: String },
+}
+
+fn yes() -> bool {
+    true
+}
+fn half() -> f64 {
+    0.5
+}
+fn tenth() -> f64 {
+    0.1
+}
+
+/// Ids an edit created, for chaining, plus a short sentence for the activity log
+/// ("Cut 12 pauses, 8.4 s shorter").
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct EditOutcome {
+    pub created: Vec<Id>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{}{message}", index.map(|i| format!("edit {i}: ")).unwrap_or_default())]
+pub struct EditError {
+    /// Position in the batch.
+    pub index: Option<usize>,
+    pub message: String,
+}
+
+impl EditError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self { index: None, message: message.into() }
+    }
+
+    pub(crate) fn at(mut self, i: usize) -> Self {
+        self.index = Some(i);
+        self
+    }
+}
+
+/// Applies one command. On error the project may be half changed: go through [`crate::History`],
+/// which applies to a copy.
+pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome, EditError> {
+    match command {
+        EditCommand::AddAsset { asset } => apply_add_asset(project, asset),
+        EditCommand::RemoveAsset { asset } => apply_remove_asset(project, asset),
+        EditCommand::SetTranscript { asset, transcript } => {
+            apply_set_transcript(project, asset, transcript)
+        }
+        EditCommand::EditWord { asset, index, text } => apply_edit_word(project, asset, *index, text),
+        EditCommand::AddClip { asset, track, at, source_in, source_out, fit } => {
+            apply_add_clip(project, asset, track.as_deref(), *at, *source_in, *source_out, *fit)
+        }
+        EditCommand::AddText { text, at, duration, track, style } => {
+            apply_add_text(project, text, *at, *duration, track.as_deref(), style.as_ref())
+        }
+        EditCommand::Split { at, clip } => apply_split(project, *at, clip.as_deref()),
+        EditCommand::DeleteClips { clips, ripple } => apply_delete_clips(project, clips, *ripple),
+        EditCommand::CutRange { start, end } => cuts::apply_cut_range(project, *start, *end),
+        EditCommand::CutWords { asset, ranges } => cuts::apply_cut_words(project, asset, ranges),
+        EditCommand::RemoveSilences { min_seconds, keep_seconds } => {
+            cuts::apply_remove_silences(project, *min_seconds, *keep_seconds)
+        }
+        EditCommand::Trim { clip, start, end, ripple } => {
+            apply_trim(project, clip, *start, *end, *ripple)
+        }
+        EditCommand::MoveClip { clip, start, track } => {
+            apply_move_clip(project, clip, *start, track.as_deref())
+        }
+        EditCommand::SetSpeed { clip, speed } => apply_set_speed(project, clip, *speed),
+        EditCommand::UpdateClip {
+            clip,
+            volume,
+            fade_in,
+            fade_out,
+            transform,
+            fit,
+            motion,
+            color,
+            text,
+            style,
+        } => apply_update_clip(
+            project,
+            clip,
+            *volume,
+            *fade_in,
+            *fade_out,
+            *transform,
+            *fit,
+            *motion,
+            *color,
+            text.as_deref(),
+            style.as_ref(),
+        ),
+        EditCommand::SetTransition { clip, transition } => {
+            apply_set_transition(project, clip, *transition)
+        }
+        EditCommand::SetAllTransitions { transition } => {
+            apply_set_all_transitions(project, *transition)
+        }
+        EditCommand::AddTrack { kind, name } => {
+            let ti = insert_new_track(project, *kind, name.clone());
+            let id = project.tracks[ti].id.clone();
+            let tname = project.tracks[ti].name.clone();
+            Ok(EditOutcome { created: vec![id], summary: format!("Added track {tname}") })
+        }
+        EditCommand::RemoveTrack { track } => apply_remove_track(project, track),
+        EditCommand::UpdateTrack { track, muted, hidden, locked, name } => {
+            apply_update_track(project, track, *muted, *hidden, *locked, name.as_deref())
+        }
+        EditCommand::SetCanvas { width, height, fps, background } => {
+            apply_set_canvas(project, *width, *height, *fps, *background)
+        }
+        EditCommand::SetStyle { style } => {
+            check_style_pack(style)?;
+            let name = style.name.clone();
+            project.style = (**style).clone();
+            Ok(EditOutcome { created: Vec::new(), summary: format!("Applied style {name}") })
+        }
+        EditCommand::PatchStyle { patch } => patch::apply_patch_style(project, patch),
+        EditCommand::AddFont { path } => {
+            if path.as_os_str().is_empty() {
+                return Err(EditError::new("font path must not be empty"));
+            }
+            if project.style.font_files.contains(path) {
+                return Ok(EditOutcome {
+                    created: Vec::new(),
+                    summary: format!("Font {} already added", path.display()),
+                });
+            }
+            project.style.font_files.push(path.clone());
+            Ok(EditOutcome {
+                created: Vec::new(),
+                summary: format!("Added font {}", path.display()),
+            })
+        }
+        EditCommand::SetCaptions { enabled } => {
+            project.captions.enabled = *enabled;
+            Ok(EditOutcome {
+                created: Vec::new(),
+                summary: if *enabled { "Turned captions on" } else { "Turned captions off" }.into(),
+            })
+        }
+        EditCommand::AddReference { path, note } => {
+            if path.is_none() && note.trim().is_empty() {
+                return Err(EditError::new("add_reference requires a path or a non-empty note"));
+            }
+            let id = project.fresh_id("r");
+            project.references.push(StyleReference {
+                id: id.clone(),
+                path: path.clone(),
+                note: note.clone(),
+            });
+            Ok(EditOutcome { created: vec![id], summary: "Added style reference".into() })
+        }
+        EditCommand::RemoveReference { reference } => {
+            let idx = project
+                .references
+                .iter()
+                .position(|r| r.id == *reference)
+                .ok_or_else(|| reference_not_found(project, reference))?;
+            project.references.remove(idx);
+            Ok(EditOutcome {
+                created: Vec::new(),
+                summary: format!("Removed reference {reference}"),
+            })
+        }
+        EditCommand::Rename { name } => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(EditError::new("project name must not be empty"));
+            }
+            project.name = trimmed.to_string();
+            Ok(EditOutcome {
+                created: Vec::new(),
+                summary: format!("Renamed project to {trimmed}"),
+            })
+        }
+    }
+}
+
+fn apply_add_asset(project: &mut Project, asset: &Asset) -> Result<EditOutcome, EditError> {
+    check_asset(asset)?;
+    if let Some(existing) = project.assets.iter().find(|a| a.path == asset.path) {
+        let id = existing.id.clone();
+        let name = existing.name.clone();
+        return Ok(EditOutcome {
+            created: vec![id],
+            summary: format!("Asset {name} already in library"),
+        });
+    }
+    let id = if asset.id.trim().is_empty() {
+        project.fresh_id("m")
+    } else if id_taken(project, &asset.id) {
+        return Err(EditError::new(format!(
+            "asset id {:?} is already in use; leave id empty to auto-assign",
+            asset.id
+        )));
+    } else {
+        asset.id.clone()
+    };
+    let mut stored = asset.clone();
+    stored.id = id.clone();
+    if let Some(t) = &mut stored.transcript {
+        t.words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    let name = stored.name.clone();
+    project.assets.push(stored);
+    Ok(EditOutcome { created: vec![id], summary: format!("Added asset {name}") })
+}
+
+fn apply_remove_asset(project: &mut Project, asset_id: &str) -> Result<EditOutcome, EditError> {
+    let idx = project
+        .assets
+        .iter()
+        .position(|a| a.id == asset_id)
+        .ok_or_else(|| asset_not_found(project, asset_id))?;
+    for track in &project.tracks {
+        if track.locked && track.clips.iter().any(|c| c.asset_id() == Some(asset_id)) {
+            return Err(locked_track_err(track));
+        }
+    }
+    let name = project.assets[idx].name.clone();
+    project.assets.remove(idx);
+    let mut removed_clips = 0usize;
+    for track in &mut project.tracks {
+        let before = track.clips.len();
+        track.clips.retain(|c| c.asset_id() != Some(asset_id));
+        if track.clips.len() != before {
+            removed_clips += before - track.clips.len();
+            drop_dangling_transitions(track);
+        }
+    }
+    let summary = if removed_clips == 0 {
+        format!("Removed asset {name}")
+    } else if removed_clips == 1 {
+        format!("Removed asset {name} and 1 clip")
+    } else {
+        format!("Removed asset {name} and {removed_clips} clips")
+    };
+    Ok(EditOutcome { created: Vec::new(), summary })
+}
+
+fn apply_set_transcript(
+    project: &mut Project,
+    asset_id: &str,
+    transcript: &Transcript,
+) -> Result<EditOutcome, EditError> {
+    check_transcript(transcript)?;
+    let idx = project
+        .assets
+        .iter()
+        .position(|a| a.id == asset_id)
+        .ok_or_else(|| asset_not_found(project, asset_id))?;
+    let asset = &mut project.assets[idx];
+    let mut t = transcript.clone();
+    t.words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let count = t.words.len();
+    asset.transcript = Some(t);
+    Ok(EditOutcome {
+        created: Vec::new(),
+        summary: format!("Set transcript for {asset_id} ({count} words)"),
+    })
+}
+
+fn apply_edit_word(
+    project: &mut Project,
+    asset_id: &str,
+    index: usize,
+    text: &str,
+) -> Result<EditOutcome, EditError> {
+    let idx = project
+        .assets
+        .iter()
+        .position(|a| a.id == asset_id)
+        .ok_or_else(|| asset_not_found(project, asset_id))?;
+    let asset = &mut project.assets[idx];
+    let transcript = asset.transcript.as_mut().ok_or_else(|| {
+        EditError::new(format!(
+            "asset {asset_id:?} has no transcript; run set_transcript or transcribe it first"
+        ))
+    })?;
+    if index >= transcript.words.len() {
+        return Err(EditError::new(format!(
+            "word index {index} out of range for asset {asset_id:?} (valid indices: 0..{})",
+            transcript.words.len()
+        )));
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        let old = transcript.words.remove(index);
+        Ok(EditOutcome {
+            created: Vec::new(),
+            summary: format!("Removed word {:?} from captions", old.text),
+        })
+    } else {
+        transcript.words[index].text = trimmed.to_string();
+        Ok(EditOutcome {
+            created: Vec::new(),
+            summary: format!("Updated word {index} to {trimmed:?}"),
+        })
+    }
+}
+
+fn apply_add_clip(
+    project: &mut Project,
+    asset_id: &str,
+    track_id: Option<&str>,
+    at: Option<Frame>,
+    source_in: f64,
+    source_out: Option<f64>,
+    fit: Option<Fit>,
+) -> Result<EditOutcome, EditError> {
+    let asset = project
+        .asset(asset_id)
+        .ok_or_else(|| asset_not_found(project, asset_id))?
+        .clone();
+    check_f64("source_in", source_in, 0.0, MAX_SECONDS)?;
+    let fps = f64::from(project.canvas.fps);
+
+    let duration = if asset.kind == AssetKind::Image {
+        let out = source_out.unwrap_or(source_in + 3.0);
+        check_f64("source_out", out, 0.0, MAX_SECONDS)?;
+        if out <= source_in {
+            return Err(EditError::new(format!(
+                "source_out ({out}) must be greater than source_in ({source_in})"
+            )));
+        }
+        ((out - source_in) * fps).round().max(1.0) as Frame
+    } else {
+        let max_f = max_frames_for_media(&asset, source_in, 1.0, fps)?;
+        let out = source_out.unwrap_or(asset.duration);
+        check_f64("source_out", out, 0.0, MAX_SECONDS)?;
+        if out <= source_in {
+            return Err(EditError::new(format!(
+                "source_out ({out}) must be greater than source_in ({source_in})"
+            )));
+        }
+        if out > asset.duration + EPS {
+            return Err(EditError::new(format!(
+                "source_out ({out:.3}s) exceeds asset {:?} duration ({:.3}s)",
+                asset.id, asset.duration
+            )));
+        }
+        let clamped_out = out.min(asset.duration);
+        let desired = ((clamped_out - source_in) * fps).round() as Frame;
+        desired.clamp(1, max_f)
+    };
+    check_frame("duration", duration)?;
+
+    let want_kind = match asset.kind {
+        AssetKind::Audio => TrackKind::Audio,
+        AssetKind::Video | AssetKind::Image => TrackKind::Video,
+    };
+    let default_id = if want_kind == TrackKind::Audio { "a1" } else { "v1" };
+    let mut target_ti = match track_id {
+        Some(tid) => find_track_pos(project, tid)?,
+        None => project
+            .tracks
+            .iter()
+            .position(|t| t.id == default_id)
+            .or_else(|| project.tracks.iter().position(|t| t.kind == want_kind))
+            .ok_or_else(|| track_not_found(project, default_id))?,
+    };
+    if project.tracks[target_ti].kind != want_kind {
+        return Err(EditError::new(format!(
+            "cannot place {:?} asset {:?} on {:?} track {:?}",
+            asset.kind, asset.id, project.tracks[target_ti].kind, project.tracks[target_ti].id
+        )));
+    }
+    if project.tracks[target_ti].locked {
+        return Err(locked_track_err(&project.tracks[target_ti]));
+    }
+
+    let track_end = project.tracks[target_ti].clips.last().map_or(0, Clip::end);
+    let mut insert_at = at.unwrap_or(track_end);
+    check_frame("at", insert_at)?;
+    if insert_at.checked_add(duration).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("clip would exceed maximum timeline length"));
+    }
+
+    let is_v1 = project.tracks[target_ti].id == "v1";
+    let clip_id = project.fresh_id("c");
+    if is_v1 {
+        if insert_at > track_end {
+            insert_at = track_end;
+        }
+        // If `insert_at` sits strictly inside an existing clip on v1, split it first.
+        if let Some(ci) = project.tracks[target_ti]
+            .clips
+            .iter()
+            .position(|c| c.start < insert_at && insert_at < c.end())
+        {
+            split_clip_at(project, target_ti, ci, insert_at)?;
+        }
+        // Push clips at or after `insert_at` right to make room.
+        for c in &mut project.tracks[target_ti].clips {
+            if c.start >= insert_at {
+                c.start = c
+                    .start
+                    .checked_add(duration)
+                    .ok_or_else(|| EditError::new("timeline overflow"))?;
+            }
+        }
+    } else if has_collision(&project.tracks[target_ti], insert_at, duration, None).is_some() {
+        // On non-v1 tracks, try another unlocked track of the same kind (avoiding v1 for overlays).
+        let free = project.tracks.iter().position(|t| {
+            t.kind == want_kind
+                && !t.locked
+                && !(want_kind == TrackKind::Video && t.id == "v1")
+                && has_collision(t, insert_at, duration, None).is_none()
+        });
+        target_ti = match free {
+            Some(i) => i,
+            None => insert_new_track(project, want_kind, None),
+        };
+    }
+
+    let clip = Clip {
+        id: clip_id.clone(),
+        start: insert_at,
+        duration,
+        content: ClipContent::Media {
+            asset: asset.id.clone(),
+            source_in,
+            speed: 1.0,
+            fit: fit.unwrap_or_default(),
+        },
+        transform: Transform::default(),
+        volume: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+        transition: None,
+        motion: Motion::default(),
+        color: ColorAdjust::default(),
+    };
+    project.tracks[target_ti].clips.push(clip);
+    project.tracks[target_ti].clips.sort_by_key(|c| c.start);
+    let track_name = project.tracks[target_ti].id.clone();
+    Ok(EditOutcome {
+        created: vec![clip_id],
+        summary: format!("Added {} to {track_name}", asset.name),
+    })
+}
+
+fn apply_add_text(
+    project: &mut Project,
+    text: &str,
+    at: Frame,
+    duration: Frame,
+    track_id: Option<&str>,
+    style: Option<&TextStyle>,
+) -> Result<EditOutcome, EditError> {
+    if text.trim().is_empty() {
+        return Err(EditError::new("text must not be empty"));
+    }
+    check_frame("at", at)?;
+    check_frame("duration", duration)?;
+    if duration < 1 {
+        return Err(EditError::new("duration must be at least 1 frame"));
+    }
+    if at.checked_add(duration).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("text clip would exceed maximum timeline length"));
+    }
+    let resolved_style = match style {
+        Some(s) => {
+            check_text_style("style", s)?;
+            s.clone()
+        }
+        None => project.style.title.clone(),
+    };
+
+    let mut target_ti = match track_id {
+        Some(tid) => find_track_pos(project, tid)?,
+        None => project
+            .tracks
+            .iter()
+            .position(|t| t.id == "t1")
+            .or_else(|| project.tracks.iter().position(|t| t.kind == TrackKind::Text))
+            .ok_or_else(|| track_not_found(project, "t1"))?,
+    };
+    if project.tracks[target_ti].kind != TrackKind::Text {
+        return Err(EditError::new(format!(
+            "cannot place text on {:?} track {:?}; choose a text track",
+            project.tracks[target_ti].kind, project.tracks[target_ti].id
+        )));
+    }
+    if project.tracks[target_ti].locked {
+        return Err(locked_track_err(&project.tracks[target_ti]));
+    }
+    if has_collision(&project.tracks[target_ti], at, duration, None).is_some() {
+        let free = project.tracks.iter().position(|t| {
+            t.kind == TrackKind::Text
+                && !t.locked
+                && has_collision(t, at, duration, None).is_none()
+        });
+        target_ti = match free {
+            Some(i) => i,
+            None => insert_new_track(project, TrackKind::Text, None),
+        };
+    }
+
+    let clip_id = project.fresh_id("c");
+    project.tracks[target_ti].clips.push(Clip {
+        id: clip_id.clone(),
+        start: at,
+        duration,
+        content: ClipContent::Text { text: text.to_string(), style: resolved_style },
+        transform: Transform::default(),
+        volume: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+        transition: None,
+        motion: Motion::default(),
+        color: ColorAdjust::default(),
+    });
+    project.tracks[target_ti].clips.sort_by_key(|c| c.start);
+    let tid = project.tracks[target_ti].id.clone();
+    Ok(EditOutcome {
+        created: vec![clip_id],
+        summary: format!("Added title {:?} on {tid}", text.trim()),
+    })
+}
+
+fn apply_split(
+    project: &mut Project,
+    at: Frame,
+    clip_id: Option<&str>,
+) -> Result<EditOutcome, EditError> {
+    check_frame("at", at)?;
+    if let Some(id) = clip_id {
+        let (ti, ci) = find_clip_pos(project, id)?;
+        if project.tracks[ti].locked {
+            return Err(locked_track_err(&project.tracks[ti]));
+        }
+        let right_id = split_clip_at(project, ti, ci, at)?;
+        return Ok(EditOutcome {
+            created: vec![right_id],
+            summary: format!("Split clip {id} at frame {at}"),
+        });
+    }
+
+    let mut targets = Vec::new();
+    let mut locked_hit: Option<usize> = None;
+    for (ti, track) in project.tracks.iter().enumerate() {
+        if let Some(ci) = track.clips.iter().position(|c| c.start < at && at < c.end()) {
+            if track.locked {
+                if locked_hit.is_none() {
+                    locked_hit = Some(ti);
+                }
+            } else {
+                targets.push((ti, ci));
+            }
+        }
+    }
+    if targets.is_empty() {
+        if let Some(ti) = locked_hit {
+            return Err(locked_track_err(&project.tracks[ti]));
+        }
+        return Err(EditError::new(format!(
+            "no clip strictly spans frame {at} to split"
+        )));
+    }
+    let mut created = Vec::with_capacity(targets.len());
+    for (ti, ci) in targets {
+        created.push(split_clip_at(project, ti, ci, at)?);
+    }
+    let n = created.len();
+    Ok(EditOutcome {
+        created,
+        summary: if n == 1 {
+            format!("Split 1 clip at frame {at}")
+        } else {
+            format!("Split {n} clips at frame {at}")
+        },
+    })
+}
+
+fn apply_delete_clips(
+    project: &mut Project,
+    clips: &[Id],
+    ripple: bool,
+) -> Result<EditOutcome, EditError> {
+    if clips.is_empty() {
+        return Err(EditError::new("delete_clips requires at least one clip id"));
+    }
+    let mut unique = BTreeSet::new();
+    for id in clips {
+        let (ti, _) = find_clip_pos(project, id)?;
+        if project.tracks[ti].locked {
+            return Err(locked_track_err(&project.tracks[ti]));
+        }
+        unique.insert(id.clone());
+    }
+
+    let mut v1_gaps: Vec<(Frame, Frame)> = Vec::new();
+    let mut non_v1_gaps: Vec<(usize, Vec<(Frame, Frame)>)> = Vec::new();
+
+    for (ti, track) in project.tracks.iter_mut().enumerate() {
+        let mut gaps = Vec::new();
+        track.clips.retain(|c| {
+            if unique.contains(&c.id) {
+                gaps.push((c.start, c.end()));
+                false
+            } else {
+                true
+            }
+        });
+        if !gaps.is_empty() {
+            if track.id == "v1" {
+                v1_gaps = gaps;
+            } else if ripple {
+                non_v1_gaps.push((ti, gaps));
+            } else {
+                drop_dangling_transitions(track);
+            }
+        }
+    }
+
+    let mut created = Vec::new();
+    if ripple {
+        // Close gaps on non-v1 tracks where clips were deleted (only affects that track).
+        for (ti, gaps) in non_v1_gaps {
+            let stats = cuts::cut_timeline_ranges(project, &gaps, &[ti]);
+            created.extend(stats.created);
+        }
+        // Rippling on v1 also shifts unlocked overlay/text tracks; audio never shifts.
+        if !v1_gaps.is_empty() {
+            let affected: Vec<usize> = project
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kind != TrackKind::Audio && !t.locked)
+                .map(|(i, _)| i)
+                .collect();
+            let stats = cuts::cut_timeline_ranges(project, &v1_gaps, &affected);
+            created.extend(stats.created);
+        }
+    } else if let Some(v1) = project.tracks.iter_mut().find(|t| t.id == "v1") {
+        drop_dangling_transitions(v1);
+    }
+
+    let n = unique.len();
+    Ok(EditOutcome {
+        created,
+        summary: format!(
+            "Deleted {n} {}{}",
+            if n == 1 { "clip" } else { "clips" },
+            if ripple { " (rippled)" } else { "" }
+        ),
+    })
+}
+
+fn apply_trim(
+    project: &mut Project,
+    clip_id: &str,
+    start: Option<Frame>,
+    end: Option<Frame>,
+    ripple: bool,
+) -> Result<EditOutcome, EditError> {
+    if start.is_none() && end.is_none() {
+        return Err(EditError::new("trim requires start and/or end frame"));
+    }
+    if let Some(s) = start {
+        check_frame("start", s)?;
+    }
+    if let Some(e) = end {
+        check_frame("end", e)?;
+    }
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    let is_v1 = project.tracks[ti].id == "v1";
+    let fps = f64::from(project.canvas.fps);
+
+    let orig_start = project.tracks[ti].clips[ci].start;
+    let orig_end = project.tracks[ti].clips[ci].end();
+    let prev_end = if ci > 0 { Some(project.tracks[ti].clips[ci - 1].end()) } else { None };
+    let next_start = project.tracks[ti].clips.get(ci + 1).map(|c| c.start);
+
+    let mut new_start = start.unwrap_or(orig_start);
+    let mut new_end = end.unwrap_or(orig_end);
+
+    // Clamp to neighbours.
+    if let Some(pe) = prev_end {
+        new_start = new_start.max(pe);
+    }
+    if !ripple
+        && let Some(ns) = next_start
+    {
+        new_end = new_end.min(ns);
+    }
+
+    // Clamp to media source bounds.
+    let new_source_in = match &project.tracks[ti].clips[ci].content {
+        ClipContent::Media { asset: asset_id, source_in, speed, .. } => {
+            let asset = project
+                .asset(asset_id)
+                .ok_or_else(|| asset_not_found(project, asset_id))?;
+            let speed_f64 = f64::from(*speed);
+            if asset.kind == AssetKind::Image {
+                let raw_in = source_in + ((new_start - orig_start) as f64 / fps) * speed_f64;
+                if raw_in < -EPS {
+                    let max_left = ((source_in / speed_f64) * fps).floor() as Frame;
+                    new_start = new_start.max(orig_start - max_left);
+                    Some(0.0)
+                } else {
+                    Some(raw_in.max(0.0))
+                }
+            } else {
+                let max_left = ((source_in / speed_f64) * fps).floor() as Frame;
+                new_start = new_start.max(orig_start - max_left).max(0);
+                let mut adj_in = source_in + ((new_start - orig_start) as f64 / fps) * speed_f64;
+                if adj_in < 0.0 && adj_in > -EPS {
+                    adj_in = 0.0;
+                }
+                while adj_in < 0.0 && new_start < new_end {
+                    new_start += 1;
+                    adj_in = source_in + ((new_start - orig_start) as f64 / fps) * speed_f64;
+                }
+                let adj_in = adj_in.max(0.0);
+                let max_dur =
+                    (((asset.duration - adj_in).max(0.0) * fps) / speed_f64 + 1e-9).floor() as Frame;
+                if max_dur < 1 {
+                    return Err(EditError::new(format!(
+                        "cannot trim clip {clip_id:?}: remaining source duration is shorter than 1 frame"
+                    )));
+                }
+                new_end = new_end.min(new_start + max_dur);
+                Some(adj_in)
+            }
+        }
+        ClipContent::Text { .. } => None,
+    };
+
+    if new_end <= new_start {
+        return Err(EditError::new(format!(
+            "trim leaves clip {clip_id:?} empty ([{new_start}, {new_end})); duration must be >= 1 frame"
+        )));
+    }
+    let new_dur = new_end - new_start;
+    if new_start.checked_add(new_dur).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("trimmed clip would exceed maximum timeline length"));
+    }
+
+    let clip = &mut project.tracks[ti].clips[ci];
+    clip.start = new_start;
+    clip.duration = new_dur;
+    if let (ClipContent::Media { source_in, .. }, Some(nsi)) = (&mut clip.content, new_source_in) {
+        *source_in = nsi;
+    }
+    clamp_fades(clip);
+
+    let mut created = Vec::new();
+    if ripple {
+        let tail_delta = new_end - orig_end;
+        // Shift later clips on this track by the tail delta.
+        if tail_delta != 0 {
+            for c in &mut project.tracks[ti].clips[ci + 1..] {
+                c.start = (c.start + tail_delta).max(0);
+            }
+        }
+        // If head trimmed on v1 with ripple, close the head gap too so v1 stays gapless.
+        let head_delta = new_start - orig_start;
+        if is_v1 && head_delta > 0 {
+            for c in &mut project.tracks[ti].clips[ci..] {
+                c.start = (c.start - head_delta).max(0);
+            }
+        }
+        // Propagate v1 ripple shifts to unlocked overlay/text tracks (audio never shifts).
+        if is_v1 {
+            let other_non_audio: Vec<usize> = project
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| *i != ti && t.kind != TrackKind::Audio && !t.locked)
+                .map(|(i, _)| i)
+                .collect();
+            if !other_non_audio.is_empty() {
+                let mut cuts_to_apply = Vec::new();
+                if head_delta > 0 {
+                    cuts_to_apply.push((orig_start, new_start));
+                }
+                if tail_delta < 0 {
+                    cuts_to_apply.push((new_end, orig_end));
+                }
+                if !cuts_to_apply.is_empty() {
+                    let stats =
+                        cuts::cut_timeline_ranges(project, &cuts_to_apply, &other_non_audio);
+                    created.extend(stats.created);
+                }
+                if tail_delta > 0 {
+                    let shift_from = if head_delta > 0 {
+                        orig_end - head_delta
+                    } else {
+                        orig_end
+                    };
+                    for oti in &other_non_audio {
+                        for c in &mut project.tracks[*oti].clips {
+                            if c.start >= shift_from {
+                                c.start = c.start.saturating_add(tail_delta).min(MAX_FRAMES);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    drop_dangling_transitions(&mut project.tracks[ti]);
+    Ok(EditOutcome {
+        created,
+        summary: format!("Trimmed clip {clip_id} to [{}, {})", project.tracks[ti].clips[ci].start, project.tracks[ti].clips[ci].end()),
+    })
+}
+
+fn apply_move_clip(
+    project: &mut Project,
+    clip_id: &str,
+    start: Frame,
+    dest_track_id: Option<&str>,
+) -> Result<EditOutcome, EditError> {
+    check_frame("start", start)?;
+    let (src_ti, src_ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[src_ti].locked {
+        return Err(locked_track_err(&project.tracks[src_ti]));
+    }
+    let dst_ti = match dest_track_id {
+        Some(tid) => find_track_pos(project, tid)?,
+        None => src_ti,
+    };
+    if project.tracks[dst_ti].kind != project.tracks[src_ti].kind {
+        return Err(EditError::new(format!(
+            "cannot move clip {clip_id:?} from {:?} track {:?} to {:?} track {:?}",
+            project.tracks[src_ti].kind,
+            project.tracks[src_ti].id,
+            project.tracks[dst_ti].kind,
+            project.tracks[dst_ti].id
+        )));
+    }
+    if project.tracks[dst_ti].locked {
+        return Err(locked_track_err(&project.tracks[dst_ti]));
+    }
+
+    let dur = project.tracks[src_ti].clips[src_ci].duration;
+    let src_is_v1 = project.tracks[src_ti].id == "v1";
+    let dst_is_v1 = project.tracks[dst_ti].id == "v1";
+
+    if start.checked_add(dur).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("moving clip there would exceed maximum timeline length"));
+    }
+
+    // Moving onto a non-v1 track: reject collisions before mutating.
+    if !dst_is_v1 {
+        let ignore = if src_ti == dst_ti { Some(clip_id) } else { None };
+        if let Some(hit) = has_collision(&project.tracks[dst_ti], start, dur, ignore) {
+            return Err(EditError::new(format!(
+                "moving clip {clip_id:?} to [{start}, {}) collides with clip {:?} [{}, {}) on track {:?}",
+                start + dur,
+                hit.id,
+                hit.start,
+                hit.end(),
+                project.tracks[dst_ti].id
+            )));
+        }
+    }
+
+    let mut moved = project.tracks[src_ti].clips.remove(src_ci);
+    if src_is_v1 && !dst_is_v1 {
+        pack_gapless(&mut project.tracks[src_ti]);
+        drop_dangling_transitions(&mut project.tracks[src_ti]);
+    } else if !src_is_v1 && src_ti != dst_ti {
+        drop_dangling_transitions(&mut project.tracks[src_ti]);
+    }
+
+    if dst_is_v1 {
+        // Pack existing v1 clips first so midpoint comparisons reflect the closed gap.
+        pack_gapless(&mut project.tracks[dst_ti]);
+        let insert_idx = project.tracks[dst_ti]
+            .clips
+            .iter()
+            .position(|c| c.start + c.duration / 2 >= start)
+            .unwrap_or(project.tracks[dst_ti].clips.len());
+        project.tracks[dst_ti].clips.insert(insert_idx, moved);
+        pack_gapless(&mut project.tracks[dst_ti]);
+        drop_dangling_transitions(&mut project.tracks[dst_ti]);
+    } else {
+        moved.start = start;
+        project.tracks[dst_ti].clips.push(moved);
+        project.tracks[dst_ti].clips.sort_by_key(|c| c.start);
+        drop_dangling_transitions(&mut project.tracks[dst_ti]);
+    }
+
+    let dst_id = project.tracks[dst_ti].id.clone();
+    Ok(EditOutcome {
+        created: Vec::new(),
+        summary: format!("Moved clip {clip_id} to {dst_id} at frame {start}"),
+    })
+}
+
+fn apply_set_speed(project: &mut Project, clip_id: &str, speed: f32) -> Result<EditOutcome, EditError> {
+    check_f32("speed", speed, 0.1, 8.0)?;
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    let fps = f64::from(project.canvas.fps);
+    let is_v1 = project.tracks[ti].id == "v1";
+    let (asset_id, source_in, old_speed) = match &project.tracks[ti].clips[ci].content {
+        ClipContent::Media { asset, source_in, speed, .. } => (asset.clone(), *source_in, *speed),
+        ClipContent::Text { .. } => {
+            return Err(EditError::new(format!("cannot change speed of text clip {clip_id:?}")));
+        }
+    };
+    let asset = project
+        .asset(&asset_id)
+        .ok_or_else(|| asset_not_found(project, &asset_id))?
+        .clone();
+
+    let old_dur = project.tracks[ti].clips[ci].duration;
+    let source_span = (old_dur as f64 / fps) * f64::from(old_speed);
+    let max_dur = max_frames_for_media(&asset, source_in, speed, fps)?;
+    let new_dur = ((source_span * fps) / f64::from(speed)).round().max(1.0) as Frame;
+    let new_dur = new_dur.clamp(1, max_dur);
+
+    let clip_start = project.tracks[ti].clips[ci].start;
+    if clip_start.checked_add(new_dur).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("new clip duration would exceed maximum timeline length"));
+    }
+    if !is_v1
+        && new_dur > old_dur
+        && let Some(next) = project.tracks[ti].clips.get(ci + 1)
+        && clip_start + new_dur > next.start
+    {
+        return Err(EditError::new(format!(
+            "slowing clip {clip_id:?} to {speed}x (duration {new_dur}) collides with clip {:?} at frame {}; move or trim it first",
+            next.id, next.start
+        )));
+    }
+
+    let delta = new_dur - old_dur;
+    let clip = &mut project.tracks[ti].clips[ci];
+    if let ClipContent::Media { speed: s, .. } = &mut clip.content {
+        *s = speed;
+    }
+    clip.duration = new_dur;
+    clamp_fades(clip);
+    if is_v1 && delta != 0 {
+        for c in &mut project.tracks[ti].clips[ci + 1..] {
+            c.start = (c.start + delta).max(0);
+        }
+    }
+    drop_dangling_transitions(&mut project.tracks[ti]);
+    Ok(EditOutcome {
+        created: Vec::new(),
+        summary: format!("Set clip {clip_id} speed to {speed}x"),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_update_clip(
+    project: &mut Project,
+    clip_id: &str,
+    volume: Option<f32>,
+    fade_in: Option<Frame>,
+    fade_out: Option<Frame>,
+    transform: Option<Transform>,
+    fit: Option<Fit>,
+    motion: Option<Motion>,
+    color: Option<ColorAdjust>,
+    text: Option<&str>,
+    style: Option<&TextStyle>,
+) -> Result<EditOutcome, EditError> {
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    if let Some(v) = volume {
+        check_f32("volume", v, 0.0, 4.0)?;
+    }
+    if let Some(fi) = fade_in {
+        check_frame("fade_in", fi)?;
+    }
+    if let Some(fo) = fade_out {
+        check_frame("fade_out", fo)?;
+    }
+    if let Some(t) = &transform {
+        check_transform(t)?;
+    }
+    if let Some(c) = &color {
+        check_color_adjust(c)?;
+    }
+    let is_text = matches!(project.tracks[ti].clips[ci].content, ClipContent::Text { .. });
+    if fit.is_some() && is_text {
+        return Err(EditError::new(format!("fit does not apply to text clip {clip_id:?}")));
+    }
+    if text.is_some() && !is_text {
+        return Err(EditError::new(format!("text does not apply to media clip {clip_id:?}")));
+    }
+    if let Some(tx) = text
+        && tx.trim().is_empty()
+    {
+        return Err(EditError::new("text must not be empty"));
+    }
+    if style.is_some() && !is_text {
+        return Err(EditError::new(format!("style does not apply to media clip {clip_id:?}")));
+    }
+    if let Some(s) = style {
+        check_text_style("style", s)?;
+    }
+
+    let clip = &mut project.tracks[ti].clips[ci];
+    if let Some(v) = volume {
+        clip.volume = v;
+    }
+    if let Some(fi) = fade_in {
+        clip.fade_in = fi.clamp(0, clip.duration);
+    }
+    if let Some(fo) = fade_out {
+        clip.fade_out = fo.clamp(0, clip.duration);
+    }
+    if let Some(t) = transform {
+        clip.transform = t;
+    }
+    if let Some(m) = motion {
+        clip.motion = m;
+    }
+    if let Some(c) = color {
+        clip.color = c;
+    }
+    match &mut clip.content {
+        ClipContent::Media { fit: f, .. } => {
+            if let Some(new_fit) = fit {
+                *f = new_fit;
+            }
+        }
+        ClipContent::Text { text: tx, style: st } => {
+            if let Some(new_text) = text {
+                *tx = new_text.to_string();
+            }
+            if let Some(new_style) = style {
+                *st = new_style.clone();
+            }
+        }
+    }
+    Ok(EditOutcome { created: Vec::new(), summary: format!("Updated clip {clip_id}") })
+}
+
+fn apply_set_transition(
+    project: &mut Project,
+    clip_id: &str,
+    transition: Option<Transition>,
+) -> Result<EditOutcome, EditError> {
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    if let Some(tr) = transition {
+        check_transition(tr)?;
+        let has_prev = ci > 0 && project.tracks[ti].clips[ci - 1].end() == project.tracks[ti].clips[ci].start;
+        if !has_prev && !is_solo_transition(tr.kind) {
+            return Err(EditError::new(format!(
+                "transition {:?} needs a clip immediately before {clip_id:?}; use dip_to_black, flash, or zoom instead",
+                tr.kind
+            )));
+        }
+    }
+    project.tracks[ti].clips[ci].transition = transition;
+    let summary = match transition {
+        Some(tr) => format!("Set {:?} transition ({}f) on {clip_id}", tr.kind, tr.frames),
+        None => format!("Removed transition on {clip_id}"),
+    };
+    Ok(EditOutcome { created: Vec::new(), summary })
+}
+
+fn apply_set_all_transitions(
+    project: &mut Project,
+    transition: Option<Transition>,
+) -> Result<EditOutcome, EditError> {
+    if let Some(tr) = transition {
+        check_transition(tr)?;
+    }
+    let v1_idx = project
+        .tracks
+        .iter()
+        .position(|t| t.id == "v1")
+        .ok_or_else(|| EditError::new("project has no main video track 'v1'"))?;
+    if project.tracks[v1_idx].locked {
+        return Err(locked_track_err(&project.tracks[v1_idx]));
+    }
+    let clips = &mut project.tracks[v1_idx].clips;
+    let mut count = 0usize;
+    for i in 0..clips.len() {
+        let has_prev = i > 0 && clips[i - 1].end() == clips[i].start;
+        if let Some(tr) = transition {
+            if has_prev {
+                clips[i].transition = Some(tr);
+                count += 1;
+            } else {
+                clips[i].transition = None;
+            }
+        } else {
+            clips[i].transition = None;
+        }
+    }
+    let summary = match transition {
+        Some(tr) => format!("Set {:?} transition on {count} cuts", tr.kind),
+        None => "Cleared all transitions on v1".into(),
+    };
+    Ok(EditOutcome { created: Vec::new(), summary })
+}
+
+fn apply_remove_track(project: &mut Project, track_id: &str) -> Result<EditOutcome, EditError> {
+    let ti = find_track_pos(project, track_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    if track_id == "v1" {
+        return Err(EditError::new("cannot remove main storyline track 'v1'"));
+    }
+    if !project.tracks[ti].clips.is_empty() {
+        return Err(EditError::new(format!(
+            "track {track_id:?} is not empty ({} clips); delete or move its clips first",
+            project.tracks[ti].clips.len()
+        )));
+    }
+    let kind = project.tracks[ti].kind;
+    let same_kind = project.tracks.iter().filter(|t| t.kind == kind).count();
+    if same_kind <= 1 {
+        return Err(EditError::new(format!(
+            "cannot remove {track_id:?}: it is the last {:?} track",
+            kind
+        )));
+    }
+    project.tracks.remove(ti);
+    Ok(EditOutcome { created: Vec::new(), summary: format!("Removed track {track_id}") })
+}
+
+fn apply_update_track(
+    project: &mut Project,
+    track_id: &str,
+    muted: Option<bool>,
+    hidden: Option<bool>,
+    locked: Option<bool>,
+    name: Option<&str>,
+) -> Result<EditOutcome, EditError> {
+    let ti = find_track_pos(project, track_id)?;
+    if let Some(n) = name
+        && n.trim().is_empty()
+    {
+        return Err(EditError::new("track name must not be empty"));
+    }
+    let track = &mut project.tracks[ti];
+    if let Some(m) = muted {
+        track.muted = m;
+    }
+    if let Some(h) = hidden {
+        track.hidden = h;
+    }
+    if let Some(l) = locked {
+        track.locked = l;
+    }
+    if let Some(n) = name {
+        track.name = n.trim().to_string();
+    }
+    Ok(EditOutcome { created: Vec::new(), summary: format!("Updated track {track_id}") })
+}
+
+fn apply_set_canvas(
+    project: &mut Project,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    background: Option<Rgba>,
+) -> Result<EditOutcome, EditError> {
+    if let Some(w) = width
+        && !(16..=8192).contains(&w)
+    {
+        return Err(EditError::new(format!("canvas.width must be in 16..=8192, got {w}")));
+    }
+    if let Some(h) = height
+        && !(16..=8192).contains(&h)
+    {
+        return Err(EditError::new(format!("canvas.height must be in 16..=8192, got {h}")));
+    }
+    if let Some(f) = fps
+        && !(1..=240).contains(&f)
+    {
+        return Err(EditError::new(format!("canvas.fps must be in 1..=240, got {f}")));
+    }
+    if let Some(bg) = background {
+        check_rgba("canvas.background", bg)?;
+    }
+
+    let old_fps = project.canvas.fps;
+    let new_fps = fps.unwrap_or(old_fps);
+    if new_fps != old_fps {
+        let scale = |f: Frame| -> Frame {
+            ((f as f64 * f64::from(new_fps)) / f64::from(old_fps)).round() as Frame
+        };
+        let new_fps_f = f64::from(new_fps);
+        // Validate every clip can fit at least 1 frame at the new fps before mutating.
+        for track in &project.tracks {
+            for clip in &track.clips {
+                if let ClipContent::Media { asset: a, source_in, speed, .. } = &clip.content
+                    && let Some(asset) = project.asset(a)
+                {
+                    max_frames_for_media(asset, *source_in, *speed, new_fps_f)?;
+                }
+            }
+        }
+        let assets = project.assets.clone();
+        for track in &mut project.tracks {
+            let mut prev_end = 0;
+            for clip in &mut track.clips {
+                let mut new_start = scale(clip.start).max(prev_end);
+                let new_end = scale(clip.end());
+                let mut new_dur = (new_end - new_start).max(1);
+                if let ClipContent::Media { asset: a, source_in, speed, .. } = &clip.content
+                    && let Some(asset) = assets.iter().find(|x| x.id == *a)
+                    && asset.kind != AssetKind::Image
+                {
+                    let max_dur =
+                        (((asset.duration - *source_in).max(0.0) * new_fps_f) / f64::from(*speed)
+                            + 1e-9)
+                            .floor() as Frame;
+                    new_dur = new_dur.clamp(1, max_dur.max(1));
+                }
+                if new_start.checked_add(new_dur).is_none_or(|e| e > MAX_FRAMES) {
+                    new_start = MAX_FRAMES - new_dur;
+                }
+                clip.start = new_start;
+                clip.duration = new_dur;
+                clip.fade_in = scale(clip.fade_in).clamp(0, new_dur);
+                clip.fade_out = scale(clip.fade_out).clamp(0, new_dur);
+                if let Some(tr) = &mut clip.transition {
+                    tr.frames = scale(tr.frames).clamp(1, MAX_TRANSITION_FRAMES);
+                }
+                prev_end = clip.end();
+            }
+            drop_dangling_transitions(track);
+        }
+        project.canvas.fps = new_fps;
+    }
+
+    if let Some(w) = width {
+        project.canvas.width = w;
+    }
+    if let Some(h) = height {
+        project.canvas.height = h;
+    }
+    if let Some(bg) = background {
+        project.canvas.background = bg;
+    }
+    Ok(EditOutcome {
+        created: Vec::new(),
+        summary: format!(
+            "Set canvas to {}x{} @ {} fps",
+            project.canvas.width, project.canvas.height, project.canvas.fps
+        ),
+    })
+}
