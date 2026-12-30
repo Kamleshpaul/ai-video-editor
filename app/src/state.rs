@@ -1173,6 +1173,27 @@ impl AppState {
         }
     }
 
+    pub fn start_transcribing(&mut self, asset: Id, path: PathBuf) {
+        let Some(sender) = self.jobs_sender() else { return };
+        if self.transcription_progress.contains_key(&asset) {
+            return;
+        }
+        self.transcription_progress.insert(asset.clone(), 0.0);
+        jobs::spawn_transcribe(sender, asset, path, CancelToken::default());
+    }
+
+    /// What transcription is doing right now, in words, or None when idle.
+    pub fn transcription_status(&self) -> Option<String> {
+        if self.transcription_progress.is_empty() {
+            return None;
+        }
+        if rushes_media::awaiting_speech_permission() {
+            return Some("Allow speech recognition to get captions".into());
+        }
+        let left = self.transcription_progress.len();
+        Some(if left == 1 { "Writing captions…".into() } else { format!("Writing captions for {left} clips…") })
+    }
+
     pub fn stop_agent(&mut self) {
         if let Some(session) = &self.session {
             // Still busy until its `Finished` arrives: it can't take a message before that.
@@ -1372,8 +1393,7 @@ impl AppState {
                                 );
                                 if has_audio && !is_image && self.transcription_unavailable.is_none()
                                 {
-                                    let cancel = CancelToken::default();
-                                    jobs::spawn_transcribe(sender, asset_id, path, cancel);
+                                    self.start_transcribing(asset_id, path);
                                 }
                             }
                         }

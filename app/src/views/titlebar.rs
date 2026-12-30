@@ -186,7 +186,10 @@ pub fn view(
         .build(k)
         .key("btn-redo");
 
-    let saved_hint = if s.autosave_dirty {
+    let captioning = s.transcription_status();
+    let saved_hint = if captioning.is_some() {
+        captioning.as_deref()
+    } else if s.autosave_dirty {
         Some("Saving…")
     } else {
         s.last_saved_text.as_deref()

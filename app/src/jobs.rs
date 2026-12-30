@@ -239,7 +239,10 @@ pub fn spawn_transcribe(
     path: PathBuf,
     cancel: CancelToken,
 ) {
+    // One at a time: recognition is heavy, and the first may have to wait for permission.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     spawn_guarded(sender, "Transcription", move |s| {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(reason) = rushes_media::transcription_available() {
             s.send(JobEvent::TranscribeUnavailable(reason));
             return;

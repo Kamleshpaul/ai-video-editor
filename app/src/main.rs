@@ -61,5 +61,10 @@ fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
     if let Some(due) = next {
         tx.wake_after(std::time::Duration::from_secs_f64((due - secs).clamp(0.01, 60.0)));
     }
-    changed
+    // Whether it's waiting for permission or writing captions isn't an event, so look each second.
+    let captioning = !s.transcription_progress.is_empty();
+    if captioning {
+        tx.wake_after(std::time::Duration::from_secs(1));
+    }
+    changed || captioning
 }

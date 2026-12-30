@@ -286,11 +286,12 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
 
     let mut state = AppState::new(Vec::new());
     state.history = History::new(load_project_resolved(path)?);
+    state.project_path = Some(path.to_path_buf());
     state.open_empty_window = true;
     state.setup_runtime(Arc::new(|| {}));
 
     let started = Instant::now();
-    let mut turn = |state: &mut AppState| {
+    let turn = |state: &mut AppState| {
         state.poll(started.elapsed().as_secs_f64());
         std::thread::sleep(Duration::from_millis(20));
     };

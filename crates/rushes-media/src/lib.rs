@@ -16,7 +16,7 @@ pub use render::{
     CancelToken, ExportCodec, ExportSettings, PlayerFrame, PreviewPlayer, SharedPixelBuffer, export, render_frame,
     render_png,
 };
-pub use speech::{transcribe, transcription_available};
+pub use speech::{awaiting_speech_permission, transcribe, transcription_available};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum MediaError {

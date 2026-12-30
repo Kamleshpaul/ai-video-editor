@@ -606,10 +606,6 @@ fn captions_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press(|st: &mut AppState| {
-                    let Some(sender) = st.jobs_sender() else {
-                        st.push_toast("Transcription runs in the live app", false);
-                        return;
-                    };
                     let assets: Vec<_> = st
                         .history
                         .project()
@@ -623,12 +619,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
                         return;
                     }
                     for a in assets {
-                        crate::jobs::spawn_transcribe(
-                            sender.clone(),
-                            a.id,
-                            a.path,
-                            rushes_media::CancelToken::default(),
-                        );
+                        st.start_transcribing(a.id, a.path);
                     }
                 })
                 .build(k)
@@ -707,7 +698,9 @@ fn captions_tab(s: &AppState, k: &Kit, t: RushesTokens) -> El {
         .filter(|a| a.transcript.is_some())
         .collect();
 
-    if transcribed_assets.is_empty() {
+    if let Some(status) = s.transcription_status() {
+        content = content.child(text(status).font(k.ty.small).color(t.text_secondary).wrap());
+    } else if transcribed_assets.is_empty() {
         content = content.child(
             col()
                 .w_full()

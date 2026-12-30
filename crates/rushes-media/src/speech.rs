@@ -12,6 +12,7 @@ use objc2_speech::{
 };
 use rushes_core::{Transcript, Word};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,9 @@ const EDGE_SLICES_PER_SECOND: u32 = 100;
 const TARGET_CHUNK_SECS: f64 = 45.0;
 const MAX_CHUNK_SECS: f64 = 55.0;
 const SEARCH_WINDOW_BEFORE_TARGET_SECS: f64 = 10.0;
-const AUTH_TIMEOUT: Duration = Duration::from_secs(120);
+/// People may not see the prompt for a while; giving up early would lose their captions.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(3600);
+static AWAITING_PERMISSION: AtomicBool = AtomicBool::new(false);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 const RECOGNITION_SAMPLE_RATE: u32 = 16_000;
 
@@ -60,6 +63,11 @@ pub fn transcription_available() -> std::result::Result<(), String> {
     })
 }
 
+/// True while macOS is asking the person to allow speech recognition.
+pub fn awaiting_speech_permission() -> bool {
+    AWAITING_PERMISSION.load(Ordering::Relaxed)
+}
+
 /// Requests speech recognition authorization at most once per process.
 fn ensure_authorized(cancel: &CancelToken) -> Result<()> {
     static AUTH_STATE: OnceLock<Mutex<Option<SFSpeechRecognizerAuthorizationStatus>>> =
@@ -88,6 +96,14 @@ fn ensure_authorized(cancel: &CancelToken) -> Result<()> {
                 // SAFETY: `transcription_available()` passed (Info.plist has usage description),
                 // and `block` is a valid completion handler retained until invoked.
                 unsafe { SFSpeechRecognizer::requestAuthorization(&block) };
+                AWAITING_PERMISSION.store(true, Ordering::Relaxed);
+                struct Answered;
+                impl Drop for Answered {
+                    fn drop(&mut self) {
+                        AWAITING_PERMISSION.store(false, Ordering::Relaxed);
+                    }
+                }
+                let _answered = Answered;
 
                 let deadline = Instant::now() + AUTH_TIMEOUT;
                 let received = loop {
