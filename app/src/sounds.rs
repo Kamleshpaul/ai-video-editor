@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::thread;
 
@@ -387,7 +387,7 @@ fn get(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
 }
 
 fn curl(args: &[String]) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl")
+    let out = crate::os::command("curl")
         // `-q` first: ignore the person's own curl settings.
         .args(["-q", "--silent", "--fail", "--location", "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https"])
         .args(["--connect-timeout", "10", "--user-agent", "video-editor/1.0"])

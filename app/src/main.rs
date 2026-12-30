@@ -1,12 +1,15 @@
-//! AI Video Editor — prompt-driven short-form video editor for macOS.
+//! AI Video Editor — prompt-driven short-form video editor for macOS and Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")] // No console behind the window.
 
 mod ai;
 mod brief;
+#[cfg(target_os = "macos")]
 mod bundle;
 mod cli;
 mod comments;
 mod jobs;
 mod keys;
+mod os;
 mod projects;
 mod questions;
 mod scenes;

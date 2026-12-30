@@ -140,7 +140,7 @@ fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: AiVi
                 )
                 .child(
                     IconButton::new(&icons::TRASH)
-                        .label(format!("Move {} to the Trash", card.name))
+                        .label(format!("Move {} to the {}", card.name, crate::os::TRASH))
                         .variant(IconButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .on_press(move |st: &mut AppState| st.trash_project(&trash))

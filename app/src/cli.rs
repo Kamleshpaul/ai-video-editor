@@ -184,7 +184,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             let mut history = History::new(project);
             let files: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
             for file in files {
-                let abs = std::fs::canonicalize(&file).unwrap_or(file.clone());
+                let abs = crate::os::full_path(&file).unwrap_or(file.clone());
                 // One bad file shouldn't cost the others, just like dropping files on the window.
                 let info = match ai_video_media::probe(&abs) {
                     Ok(info) => info,
@@ -244,6 +244,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             )?;
             Ok(LaunchMode::Done)
         }
+        #[cfg(target_os = "macos")]
         "bundle" => {
             let out = optional_flag(&args[2..], "--out").map(PathBuf::from);
             let app = crate::bundle::build_app_bundle(out.as_deref())?;
@@ -407,9 +408,9 @@ fn resolve_against(path: &Path, base_dir: Option<&Path>) -> PathBuf {
         path.to_path_buf()
     } else if let Some(base) = base_dir {
         let joined = base.join(path);
-        fs::canonicalize(&joined).unwrap_or(joined)
+        crate::os::full_path(&joined).unwrap_or(joined)
     } else {
-        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        crate::os::full_path(path).unwrap_or_else(|_| path.to_path_buf())
     }
 }
 

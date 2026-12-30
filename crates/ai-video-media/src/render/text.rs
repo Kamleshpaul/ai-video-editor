@@ -1,4 +1,5 @@
 //! Core Text layout, typography, emoji handling, highlight modes, animation, and LRU raster cache.
+use crate::common::{balanced_lines, readable_on, spoken_word, typed_chars};
 use crate::render::ci_util::{SendCIImage, create_cg_color, image_from_cg_image, srgb_color_space};
 use objc2::rc::Retained;
 use objc2_core_foundation::{
@@ -18,7 +19,7 @@ use objc2_core_text::{
     kCTForegroundColorAttributeName, kCTForegroundColorFromContextAttributeName,
     kCTKernAttributeName,
 };
-use ai_video_core::{Align, CaptionCue, Frame, Highlight, Rgba, TextAnimation, TextStyle};
+use ai_video_core::{Align, CaptionCue, Frame, Highlight, Rgba, TextStyle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -169,17 +170,9 @@ impl TextRasterCache {
         if text.trim().is_empty() || clip_duration <= 0 {
             return None;
         }
-        let visible_chars = if style.animation == TextAnimation::Typewriter {
-            let total_chars = text.chars().count();
-            let anim_frames = ((clip_duration as f64) * 0.65)
-                .min((total_chars as f64 * 1.5).max(8.0))
-                .max(1.0);
-            let t = ((clip_frame as f64) / anim_frames).clamp(0.0, 1.0);
-            let shown = (t * total_chars as f64).ceil() as usize;
-            if shown >= total_chars { None } else { Some(shown.max(1)) }
-        } else {
-            None
-        };
+        let total_chars = text.chars().count();
+        let typing = ((clip_duration as f64) * 0.65).min((total_chars as f64 * 1.5).max(8.0));
+        let visible_chars = typed_chars(style, total_chars, clip_frame, typing);
 
         let words: Vec<String> = if style.uppercase {
             vec![text.to_uppercase()]
@@ -218,37 +211,7 @@ impl TextRasterCache {
         let duration = (cue.end - cue.start).max(1);
         let age = (frame - cue.start).max(0);
 
-        // Find active spoken word (for karaoke, keep last word started if between words).
-        let active_word = match style.highlight {
-            Highlight::None => None,
-            Highlight::Karaoke => cue.words.iter().rposition(|w| frame >= w.start),
-            _ => cue
-                .words
-                .iter()
-                .position(|w| frame >= w.start && frame < w.end)
-                .or_else(|| cue.words.iter().rposition(|w| frame >= w.start && (frame - w.end) < (fps * 0.25) as i64)),
-        };
-
-        // Quantize pop scale when Highlight::Pop is active.
-        let pop_scale = if style.highlight == Highlight::Pop {
-            if let Some(idx) = active_word {
-                let word = &cue.words[idx];
-                let w_age = (frame - word.start).max(0) as f64;
-                let t = (w_age / 5.0).clamp(0.0, 1.0);
-                // Quick overshoot 1.0 -> 1.16 -> 1.09
-                if t < 0.5 {
-                    let u = t / 0.5;
-                    1.0 + 0.16 * (1.0 - (1.0 - u) * (1.0 - u))
-                } else {
-                    let u = (t - 0.5) / 0.5;
-                    1.16 - 0.07 * u
-                }
-            } else {
-                1.0
-            }
-        } else {
-            1.0
-        };
+        let (active_word, pop_scale) = spoken_word(cue, style.highlight, frame, fps);
         let pop_scale_q = ((pop_scale * 20.0).round() as i32) * 5; // 5% buckets keep cache tiny
 
         let word_texts: Vec<String> = cue
@@ -260,15 +223,8 @@ impl TextRasterCache {
             })
             .collect();
 
-        let visible_chars = if style.animation == TextAnimation::Typewriter {
-            let total: usize = word_texts.iter().map(|w| w.chars().count() + 1).sum();
-            let anim_frames = (duration as f64 * 0.7).max(6.0);
-            let t = (age as f64 / anim_frames).clamp(0.0, 1.0);
-            let shown = (t * total as f64).ceil() as usize;
-            if shown >= total { None } else { Some(shown.max(1)) }
-        } else {
-            None
-        };
+        let total: usize = word_texts.iter().map(|w| w.chars().count() + 1).sum();
+        let visible_chars = typed_chars(style, total, age, (duration as f64 * 0.7).max(6.0));
 
         let key = TextCacheKey {
             text_parts: word_texts.clone(),
@@ -383,73 +339,6 @@ fn concat_transform(a: CGAffineTransform, b: CGAffineTransform) -> CGAffineTrans
         tx: a.tx * b.a + a.ty * b.c + b.tx,
         ty: a.tx * b.b + a.ty * b.d + b.ty,
     }
-}
-
-/// `preferred` if it reads on `background` (WCAG contrast of 3 or more), else near-black or white.
-fn readable_on(background: Rgba, preferred: Rgba) -> Rgba {
-    let luminance = |c: Rgba| {
-        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-    };
-    let contrast = |a: Rgba| {
-        let (x, y) = (luminance(a), luminance(background));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    };
-    let ink = Rgba { r: 0.07, g: 0.07, b: 0.07, a: 1.0 };
-    if contrast(preferred) >= 3.0 {
-        preferred
-    } else if contrast(ink) > contrast(Rgba::WHITE) {
-        ink
-    } else {
-        Rgba::WHITE
-    }
-}
-
-/// Breaks words into the fewest lines that fit, then evens them out so no word is left alone.
-fn balanced_lines(
-    words: &[(usize, String)],
-    max_width: f64,
-    measure: &dyn Fn(&str) -> f64,
-) -> Vec<Vec<(usize, String)>> {
-    let fill = |limit: f64| {
-        let mut lines: Vec<Vec<(usize, String)>> = Vec::new();
-        let mut text = String::new();
-        for word in words {
-            let longer = if text.is_empty() { word.1.clone() } else { format!("{text} {}", word.1) };
-            match lines.last_mut() {
-                Some(line) if measure(&longer) <= limit => {
-                    line.push(word.clone());
-                    text = longer;
-                }
-                _ => {
-                    lines.push(vec![word.clone()]);
-                    text = word.1.clone();
-                }
-            }
-        }
-        lines
-    };
-    let mut best = fill(max_width);
-    if best.len() < 2 || words.len() > 40 {
-        return best;
-    }
-    let (mut low, mut high) = (0.0, max_width);
-    for _ in 0..8 {
-        let mid = (low + high) / 2.0;
-        let lines = fill(mid);
-        // A single word wider than `mid` would stick out past the others.
-        let fits = lines.len() == best.len()
-            && lines.iter().all(|l| {
-                l.len() > 1 || measure(&l[0].1) <= mid
-            });
-        if fits {
-            best = lines;
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    best
 }
 
 /// Maps CSS weight 100..=900 to Core Text's `kCTFontWeightTrait` scale (-1..=1).
@@ -1109,27 +998,4 @@ fn rasterize_text(
         width: bmp_w as f64,
         height: bmp_h as f64,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrapping_leaves_no_word_alone() {
-        let words: Vec<(usize, String)> =
-            "captions because most people".split(' ').map(String::from).enumerate().collect();
-        let lines = balanced_lines(&words, 22.0, &|t| t.len() as f64);
-        let text: Vec<String> =
-            lines.iter().map(|l| l.iter().map(|w| w.1.as_str()).collect::<Vec<_>>().join(" ")).collect();
-        assert_eq!(text, ["captions because", "most people"]);
-        assert_eq!(balanced_lines(&words, 100.0, &|t| t.len() as f64).len(), 1);
-    }
-
-    #[test]
-    fn boxed_word_stays_readable() {
-        let yellow = Rgba { r: 1.0, g: 0.84, b: 0.2, a: 1.0 };
-        assert!(readable_on(yellow, Rgba::WHITE).r < 0.2);
-        assert_eq!(readable_on(Rgba { r: 0.8, g: 0.0, b: 0.1, a: 1.0 }, Rgba::WHITE), Rgba::WHITE);
-    }
 }

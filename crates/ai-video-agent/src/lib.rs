@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod acp;
+mod bridge;
 mod claude;
 mod codex;
 pub mod detect;

@@ -6,7 +6,6 @@ use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Progress, TextInput,
 };
-use std::path::Path;
 use ai_video_media::ExportCodec;
 
 pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
@@ -71,7 +70,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
         }
         ExportPhase::Done => {
             let credits = credits(s);
-            let out_display = s.export.output_path.as_deref().map(short_path).unwrap_or_default();
+            let out_display = s.export.output_path.as_deref().map(crate::os::short_path).unwrap_or_default();
             col()
                 .w_full()
                 .py(10.0)
@@ -152,7 +151,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
                     .key("export-copy-btn"),
             )
             .child(
-                Button::new("Show in Finder")
+                Button::new(crate::os::SHOW_FILE)
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .leading(icon(&icons::FOLDER, 13.0).color(Color::WHITE))
@@ -300,7 +299,7 @@ fn save_to(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .border(1.0, t.border_hairline)
         .child(icon(&icons::FOLDER, 13.0).color(t.text_muted))
         .child(
-            text(short_path(&s.export.folder))
+            text(crate::os::short_path(&s.export.folder))
                 .font(TextStyle::new(12.5, 450.0))
                 .color(t.text_primary)
                 .truncate()
@@ -358,14 +357,6 @@ fn fine_settings(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .font(TextStyle::new(11.5, 400.0))
                 .color(t.text_muted),
         )
-}
-
-/// "~/Movies" rather than the whole way from the root.
-fn short_path(path: &Path) -> String {
-    match std::env::var_os("HOME").and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
 }
 
 fn export_pills(

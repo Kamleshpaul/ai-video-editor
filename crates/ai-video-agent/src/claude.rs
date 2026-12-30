@@ -5,7 +5,7 @@ use crate::session::{AgentEvent, EventSink, SessionConfig, TurnControl};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Command};
+use std::process::{ChildStdin, ChildStdout};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ impl ClaudeConn {
             }
         });
 
-        let mut cmd = Command::new(&config.program);
+        let mut cmd = crate::proc::command(&config.program);
         cmd.current_dir(&config.cwd)
             .arg("-p")
             .args(["--input-format", "stream-json"])

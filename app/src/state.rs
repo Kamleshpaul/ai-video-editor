@@ -139,10 +139,6 @@ pub struct ExportState {
 
 impl ExportState {
     pub fn new(project_name: &str) -> Self {
-        let dir = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Movies");
         let name = if project_name.trim().is_empty() {
             "reel".to_string()
         } else {
@@ -153,7 +149,7 @@ impl ExportState {
             phase: ExportPhase::Configure,
             preset: ExportPreset::Reels,
             filename: TextEdit::new(format!("{name}.mp4")),
-            folder: dir,
+            folder: crate::os::videos_dir(),
             short_side: 1080,
             fps: 30,
             codec: ExportCodec::H264,

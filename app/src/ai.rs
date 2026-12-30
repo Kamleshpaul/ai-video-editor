@@ -28,7 +28,7 @@ pub struct Settings {
 /// Spoken languages to offer, all recognised on the Mac itself. Indian English writes the Hindi in
 /// mixed speech in Latin letters; "hi-IN-translit" does the opposite, English in Devanagari.
 pub const LANGUAGES: [(Option<&str>, &str); 4] = [
-    (None, "Mac's language"),
+    (None, if cfg!(windows) { "PC's language" } else { "Mac's language" }),
     (Some("hi-IN"), "Hindi"),
     (Some("en-IN"), "Hinglish"),
     (Some("en-US"), "English"),

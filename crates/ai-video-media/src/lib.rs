@@ -1,26 +1,50 @@
-//! Everything that touches pixels and samples on macOS, in Rust through `objc2` bindings to
-//! AVFoundation, Core Image, Core Text and Speech. No ffmpeg, no C.
+//! Everything that touches pixels and samples.
+//!
+//! On macOS, `objc2` bindings to AVFoundation, Core Image, Core Text and Speech. On Windows
+//! (`pc`), a compositor, text and sound mixer in plain Rust, with Media Foundation reading and
+//! writing video. No ffmpeg, no C.
 //!
 //! One compositor draws preview, stills and exports, so what you see is what you export.
 //! Every function here may be called from any thread unless it says otherwise, and none may be
 //! called from the UI thread when marked *blocking*.
 
-pub mod analysis;
-pub mod fonts;
+mod common;
 mod look;
 pub mod pace;
-pub mod render;
-pub mod speech;
 pub mod synth;
 
-pub use analysis::{MediaInfo, ThumbImage, load_image, probe, thumbnails, waveform};
-pub use fonts::{FontInfo, families, register_font};
+#[cfg(target_os = "macos")]
+pub mod analysis;
+#[cfg(target_os = "macos")]
+pub mod fonts;
+#[cfg(target_os = "macos")]
+pub mod render;
+#[cfg(target_os = "macos")]
+pub mod speech;
+// Its tests run on the Mac, where they compare it with the Mac's own compositor.
+#[cfg(any(windows, test))]
+mod pc;
+
+pub use common::{CancelToken, ExportCodec, ExportSettings, FontInfo, MediaInfo, ThumbImage};
 pub use pace::{Pace, contact_sheet, pace};
-pub use render::{
-    CancelToken, ExportCodec, ExportSettings, PlayerFrame, PreviewPlayer, SharedPixelBuffer, export, render_frame,
-    render_png,
+
+#[cfg(target_os = "macos")]
+pub use {
+    analysis::{load_image, probe, thumbnails, waveform},
+    fonts::{families, register_font},
+    render::{PlayerFrame, PreviewPlayer, SharedPixelBuffer, export, render_frame, render_png},
+    speech::{awaiting_speech_permission, transcribe, transcription_available},
 };
-pub use speech::{awaiting_speech_permission, transcribe, transcription_available};
+#[cfg(windows)]
+pub use pc::{
+    PlayerFrame, PreviewPlayer, SharedPixelBuffer, awaiting_speech_permission, export, families, load_image, probe,
+    register_font, render_frame, render_png, thumbnails, transcribe, transcription_available, waveform,
+};
+
+#[cfg(target_os = "macos")]
+use analysis as engine;
+#[cfg(windows)]
+use pc as engine;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum MediaError {

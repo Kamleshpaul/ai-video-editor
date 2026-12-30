@@ -5,7 +5,8 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 ## Set up
 
 You need a Mac with macOS 14 or later, Xcode's command line tools (`xcode-select --install`) and
-[Rust](https://rustup.rs) 1.99 or later.
+[Rust](https://rustup.rs) 1.99 or later. On Windows, install Rust and Visual Studio's C++ build tools,
+then use `cargo run -p ai-video-editor`.
 
 ```sh
 git clone https://github.com/Kamleshpaul/ai-video-editor.git

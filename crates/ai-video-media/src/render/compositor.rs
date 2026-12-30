@@ -5,6 +5,7 @@ use crate::render::ci_util::{
     ci_vector4, ns_f64, offline_placeholder, solid_color_image, transparent_image, tx_rotation,
     tx_scale, tx_translation,
 };
+use crate::common::find_active_transition;
 use crate::look;
 use crate::render::text::{TextRasterCache, ensure_fonts_registered};
 use objc2::Message;
@@ -15,61 +16,6 @@ use ai_video_core::{
     AssetKind, CaptionCue, Clip, ClipContent, ColorAdjust, Fit, Frame, Project, Rgba,
     TrackKind, TransitionKind,
 };
-
-/// Info about a transition window active on a video track at `frame`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ActiveTransition {
-    pub outgoing_idx: usize,
-    pub incoming_idx: usize,
-    pub kind: TransitionKind,
-    /// Progress `0.0..=1.0` across the transition window.
-    pub progress: f64,
-}
-
-/// Computes the exact half-window `(before_cut, after_cut)` for a transition of length `frames`.
-pub(crate) fn transition_halves(frames: Frame) -> (Frame, Frame) {
-    let f = frames.max(0);
-    let before = f / 2;
-    let after = f - before;
-    (before, after)
-}
-
-/// Finds whether a video track is inside a transition window at `frame`.
-/// Transitions live on the incoming clip and are centered on `incoming.start`.
-pub(crate) fn find_active_transition(clips: &[Clip], frame: Frame) -> Option<ActiveTransition> {
-    for i in 1..clips.len() {
-        let prev = &clips[i - 1];
-        let curr = &clips[i];
-        let Some(tr) = curr.transition else {
-            continue;
-        };
-        if tr.frames <= 0 || curr.duration <= 0 || prev.duration <= 0 {
-            continue;
-        }
-        // Only treat adjacent clips (or tiny 1-frame rounding) as a transition cut.
-        if (curr.start - prev.end()).abs() > 1 {
-            continue;
-        }
-        let max_len = (prev.duration * 2).min(curr.duration * 2).min(tr.frames);
-        if max_len <= 0 {
-            continue;
-        }
-        let (before, after) = transition_halves(max_len);
-        let cut = curr.start;
-        let win_start = cut - before;
-        let win_end = cut + after;
-        if frame >= win_start && frame < win_end {
-            let progress = ((frame - win_start) as f64 + 0.5) / (max_len as f64);
-            return Some(ActiveTransition {
-                outgoing_idx: i - 1,
-                incoming_idx: i,
-                kind: tr.kind,
-                progress: progress.clamp(0.0, 1.0),
-            });
-        }
-    }
-    None
-}
 
 /// Draws one complete composited frame for `project` at `frame` into `out_size = (w, h)`.
 /// `video_source` returns the upright decoded frame for a given `(clip_id, asset_id)` if available.

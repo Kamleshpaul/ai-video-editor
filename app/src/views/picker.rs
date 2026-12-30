@@ -285,7 +285,7 @@ fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: AiVide
         .child(text(label).font(LABEL).color(t.text_primary).truncate().grow(1.0).min_w(0.0))
         .child(star(s, index, item, k, t));
     if index < 9 {
-        line = line.child(text(format!("⌘{}", index + 1)).font(mono_style(10.5)).color(t.text_muted));
+        line = line.child(text(crate::os::shortcut(index + 1)).font(mono_style(10.5)).color(t.text_muted));
     }
     line
 }

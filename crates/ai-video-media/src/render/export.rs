@@ -1,14 +1,14 @@
 //! Exporting `.mp4` via `AVAssetReader` -> `AVAssetWriter` (VideoToolbox H.264 High / HEVC + AAC),
 //! plus single-frame rendering (`render_frame`, `render_png`).
 use crate::render::ci_util::{
-    TempFileGuard, image_from_cg_image, output_dimensions_from_max_side,
-    output_dimensions_from_short_side, rec709_color_space, render_ci_to_thumb,
+    TempFolder, image_from_cg_image, rec709_color_space, render_ci_to_thumb,
     shared_ci_context, srgb_ci_context, srgb_color_space, thumb_to_png,
 };
 use crate::render::composition::{
-    SharedCompositorState, build_composition, cm_time, find_missing_media,
+    SharedCompositorState, build_composition, cm_time,
 };
-use crate::render::{CancelToken, ExportCodec, ExportSettings};
+use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side};
+use crate::{CancelToken, ExportCodec, ExportSettings};
 use crate::{MediaError, Result, ThumbImage};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
@@ -34,19 +34,6 @@ use ai_video_core::{Frame, Project};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-fn default_bitrate(w: u32, h: u32, fps: u32, codec: ExportCodec) -> u32 {
-    // Anchor: 1080x1920 @ 30fps ≈ 12 Mbps H.264, ~8 Mbps HEVC.
-    let pixels = (w as f64) * (h as f64);
-    let ref_pixels = 1080.0 * 1920.0;
-    let base_bps = match codec {
-        ExportCodec::H264 => 12_000_000.0,
-        ExportCodec::Hevc => 8_000_000.0,
-    };
-    let fps_scale = (fps.max(1) as f64 / 30.0).powf(0.75);
-    let bps = base_bps * (pixels / ref_pixels) * fps_scale;
-    bps.clamp(1_500_000.0, 80_000_000.0).round() as u32
-}
 
 /// *Blocking.* Writes an `.mp4` (AAC 48 kHz stereo 192 kbps, Rec.709, fast-start). Writes to a
 /// temporary sibling and renames on success; a failed or cancelled export leaves nothing behind.
@@ -106,17 +93,16 @@ pub fn export(
         project.clone()
     };
 
-    // Temporary sibling file (same directory for atomic rename).
+    // In a temporary folder next to the result, so the finished file only needs a new name.
     let file_stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let tmp_name = format!(".{file_stem}.{pid}.{nanos}.tmp.mp4");
-    let tmp_path = out.with_file_name(tmp_name);
-    let _ = std::fs::remove_file(&tmp_path);
-    let mut guard = TempFileGuard::new(tmp_path.clone());
+    let folder = out.with_file_name(format!(".{file_stem}.{pid}.{nanos}.tmp"));
+    let folder = TempFolder::new(folder).map_err(|e| MediaError::Message(format!("{}: {e}", out.display())))?;
+    let tmp_path = folder.0.join("video.mp4");
 
     let state = SharedCompositorState::new(export_project.clone(), out_w, out_h);
     let built = build_composition(&export_project, &state, out_w, out_h)?;
@@ -353,7 +339,6 @@ pub fn export(
     // Atomic rename into final path.
     std::fs::rename(&tmp_path, out)
         .map_err(|e| MediaError::Message(format!("rename {} -> {}: {e}", tmp_path.display(), out.display())))?;
-    guard.commit();
     progress(1.0);
     Ok(())
 }

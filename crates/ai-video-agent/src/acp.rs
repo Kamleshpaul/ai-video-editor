@@ -8,7 +8,7 @@ use crate::session::{AgentEvent, EventSink, SessionConfig, TurnControl};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, Command};
+use std::process::ChildStdin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -36,7 +36,7 @@ pub(crate) struct AcpConn {
 
 impl AcpConn {
     fn spawn(config: &SessionConfig, resume: Option<&str>) -> Result<Self, String> {
-        let mut cmd = Command::new(&config.program);
+        let mut cmd = crate::proc::command(&config.program);
         cmd.current_dir(&config.cwd);
 
         match config.kind {

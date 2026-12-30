@@ -53,3 +53,63 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber
+
+  windows:
+    name: Build the Windows app
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - name: Use the version from the tag
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag must look like v1.2.3, but it is '$TAG'."
+            exit 1
+          fi
+          VERSION="$version" perl -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/' Cargo.toml
+          grep -qF "version = \"$version\"" Cargo.toml
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        env:
+          # Nothing else to install: the C runtime is inside the program.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release -p ai-video-editor
+      - name: Add Windows' media features, which its server edition leaves out
+        shell: pwsh
+        run: Install-WindowsFeature Server-Media-Foundation
+      - name: Make a video and read it back
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          app=target/release/ai-video-editor.exe
+          "$app" new check.aivideo assets/icon.png | cat
+          "$app" export check.aivideo -o check.mp4 --size 360 | cat
+          "$app" probe check.mp4 | tee probe.txt
+          grep -q '"width": *360' probe.txt
+          "$app" new again.aivideo check.mp4 | cat
+          "$app" frame again.aivideo --at 1 -o frame.png | cat
+          test -s frame.png
+      - name: Zip
+        run: |
+          mkdir -p "dist/AI Video Editor"
+          cp target/release/ai-video-editor.exe "dist/AI Video Editor/AI Video Editor.exe"
+          cp LICENSE THIRD_PARTY_NOTICES.md "dist/AI Video Editor/"
+          cd dist
+          zip="AI-Video-Editor-$VERSION-windows-x64.zip"
+          7z a -tzip "$zip" "AI Video Editor"
+          sha256sum "$zip" > "$zip.sha256"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber

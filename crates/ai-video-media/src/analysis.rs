@@ -1,5 +1,6 @@
 //! Reading files: probing, thumbnails, waveforms.
-use crate::{CancelToken, MediaError, Result};
+use crate::render::ci_util::pixel_buffer_to_thumb;
+use crate::{CancelToken, MediaError, MediaInfo, Result, ThumbImage};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
@@ -20,13 +21,16 @@ use objc2_core_graphics::{
     CGRectApplyAffineTransform, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMTime, CMTimeRange};
+use objc2_core_video::{
+    kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
+};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::{
     CGImageSource, CGImageSourceStatus, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
     kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
     kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
 };
-use ai_video_core::{Asset, AssetKind};
+use ai_video_core::AssetKind;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -34,46 +38,6 @@ use std::ptr::{self, NonNull};
 
 const K_AUDIO_FORMAT_LINEAR_PCM: u32 = 0x6c70_636d; // 'lpcm'
 const K_CM_BLOCK_BUFFER_NO_ERR: i32 = 0;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MediaInfo {
-    pub kind: AssetKind,
-    pub duration: f64,
-    /// Upright (preferredTransform / EXIF orientation applied).
-    pub width: u32,
-    pub height: u32,
-    pub fps: f64,
-    pub has_audio: bool,
-}
-
-impl MediaInfo {
-    /// An asset with an empty id, ready for `EditCommand::AddAsset`.
-    pub fn into_asset(self, path: &Path) -> Asset {
-        Asset {
-            id: String::new(),
-            path: path.to_path_buf(),
-            name: path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            kind: self.kind,
-            duration: self.duration,
-            width: self.width,
-            height: self.height,
-            fps: self.fps,
-            has_audio: self.has_audio,
-            transcript: None, credit: None,
-        }
-    }
-}
-
-/// Upright RGBA8, premultiplied, sRGB, tightly packed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ThumbImage {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
 
 /// *Blocking.* mp4/mov/m4v, mp3/m4a/wav/aiff, jpg/png/heic/webp/gif.
 pub fn probe(path: &Path) -> Result<MediaInfo> {
@@ -792,4 +756,73 @@ fn waveform_av(path: &Path, per_second: u32, cancel: &CancelToken) -> Result<Vec
     }
 
     Ok(peaks)
+}
+
+/// Every frame of the first `seconds` in turn, squeezed into a square of `side` pixels.
+pub(crate) fn small_frames(path: &Path, side: u32, seconds: f64, on_frame: &mut dyn FnMut(f64, ThumbImage)) -> Result<()> {
+    autoreleasepool(|_| read_small_frames(path, side, seconds, on_frame))
+}
+
+fn read_small_frames(path: &Path, side: u32, seconds: f64, on_frame: &mut dyn FnMut(f64, ThumbImage)) -> Result<()> {
+    let fail = |what: &str| MediaError::Message(format!("{what}: {}", path.display()));
+    let asset = open_av_asset(path)?;
+    // SAFETY: the media type is a valid static when present, and `asset` is a live AVURLAsset.
+    #[allow(deprecated)]
+    let track = unsafe { AVMediaTypeVideo.and_then(|kind| asset.tracksWithMediaType(kind).firstObject()) }
+        .ok_or_else(|| fail("No video in"))?;
+    // SAFETY: `asset` is a live AVURLAsset.
+    let reader = unsafe { AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), &asset) }
+        .map_err(|e| fail(&e.localizedDescription().to_string()))?;
+
+    let (format, side) = (NSNumber::new_u32(kCVPixelFormatType_32BGRA), NSNumber::new_u32(side));
+    // SAFETY: Core Video's keys are immutable CFStrings, toll-free bridged to NSString.
+    let keys = unsafe {
+        [kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey]
+            .map(|key| &*(key as *const CFString as *const NSString))
+    };
+    let values: [&AnyObject; 3] = [&format, &side, &side];
+    let settings = NSDictionary::from_slices(&keys, &values);
+    // SAFETY: `track` belongs to `asset`, the settings ask for a format every decoder can give,
+    // and the reader is only configured before it starts.
+    let output = unsafe {
+        reader.setTimeRange(CMTimeRange {
+            start: CMTime::with_seconds(0.0, 600),
+            duration: CMTime::with_seconds(seconds, 600),
+        });
+        let output =
+            AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&settings));
+        output.setAlwaysCopiesSampleData(false);
+        let base: &AVAssetReaderOutput = &output;
+        if !reader.canAddOutput(base) {
+            return Err(fail("Can't read"));
+        }
+        reader.addOutput(base);
+        if !reader.startReading() {
+            return Err(fail("Can't read"));
+        }
+        output
+    };
+
+    loop {
+        let more = autoreleasepool(|_| -> Result<bool> {
+            // SAFETY: `output` belongs to the started reader; the sample is only used in here.
+            let Some(sample) = (unsafe { output.copyNextSampleBuffer() }) else { return Ok(false) };
+            // SAFETY: `sample` is a live sample buffer; one without an image gives None.
+            let (Some(buffer), time) = (unsafe { (sample.image_buffer(), sample.presentation_time_stamp()) }) else {
+                return Ok(true);
+            };
+            // SAFETY: `time` is a plain value.
+            let time = unsafe { time.seconds() };
+            on_frame(time, pixel_buffer_to_thumb(&buffer)?);
+            Ok(true)
+        })?;
+        if !more {
+            break;
+        }
+    }
+    // SAFETY: `reader` is live.
+    if unsafe { reader.status() } == AVAssetReaderStatus::Failed {
+        return Err(fail("Couldn't read all of"));
+    }
+    Ok(())
 }

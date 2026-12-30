@@ -562,13 +562,11 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
 }
 
 pub fn spawn_trash_project(sender: JobSender, path: PathBuf) {
-    spawn_guarded(sender, "Moving to Trash", move |s| {
+    spawn_guarded(sender, "Deleting", move |s| {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        // The system's own tool, so Finder can put it back.
-        let status = std::process::Command::new("/usr/bin/trash").arg(&path).status();
-        let ok = status.is_ok_and(|s| s.success());
+        let ok = crate::os::trash(&path);
         s.send(JobEvent::Toast {
-            message: if ok { format!("Moved “{name}” to the Trash") } else { format!("Couldn't move “{name}” to the Trash") },
+            message: if ok { format!("Moved “{name}” to the {}", crate::os::TRASH) } else { format!("Couldn't move “{name}” to the {}", crate::os::TRASH) },
             error: !ok,
         });
         s.send(JobEvent::ProjectsChanged);
@@ -606,54 +604,23 @@ pub fn spawn_save_settings(sender: JobSender, settings: Settings) {
 /// Opens Terminal on the agent's own sign-in, which may need a browser or a code.
 pub fn spawn_sign_in(sender: JobSender, program: PathBuf, args: &'static [&'static str]) {
     spawn_guarded(sender, "Opening Terminal", move |s| {
-        let script = support_dir().join("sign-in.command");
-        let done = std::fs::create_dir_all(support_dir())
-            .and_then(|()| std::fs::write(&script, sign_in_script(&program, args)))
-            .and_then(|()| std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
-            .and_then(|()| std::process::Command::new("open").arg(&script).status());
-        if !done.is_ok_and(|status| status.success()) {
+        if !crate::os::sign_in(&program, args) {
             s.send(JobEvent::Toast { message: "Couldn't open Terminal".into(), error: true });
         }
     });
 }
 
-pub fn sign_in_script(program: &Path, args: &[&str]) -> String {
-    let quoted = program.to_string_lossy().replace('\'', "'\\''");
-    format!("#!/bin/sh\nclear\n'{quoted}' {}\necho\necho 'Done? Go back to AI Video Editor and press Check again.'\n", args.join(" "))
-}
-
 pub fn spawn_copy_file_to_clipboard(sender: JobSender, path: PathBuf) {
     spawn_guarded(sender, "Copying file", move |s| {
-        // Put the file path string onto pbcopy if Finder object copy isn't available via Rune;
-        // also announce clearly.
-        let status = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                &format!(
-                    "set the clipboard to (POSIX file \"{}\")",
-                    path.display().to_string().replace('"', "\\\"")
-                ),
-            ])
-            .status();
-        match status {
-            Ok(st) if st.success() => s.send(JobEvent::Toast {
-                message: "Copied video file to clipboard".into(),
-                error: false,
-            }),
-            _ => s.send(JobEvent::Toast {
-                message: "Couldn't copy video file".into(),
-                error: true,
-            }),
-        }
+        let ok = crate::os::copy_file(&path);
+        let message = if ok { "Copied video file to clipboard" } else { "Couldn't copy video file" };
+        s.send(JobEvent::Toast { message: message.into(), error: !ok });
     });
 }
 
-/// Default folder for autosaved AI Video Editor projects: `~/Movies/AI Video Editor`.
+/// Default folder for autosaved AI Video Editor projects: `~/Movies/AI Video Editor` on a Mac.
 pub fn projects_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Movies").join("AI Video Editor")
+    crate::os::videos_dir().join("AI Video Editor")
 }
 
 pub fn default_project_path(name: &str) -> PathBuf {
@@ -683,15 +650,7 @@ struct RecentFile {
     recent: Vec<PathBuf>,
 }
 
-/// `~/Library/Application Support/AI Video Editor`.
-pub fn support_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library")
-        .join("Application Support")
-        .join("AI Video Editor")
-}
+pub use crate::os::support_dir;
 
 fn recent_file_path() -> PathBuf {
     support_dir().join("recent.json")

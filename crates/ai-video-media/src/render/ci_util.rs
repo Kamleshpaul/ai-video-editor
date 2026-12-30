@@ -504,36 +504,6 @@ pub(crate) fn image_from_cg_image(cg: &CGImage) -> Retained<CIImage> {
     unsafe { CIImage::imageWithCGImage(cg) }
 }
 
-/// Computes even output dimensions whose longest side is at most `max_side`.
-pub(crate) fn output_dimensions_from_max_side(canvas_w: u32, canvas_h: u32, max_side: u32) -> (u32, u32) {
-    let cw = canvas_w.max(2) as f64;
-    let ch = canvas_h.max(2) as f64;
-    let max_s = max_side.max(2) as f64;
-    let longest = cw.max(ch);
-    let scale = if longest > max_s { max_s / longest } else { 1.0 };
-    let w = round_even((cw * scale).round() as u32);
-    let h = round_even((ch * scale).round() as u32);
-    (w, h)
-}
-
-/// Computes even output dimensions from `short_side` and the canvas aspect ratio.
-pub(crate) fn output_dimensions_from_short_side(canvas_w: u32, canvas_h: u32, short_side: u32) -> (u32, u32) {
-    let cw = canvas_w.max(2) as f64;
-    let ch = canvas_h.max(2) as f64;
-    let s = short_side.max(2) as f64;
-    let (w, h) = if cw <= ch {
-        (s, s * ch / cw)
-    } else {
-        (s * cw / ch, s)
-    };
-    (round_even(w.round() as u32), round_even(h.round() as u32))
-}
-
-pub(crate) fn round_even(v: u32) -> u32 {
-    let v = v.max(2);
-    if v.is_multiple_of(2) { v } else { v + 1 }
-}
-
 /// Bounded LRU cache for loaded still images (`AssetKind::Image`).
 pub(crate) struct StillImageCache {
     max_entries: usize,
@@ -714,27 +684,20 @@ pub(crate) fn create_cg_color(c: Rgba) -> CFRetained<objc2_core_graphics::CGColo
     unsafe { objc2_core_graphics::CGColor::new(Some(cs), comps.as_ptr()).expect("CGColor::new") }
 }
 
-/// Ensures `path` is not left behind on drop unless `commit()` is called.
-pub(crate) struct TempFileGuard {
-    pub path: PathBuf,
-    committed: bool,
-}
+/// A folder for unfinished files, removed with everything in it on drop. Apple's writer keeps a
+/// second copy next to the one it writes, under a name of its own, and doesn't always remove it.
+pub(crate) struct TempFolder(pub PathBuf);
 
-impl TempFileGuard {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path, committed: false }
-    }
-
-    pub fn commit(&mut self) {
-        self.committed = true;
+impl TempFolder {
+    pub fn new(path: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
     }
 }
 
-impl Drop for TempFileGuard {
+impl Drop for TempFolder {
     fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

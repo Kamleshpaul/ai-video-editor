@@ -9,3 +9,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 ai-video-core.workspace = true
+
+# Windows' tool bridge; the tests build it on the Mac too.
+[target.'cfg(windows)'.dependencies]
+getrandom.workspace = true
+
+[dev-dependencies]
+getrandom.workspace = true

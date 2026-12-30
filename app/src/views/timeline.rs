@@ -8,7 +8,7 @@ use crate::state::{
 use crate::theme::{AiVideoTokens, icons, mono_style};
 use rune::{
     Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
-    Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
+    ScrollFade, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
 };
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
@@ -33,12 +33,13 @@ pub fn view(
     let lanes_w = cx
         .layout_size("timeline-lanes-viewport")
         .map_or(900.0, |[w, _]| w.max(200.0));
+    let body_h = cx.layout_size("tl-body").map_or(0.0, |[_, h]| h);
 
     // Ensure `timeline-dock` fits cleanly even on compact heights (1000x640).
     let compact_h = height < 246.0;
     let strip = if compact_h { el() } else { media_strip(s, k, t) };
     let toolbar = timeline_toolbar(s, k, t, compact_h);
-    let body = timeline_body(s, k, t, lanes_w);
+    let body = timeline_body(s, k, t, lanes_w, body_h);
 
     let mut dock = col()
         .key("timeline-dock")
@@ -363,13 +364,18 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) ->
         )
 }
 
-fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
+/// The tracks: names on the left, clips on the right. When there are more than fit, both scroll
+/// up and down together under the ruler, which stays put.
+fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: f32) -> El {
     let p = s.history.project();
     let fps = f64::from(p.canvas.fps.max(1));
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
     let content_w = ((p.duration().max(450) + 120) as f64 * ppf) as f32;
     let track_area_w = content_w.max(lanes_w);
+
+    let tracks_h: f32 = p.tracks.iter().map(|tr| track_height(tr.kind)).sum();
+    let content_h = (RULER_H + tracks_h + TRACK_H_CAPTIONS).max(body_h);
 
     // Track headers (left column, fixed)
     let mut headers = col()
@@ -380,8 +386,11 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
         .child(
             // Corner above track headers
             row()
+                .key("tl-corner")
                 .w_full()
                 .h(RULER_H)
+                .sticky_top(0.0)
+                .fill(t.surface_chrome)
                 .px(10.0)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
@@ -416,6 +425,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
         .key("tl-ruler")
         .w(track_area_w)
         .h(RULER_H)
+        .sticky_top(0.0)
         .fill(t.surface_chrome)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
         .on_press(move |st: &mut AppState, _tx: &mut Tx| {
@@ -456,10 +466,27 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
         }
     }
 
+    // The ruler is drawn over the lanes, so it carries its own piece of the playhead.
+    let ph_x = frame_to_x(s.playhead as f64, scroll, ppf).max(0.0);
+    ruler = ruler.child(
+        el().key("tl-playhead-cap")
+            .absolute(ph_x, 0.0)
+            .w(1.5)
+            .h(RULER_H)
+            .fill(t.playhead)
+            .child(
+                el().absolute(-4.5, 0.0)
+                    .size(10.0, 10.0)
+                    .radius(2.0)
+                    .fill(t.playhead),
+            ),
+    );
+
     // Track lanes
     let mut lanes_col = col()
         .key("tl-lanes-stack")
         .w(track_area_w)
+        .h(content_h)
         .on_payload_hover(|st: &mut AppState, hover: &PayloadHover, tx: &mut Tx| {
             handle_lanes_stack_payload_hover(st, hover, tx);
         })
@@ -474,20 +501,13 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
     // Finder file drop indicator, and floating preview pill in scene mode.
     lanes_col = render_drop_overlays(s, lanes_col, t);
 
-    // Playhead vertical line + diamond cap
-    let ph_x = frame_to_x(s.playhead as f64, scroll, ppf).max(0.0);
+    // Playhead vertical line
     lanes_col = lanes_col.child(
         el().key("tl-playhead-line")
             .absolute(ph_x, 0.0)
             .w(1.5)
             .h_full()
-            .fill(t.playhead)
-            .child(
-                el().absolute(-4.5, 0.0)
-                    .size(10.0, 10.0)
-                    .radius(2.0)
-                    .fill(t.playhead),
-            ),
+            .fill(t.playhead),
     );
 
     // Snap feedback line
@@ -532,14 +552,22 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32) -> El {
         })
         .child(lanes_col);
 
-    row()
+    col()
         .key("tl-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(headers)
-        .child(super::v_rule("tl-hdr-rule", t))
-        .child(lanes_viewport)
+        .scroll(ScrollSpec::default())
+        .scroll_fade(ScrollFade::strength(14.0).end_only())
+        .child(
+            row()
+                .key("tl-rows")
+                .w_full()
+                .h(content_h)
+                .child(headers)
+                .child(super::v_rule("tl-hdr-rule", t))
+                .child(lanes_viewport),
+        )
 }
 
 fn track_header(track: &Track, k: &Kit, t: AiVideoTokens) -> El {

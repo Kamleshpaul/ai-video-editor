@@ -18,7 +18,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(Spinner::new().size(13.0).build(k))
-                .child(text("Looking for AI apps on this Mac…").font(k.ty.ui).color(t.text_secondary)),
+                .child(text(format!("Looking for AI apps on this {}…", crate::os::COMPUTER)).font(k.ty.ui).color(t.text_secondary)),
         );
     }
     for agent in &s.detected_agents {

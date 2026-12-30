@@ -818,13 +818,11 @@ fn a_prompt_without_an_ai_offers_to_connect_one_and_keeps_the_words() {
 }
 
 #[test]
-fn ages_and_sign_in_scripts_read_right() {
+fn ages_read_right() {
     use std::time::{Duration, SystemTime};
     let now = SystemTime::now();
     let ago = |secs| views::home::ago(now - Duration::from_secs(secs), now);
     assert_eq!([ago(5), ago(60), ago(7200), ago(86_400 * 3)], ["just now", "1 minute ago", "2 hours ago", "3 days ago"]);
-    let script = crate::jobs::sign_in_script(std::path::Path::new("/a b/it's"), &["auth", "login"]);
-    assert!(script.contains(r"'/a b/it'\''s' auth login"), "{script}");
 }
 
 #[test]
@@ -1281,4 +1279,44 @@ fn a_double_click_on_the_video_fills_the_screen_and_escape_leaves() {
     twice(&mut rt, title);
     assert!(rt.state.watching);
     assert_eq!(rt.state.history.depth(), steps);
+}
+
+/// A busy project has more tracks than fit: they all have to be within reach.
+#[test]
+fn the_tracks_scroll_up_and_down_under_a_ruler_that_stays() {
+    let mut rt = test_runtime(scenes::many_tracks);
+    rt.state.selected_clips.clear();
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let last = rt
+        .state
+        .history
+        .project()
+        .tracks
+        .iter()
+        .rev()
+        .find_map(|tr| tr.clips.first().map(|c| (tr.id.clone(), c.id.clone())))
+        .unwrap();
+    let body = rect_of(&rt, "tl-body");
+    let ruler = rect_of(&rt, "tl-ruler");
+    let clip = format!("clip-{}", last.1);
+    assert!(rect_of(&rt, &clip)[1] > body[1] + body[3], "the last track starts out of sight");
+
+    rt.wheel(body[0] + 400.0, body[1] + 80.0, -2000.0);
+    for _ in 0..90 {
+        rt.frame(0.016);
+    }
+    let found = rect_of(&rt, &clip);
+    assert!(found[1] > ruler[1] + ruler[3] && found[1] + found[3] <= body[1] + body[3], "{found:?} in {body:?}");
+    assert_eq!(rect_of(&rt, "tl-ruler")[1], ruler[1]);
+    assert_eq!(rect_of(&rt, "tl-corner")[1], ruler[1]);
+    // Its name is still beside it, and a click lands on it.
+    let name = rect_of(&rt, &format!("hdr-{}", last.0));
+    assert!((centre(name).1 - centre(found).1).abs() < 2.0, "{name:?} {found:?}");
+    let (x, y) = (found[0] + 20.0, centre(found).1);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.selected_clips.contains(&last.1));
 }

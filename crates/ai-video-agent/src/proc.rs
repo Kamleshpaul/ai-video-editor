@@ -1,7 +1,7 @@
 //! Process group lifecycle, stderr tailing, and friendly error formatting (zero unsafe).
 use crate::detect::AgentKind;
 use std::io::{BufRead, BufReader};
-use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -20,8 +20,9 @@ pub(crate) struct ManagedProcess {
 
 impl ManagedProcess {
     pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
-        cmd.process_group(0)
-            .stdin(Stdio::piped())
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(cmd, 0);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
@@ -94,15 +95,60 @@ impl Drop for ManagedProcess {
     }
 }
 
+#[cfg(unix)]
 fn signal_group(pgid: u32, signal: &str) {
     // Wait: using /bin/kill avoids any unsafe libc call while still signalling the process group.
-    let target = format!("-{pgid}");
-    let _ = Command::new("/bin/kill")
-        .args([format!("-{signal}"), "--".to_string(), target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let mut kill = Command::new("/bin/kill");
+    kill.args([format!("-{signal}"), "--".to_string(), format!("-{pgid}")]);
+    let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Windows has no gentle way to ask a program without a window to stop.
+#[cfg(windows)]
+fn signal_group(pid: u32, _signal: &str) {
+    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
+    let mut kill = command(&system.join("System32").join("taskkill.exe"));
+    kill.args(["/T", "/F", "/PID", &pid.to_string()]);
+    let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Ready to run `program`, without a console window popping up on Windows.
+pub(crate) fn command(program: &Path) -> Command {
+    let mut cmd = match behind_shim(program) {
+        Some((real, Some(script))) => {
+            let mut cmd = Command::new(real);
+            cmd.arg(script);
+            cmd
+        }
+        Some((real, None)) => Command::new(real),
+        None => Command::new(program),
+    };
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = &mut cmd;
+    cmd
+}
+
+/// npm on Windows installs programs as `.cmd` files, which can't be given text with line breaks.
+/// This finds what one runs: a program, or Node and a script.
+fn behind_shim(program: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    if !program.extension()?.eq_ignore_ascii_case("cmd") {
+        return None;
+    }
+    let dir = program.parent()?;
+    let text = std::fs::read_to_string(program).ok()?;
+    // `"%dp0%\node_modules\...\cli.js"`; the last one is what it runs, others may look for Node.
+    let target = text.split('"').filter_map(|part| part.strip_prefix("%dp0%\\").or_else(|| part.strip_prefix("%~dp0\\"))).rfind(|t| !t.ends_with("node.exe"))?;
+    let target = target.split('\\').fold(dir.to_path_buf(), |path, part| path.join(part));
+    if !target.is_file() {
+        return None;
+    }
+    if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return Some((target, None));
+    }
+    let own = dir.join("node.exe");
+    Some((if own.is_file() { own } else { PathBuf::from("node") }, Some(target)))
 }
 
 fn spawn_stderr_drainer(stderr: ChildStderr, tail: Arc<Mutex<String>>) -> JoinHandle<()> {
@@ -225,5 +271,22 @@ mod tests {
         let cleaned = redact_secrets("failed with sk-ant-api03-1234567890abcdef please retry");
         assert!(!cleaned.contains("sk-ant-api03"));
         assert!(cleaned.contains("[redacted]"));
+    }
+    #[test]
+    fn npm_shims_are_seen_through() {
+        let dir = std::env::temp_dir().join(format!("aivideo-shim-{}", std::process::id()));
+        let package = dir.join("node_modules").join("@openai").join("codex");
+        std::fs::create_dir_all(&package).unwrap();
+        let shim = dir.join("codex.cmd");
+        let text = "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\codex.js\" %*\r\n";
+        std::fs::write(&shim, text).unwrap();
+        assert_eq!(behind_shim(&shim), None, "what it runs is gone");
+        std::fs::write(package.join("codex.js"), "").unwrap();
+        assert_eq!(behind_shim(&shim), Some((PathBuf::from("node"), Some(package.join("codex.js")))));
+        std::fs::write(&shim, text.replace("codex.js", "codex.exe")).unwrap();
+        std::fs::write(package.join("codex.exe"), "").unwrap();
+        assert_eq!(behind_shim(&shim), Some((package.join("codex.exe"), None)));
+        assert_eq!(behind_shim(&package.join("codex.exe")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

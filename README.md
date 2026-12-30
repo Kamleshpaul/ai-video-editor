@@ -5,7 +5,7 @@
 <h1 align="center">AI Video Editor</h1>
 
 <p align="center">
-  A video editor for Mac that you talk to.<br>
+  A video editor for Mac and Windows that you talk to.<br>
   Drop in your clips, say what you want, and export a reel.
 </p>
 
@@ -28,16 +28,29 @@
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 14 or later.
+Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/ai-video-editor/releases).
 
-1. Download the zip from [Releases](https://github.com/Kamleshpaul/ai-video-editor/releases) and open it.
-2. Move AI Video Editor to your Applications folder and open it.
-3. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
+**Mac** (Apple silicon, macOS 14 or later)
+
+1. Open the zip, move AI Video Editor to your Applications folder and open it.
+2. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
    Privacy & Security, and press "Open Anyway".
+
+**Windows** (64-bit Windows 10 or 11). This version is new and less tested than the Mac one.
+
+1. Right-click the zip, choose "Extract All", and open AI Video Editor in the new folder.
+2. The app isn't signed yet, so Windows may warn you. Press "More info", then "Run anyway".
+3. iPhone videos are often HEVC. If one won't open, install "HEVC Video Extensions" from the
+   Microsoft Store.
+
+Preview and export use your graphics card when it can do the work. If the picture looks wrong, set the
+environment variable `AIVIDEO_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
+Mac only for now.
 
 ## Build it yourself
 
-You need Xcode's command line tools and [Rust](https://rustup.rs) 1.99 or later.
+You need [Rust](https://rustup.rs) 1.99 or later, and Xcode's command line tools on a Mac or Visual
+Studio's C++ build tools on Windows.
 
 ```sh
 git clone https://github.com/Kamleshpaul/ai-video-editor.git
@@ -46,7 +59,8 @@ cargo run --release -p ai-video-editor -- bundle --out dist
 open "dist/AI Video Editor.app"
 ```
 
-Open the app, not the bare binary: macOS only gives speech recognition to an app.
+Open the app, not the bare binary: macOS only gives speech recognition to an app. On Windows, run
+`cargo run --release -p ai-video-editor`.
 
 ## Make a reel
 
@@ -55,8 +69,8 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
    and `reference` are used for that.
 3. Drop videos you like under "Edit it like these". The AI measures how fast they cut and looks at
    their captions and colours. Or just describe what you want, in any language.
-4. Choose a length and shape, and press "Edit my video". Allow speech recognition when macOS asks:
-   captions and "Remove pauses" need it.
+4. Choose a length and shape, and press "Edit my video". On a Mac, allow speech recognition when
+   it asks: captions and "Remove pauses" need it.
 5. If the AI asks something, press an option, type your own answer, or press "You decide".
 6. Double-click the preview to watch it full screen. Pause anywhere and press C to leave a comment. Add as many as you like, then press
    "Fix all".
@@ -75,7 +89,7 @@ line to paste into your post. Famous and film songs aren't there, so drop in you
 
 ## Agents
 
-AI Video Editor uses the agent CLIs already installed and signed in on your Mac: Claude Code, Codex,
+AI Video Editor uses the agent CLIs already installed and signed in on your computer: Claude Code, Codex,
 OpenCode, Antigravity, Gemini, Cursor and Copilot. Agents get the app's editing tools for the open
 project.
 
@@ -97,8 +111,8 @@ Run `ai-video-editor help` for the rest. In the installed app it is at
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). It's written in Rust with
-[Rune](https://github.com/anomalyco/rune) and Apple's own media frameworks, with no ffmpeg and no
-web view.
+[Rune](https://github.com/anomalyco/rune) and each system's own media frameworks, with no ffmpeg and
+no web view.
 
 ## Licence
 

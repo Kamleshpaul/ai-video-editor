@@ -372,6 +372,12 @@ fn export_duration_size_audio_and_2x_speed_and_cancel() {
     let res = export(&proj, &out_c, &settings, &|_| {}, &cancel);
     assert!(matches!(res, Err(ai_video_media::MediaError::Cancelled)));
     assert!(!out_c.exists());
+
+    for made in [&out, &out_c] {
+        let start = format!(".{}.", made.file_stem().unwrap().to_string_lossy());
+        let left: Vec<_> = std::fs::read_dir(made.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(&start)).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
 }
 
 #[test]

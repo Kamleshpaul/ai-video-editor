@@ -1,6 +1,7 @@
 //! `PreviewPlayer`: realtime AVPlayer playback with IOSurface-backed BGRA output,
 //! coalesced exact seeks, debounced composition rebuilds, and zero-busy-wait pausing.
-use crate::render::ci_util::{iosurface_bgra_attributes, output_dimensions_from_max_side, tag_pixel_buffer_rec709};
+use crate::common::output_dimensions_from_max_side;
+use crate::render::ci_util::{iosurface_bgra_attributes, tag_pixel_buffer_rec709};
 use crate::render::composition::{
     AudioMixSignature, BuiltComposition, SharedCompositorState, TimingSignature, build_composition,
     cm_time,

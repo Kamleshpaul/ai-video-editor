@@ -3,7 +3,7 @@ name = "ai-video-editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Prompt-driven short-form video editor for macOS"
+description = "Prompt-driven short-form video editor for macOS and Windows"
 
 [dependencies]
 ai-video-core.workspace = true
@@ -11,8 +11,14 @@ ai-video-media.workspace = true
 ai-video-agent.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit = { workspace = true, features = ["markdown", "timeline"] }
-objc2-core-foundation.workspace = true
-objc2-core-video.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-core-video.workspace = true
+
+# Puts the icon into the Windows program.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

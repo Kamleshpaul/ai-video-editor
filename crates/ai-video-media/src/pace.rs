@@ -1,19 +1,5 @@
 //! How a finished video is cut: where its shots change, and one picture that shows them all.
-use crate::analysis::{open_av_asset, probe, thumbnails, ThumbImage};
-use crate::render::ci_util::pixel_buffer_to_thumb;
-use crate::{MediaError, Result};
-use objc2::AnyThread;
-use objc2::rc::autoreleasepool;
-use objc2::runtime::AnyObject;
-use objc2_av_foundation::{
-    AVAssetReader, AVAssetReaderOutput, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVMediaTypeVideo,
-};
-use objc2_core_foundation::CFString;
-use objc2_core_media::{CMTime, CMTimeRange};
-use objc2_core_video::{
-    kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
-};
-use objc2_foundation::{NSDictionary, NSNumber, NSString};
+use crate::{MediaError, Result, ThumbImage, engine::small_frames, probe, thumbnails};
 use std::path::Path;
 
 /// Frames are compared this small: enough to tell shots apart, blind to grain and small motion.
@@ -56,78 +42,20 @@ impl Pace {
 pub fn pace(path: &Path, limit: f64) -> Result<Pace> {
     let info = probe(path)?;
     let seconds = info.duration.min(limit);
-    let changes = autoreleasepool(|_| frame_changes(path, seconds))?;
+    let changes = frame_changes(path, seconds)?;
     Ok(Pace { seconds, cuts: find_cuts(&changes) })
 }
 
 /// Time of each frame and how much it differs from the one before.
 fn frame_changes(path: &Path, seconds: f64) -> Result<Vec<(f64, f32)>> {
-    let fail = |what: &str| MediaError::Message(format!("{what}: {}", path.display()));
-    let asset = open_av_asset(path)?;
-    // SAFETY: the media type is a valid static when present, and `asset` is a live AVURLAsset.
-    #[allow(deprecated)]
-    let track = unsafe { AVMediaTypeVideo.and_then(|kind| asset.tracksWithMediaType(kind).firstObject()) }
-        .ok_or_else(|| fail("No video in"))?;
-    // SAFETY: `asset` is a live AVURLAsset.
-    let reader = unsafe { AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), &asset) }
-        .map_err(|e| fail(&e.localizedDescription().to_string()))?;
-
-    let (format, side) = (NSNumber::new_u32(kCVPixelFormatType_32BGRA), NSNumber::new_u32(SIDE));
-    // SAFETY: Core Video's keys are immutable CFStrings, toll-free bridged to NSString.
-    let keys = unsafe {
-        [kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey]
-            .map(|key| &*(key as *const CFString as *const NSString))
-    };
-    let values: [&AnyObject; 3] = [&format, &side, &side];
-    let settings = NSDictionary::from_slices(&keys, &values);
-    // SAFETY: `track` belongs to `asset`, the settings ask for a format every decoder can give,
-    // and the reader is only configured before it starts.
-    let output = unsafe {
-        reader.setTimeRange(CMTimeRange {
-            start: CMTime::with_seconds(0.0, 600),
-            duration: CMTime::with_seconds(seconds, 600),
-        });
-        let output =
-            AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&track, Some(&settings));
-        output.setAlwaysCopiesSampleData(false);
-        let base: &AVAssetReaderOutput = &output;
-        if !reader.canAddOutput(base) {
-            return Err(fail("Can't read"));
-        }
-        reader.addOutput(base);
-        if !reader.startReading() {
-            return Err(fail("Can't read"));
-        }
-        output
-    };
-
     let mut changes = Vec::new();
     let mut before: Option<ThumbImage> = None;
-    loop {
-        let more = autoreleasepool(|_| -> Result<bool> {
-            // SAFETY: `output` belongs to the started reader; the sample is only used in here.
-            let Some(sample) = (unsafe { output.copyNextSampleBuffer() }) else { return Ok(false) };
-            // SAFETY: `sample` is a live sample buffer; one without an image gives None.
-            let (Some(buffer), time) = (unsafe { (sample.image_buffer(), sample.presentation_time_stamp()) }) else {
-                return Ok(true);
-            };
-            // SAFETY: `time` is a plain value.
-            let time = unsafe { time.seconds() };
-            let frame = pixel_buffer_to_thumb(&buffer)?;
-            if let Some(before) = &before {
-                changes.push((time, difference(before, &frame)));
-            }
-            before = Some(frame);
-            Ok(true)
-        })?;
-        if !more {
-            break;
+    small_frames(path, SIDE, seconds, &mut |time, frame| {
+        if let Some(before) = &before {
+            changes.push((time, difference(before, &frame)));
         }
-    }
-    // SAFETY: `reader` is live.
-    if unsafe { reader.status() } == AVAssetReaderStatus::Failed {
-        return Err(fail("Couldn't read all of"));
-    }
+        before = Some(frame);
+    })?;
     Ok(changes)
 }
 

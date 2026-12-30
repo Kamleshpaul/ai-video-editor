@@ -2,7 +2,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -54,7 +53,7 @@ impl AgentKind {
         match self {
             Self::Claude => "Install Claude Code and run `claude` in Terminal to sign in.",
             Self::Codex => "Install Codex CLI (`npm i -g @openai/codex`) and run `codex login`.",
-            Self::OpenCode => "Install OpenCode (`brew install opencode` or opencode.ai) and run `opencode auth login`.",
+            Self::OpenCode => "Install OpenCode (opencode.ai) and run `opencode auth login`.",
             Self::Antigravity => "Install Antigravity CLI and run `agy login` in Terminal.",
             Self::Gemini => "Install Gemini CLI (`npm i -g @google/gemini-cli`) and run `gemini` to sign in.",
             Self::Cursor => "Install Cursor CLI (`cursor-agent`) and run `cursor-agent login`.",
@@ -338,7 +337,7 @@ fn search_dirs() -> Vec<PathBuf> {
     if let Some(path_os) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path_os));
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = std::env::home_dir() {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".opencode/bin"));
         dirs.push(home.join(".bun/bin"));
@@ -352,10 +351,18 @@ fn search_dirs() -> Vec<PathBuf> {
         collect_versioned_bins(&home.join(".local/share/fnm/node-versions"), "installation/bin", &mut dirs);
         collect_versioned_bins(&home.join(".fnm/node-versions"), "installation/bin", &mut dirs);
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs.push(PathBuf::from("/usr/bin"));
-    dirs.push(PathBuf::from("/bin"));
+    if cfg!(windows) {
+        let under = |var: &str, rest: &str| std::env::var_os(var).map(|dir| PathBuf::from(dir).join(rest));
+        dirs.extend(under("APPDATA", "npm"));
+        dirs.extend(under("LOCALAPPDATA", "Microsoft/WinGet/Links"));
+        dirs.extend(under("LOCALAPPDATA", "pnpm"));
+        dirs.extend(under("LOCALAPPDATA", "Volta/bin"));
+        dirs.extend(under("USERPROFILE", "scoop/shims"));
+        dirs.extend(under("ProgramFiles", "nodejs"));
+        dirs.extend(under("ProgramData", "chocolatey/bin"));
+    } else {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    }
 
     // Deduplicate while preserving order.
     let mut seen = Vec::with_capacity(dirs.len());
@@ -384,24 +391,24 @@ fn collect_versioned_bins(root: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
 }
 
 fn find_binary(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    for dir in dirs {
-        let candidate = dir.join(name);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    let tries = dirs.iter().flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{name}{end}"))));
+    tries.into_iter().find(|p| is_executable(p))
 }
 
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
 }
 
 fn run_quick(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut command = Command::new(program);
+    let mut command = crate::proc::command(program);
     command.args(args);
     let (output, ok) = run_command(command, None, timeout, |_| false)?;
     ok.then_some(output)
@@ -415,7 +422,7 @@ fn run_with_input(
     timeout: Duration,
     enough: impl Fn(&str) -> bool + Send + 'static,
 ) -> Option<String> {
-    let mut command = Command::new(program);
+    let mut command = crate::proc::command(program);
     // Somewhere with no project settings to pick up.
     command.args(args).current_dir(std::env::temp_dir());
     run_command(command, input, timeout, enough).map(|(output, _)| output)

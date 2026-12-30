@@ -1,5 +1,5 @@
 //! Installed and user-supplied fonts.
-use crate::{MediaError, Result};
+use crate::{FontInfo, MediaError, Result};
 use objc2_core_foundation::{
     CFArray, CFDictionary, CFError, CFNumber, CFRetained, CFString, CFType, CFURL,
 };
@@ -12,13 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FontInfo {
-    pub family: String,
-    /// Available weights, 100..=900, sorted.
-    pub weights: Vec<u16>,
-}
 
 /// Every usable family (no dot-prefixed system ones), sorted by name. Cached after the first call.
 pub fn families() -> Vec<FontInfo> {

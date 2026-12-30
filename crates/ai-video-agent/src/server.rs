@@ -1,9 +1,8 @@
-//! The app's end of the tool bridge: a Unix socket that MCP proxies connect to.
+//! The app's end of the tool bridge: the socket that MCP proxies connect to.
+use crate::bridge::{self, Listener, Stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -74,14 +73,13 @@ impl ToolServer {
     pub fn start(host: Arc<dyn ToolHost>) -> std::io::Result<Self> {
         let dir = create_private_dir()?;
         let path = dir.join("tool.sock");
-        let listener = match UnixListener::bind(&path) {
+        let listener = match Listener::bind(&path) {
             Ok(l) => l,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(e);
             }
         };
-        listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
@@ -91,11 +89,15 @@ impl ToolServer {
             .spawn(move || {
                 while !stop_bg.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
-                            let host = Arc::clone(&host);
+                        Ok(stream) => {
+                            let (host, secret) = (Arc::clone(&host), listener.secret().to_string());
                             let _ = std::thread::Builder::new()
                                 .name("aivideo-tool-call".into())
-                                .spawn(move || handle_connection(stream, host));
+                                .spawn(move || {
+                                    if bridge::admit(&secret, &stream) {
+                                        handle_connection(stream, host);
+                                    }
+                                });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(20));
@@ -122,7 +124,7 @@ impl Drop for ToolServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // Nudge accept loop if needed.
-        let _ = UnixStream::connect(&self.path);
+        let _ = bridge::connect(&self.path);
         if let Some(handle) = self.acceptor.take() {
             let _ = handle.join();
         }
@@ -136,9 +138,7 @@ fn create_private_dir() -> std::io::Result<PathBuf> {
     for _ in 0..16 {
         let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("aivideo-mcp-{pid}-{n}"));
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&dir) {
+        match bridge::private_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -147,7 +147,7 @@ fn create_private_dir() -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not create private socket directory"))
 }
 
-fn handle_connection(stream: UnixStream, host: Arc<dyn ToolHost>) {
+fn handle_connection(stream: Stream, host: Arc<dyn ToolHost>) {
     // Allow generous time for long tool calls like transcribe.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
@@ -253,7 +253,6 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     struct EchoHost;
 
@@ -286,8 +285,11 @@ mod tests {
         let server = ToolServer::start(Arc::new(EchoHost)).expect("start server");
         let sock = server.socket().to_path_buf();
         let dir = sock.parent().expect("socket has parent dir").to_path_buf();
-        let mode = std::fs::metadata(&dir).expect("dir metadata").permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
+        #[cfg(unix)]
+        {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir).expect("dir metadata").permissions());
+            assert_eq!(mode & 0o777, 0o700);
+        }
         assert!(sock.exists());
 
         drop(server);

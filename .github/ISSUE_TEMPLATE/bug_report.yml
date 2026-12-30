@@ -19,8 +19,8 @@ body:
   - type: input
     id: mac
     attributes:
-      label: Mac and macOS version
-      placeholder: "MacBook Air M1, macOS 26.2"
+      label: Computer and system version
+      placeholder: "MacBook Air M1, macOS 26.2, or Windows 11 with an RTX 3060"
     validations:
       required: true
   - type: input

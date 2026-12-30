@@ -8,7 +8,6 @@ use crate::session::{AgentEvent, EventSink, SessionConfig, TurnControl};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ pub(crate) fn run_turn(
     on_event: &EventSink,
 ) -> Result<(), String> {
     let resume = ctrl.get_session_id();
-    let mut cmd = Command::new(&config.program);
+    let mut cmd = crate::proc::command(&config.program);
     cmd.current_dir(&config.cwd).arg("exec");
 
     if resume.is_some() {

@@ -14,11 +14,13 @@ pub fn view(
     s: &AppState,
     k: &Kit,
     t: AiVideoTokens,
-    leading_inset: f32,
+    insets: rune::ChromeInsets,
     overlays: &mut Vec<El>,
 ) -> El {
-    // Keep clear of macOS traffic lights (76 pt fallback for headless snapshots).
-    let traffic_pad = if leading_inset > 1.0 { leading_inset + 8.0 } else { 78.0 };
+    // Keep clear of the window's own buttons: on the left on a Mac (76 pt fallback for headless
+    // snapshots), on the right on Windows.
+    let traffic_pad = if insets.leading > 1.0 { insets.leading + 8.0 } else if cfg!(windows) { 12.0 } else { 78.0 };
+    let trailing_pad = insets.trailing + 12.0;
 
     if s.screen != Screen::Editor {
         return row()
@@ -117,15 +119,15 @@ pub fn view(
                 st.recent_menu_open = false;
                 st.go_home();
             }))
-            .child(menu_row("New project", "⌘N", k, t, |st, _| {
+            .child(menu_row("New project", crate::os::shortcut("N"), k, t, |st, _| {
                 st.new_project();
                 st.recent_menu_open = false;
             }))
-            .child(menu_row("Open project…", "⌘O", k, t, |st, tx| {
+            .child(menu_row("Open project…", crate::os::shortcut("O"), k, t, |st, tx| {
                 st.recent_menu_open = false;
                 crate::keys::open_project_dialog(tx);
             }))
-            .child(menu_row("Import media…", "⌘I", k, t, |st, tx| {
+            .child(menu_row("Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                 st.recent_menu_open = false;
                 crate::keys::open_import_dialog(tx);
             }));
@@ -371,7 +373,7 @@ pub fn view(
         .w_full()
         .h(TITLEBAR_H)
         .pl(traffic_pad)
-        .pr(12.0)
+        .pr(trailing_pad)
         .center_y()
         .justify_between()
         .fill(t.surface_chrome)
@@ -383,7 +385,7 @@ pub fn view(
 
 fn menu_row(
     label: &'static str,
-    shortcut: &'static str,
+    shortcut: impl Into<String>,
     k: &Kit,
     t: AiVideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -398,5 +400,5 @@ fn menu_row(
         .hover(k.c.hover)
         .on_press(action)
         .child(text(label).font(k.ty.ui_compact).color(t.text_primary))
-        .child(text(shortcut).font(crate::theme::mono_style(10.5)).color(t.text_muted))
+        .child(text(shortcut.into()).font(crate::theme::mono_style(10.5)).color(t.text_muted))
 }

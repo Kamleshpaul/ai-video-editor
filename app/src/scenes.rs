@@ -9,7 +9,7 @@ use crate::state::{
 use rune::Pixels;
 use ai_video_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
 use ai_video_core::{
-    Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, Fit, Motion,
+    Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, EditCommand, Fit, Motion,
     Project, Rgba, StylePack, StyleReference, TextAnimation, TextStyle, Track, TrackKind,
     Transcript, Transform, Transition, TransitionKind, Word, Highlight, Align,
 };
@@ -34,6 +34,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("questions", scene_questions),
     ("title-selected", scene_title_selected),
     ("watching", scene_watching),
+    ("many-tracks", many_tracks),
     ("welcome", scene_welcome),
     ("home", scene_home),
     ("model-picker", scene_model_picker),
@@ -235,6 +236,27 @@ fn scene_dragging(s: &mut AppState) {
         }),
         preview_pos: Some([ghost_x + 56.0, 25.0]),
     };
+}
+
+/// More audio tracks than fit under the video, each with something on it.
+pub fn many_tracks(s: &mut AppState) {
+    populate_rich_project(s);
+    for i in 0..5 {
+        let name = format!("Audio {}", i + 3);
+        let track = s
+            .history
+            .apply("Add track", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: Some(name) }])
+            .ok()
+            .and_then(|done| done.first()?.created.first().cloned());
+        let _ = s.history.apply("Add sound", &[EditCommand::AddClip {
+            asset: "a_music".into(),
+            track,
+            at: Some(30 * i),
+            source_in: 0.0,
+            source_out: Some(4.0),
+            fit: None,
+        }]);
+    }
 }
 
 pub fn populate_rich_project(s: &mut AppState) {

@@ -2,7 +2,6 @@
 use crate::server::{WireContent, WireReply, WireRequest};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -177,7 +176,7 @@ fn forward_tool_call(socket: &Path, id: Value, name: String, arguments: Value) -
 }
 
 fn call_socket(socket: &Path, id: &Value, name: &str, arguments: Value) -> Result<WireReply, String> {
-    let mut stream = UnixStream::connect(socket)
+    let mut stream = crate::bridge::connect(socket)
         .map_err(|e| format!("AI Video Editor is not reachable (the app may have closed): {e}"))?;
     let _ = stream.set_read_timeout(Some(CALL_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));

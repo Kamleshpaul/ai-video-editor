@@ -5,7 +5,8 @@ use crate::render::ci_util::{
     image_from_pixel_buffer, kCVPixelBufferPixelFormatTypeKey, rec709_color_space,
     render_ci_to_pixel_buffer, shared_ci_context, tag_pixel_buffer_rec709, tx_translation,
 };
-use crate::render::compositor::{draw_frame, transition_halves};
+use crate::common::transition_halves;
+use crate::render::compositor::draw_frame;
 use crate::render::text::TextRasterCache;
 use crate::{MediaError, Result};
 use objc2::rc::{Retained, autoreleasepool};
@@ -1128,26 +1129,4 @@ pub(crate) fn cm_time(seconds: f64) -> CMTime {
     let value = (seconds.max(0.0) * timescale as f64).round() as i64;
     // SAFETY: Valid finite value and positive timescale.
     unsafe { CMTime::new(value, timescale) }
-}
-
-/// Checks whether a project references any missing media files on disk (for export errors).
-pub(crate) fn find_missing_media(project: &Project) -> Option<String> {
-    for track in &project.tracks {
-        if track.kind == TrackKind::Text || (track.hidden && track.muted) {
-            continue;
-        }
-        for clip in &track.clips {
-            if let ClipContent::Media { asset: asset_id, .. } = &clip.content
-                && let Some(asset) = project.asset(asset_id)
-                && !asset.path.exists()
-            {
-                return Some(format!(
-                    "missing media file: {} (asset {:?})",
-                    asset.path.display(),
-                    asset.name
-                ));
-            }
-        }
-    }
-    None
 }

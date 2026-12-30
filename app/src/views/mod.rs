@@ -34,7 +34,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             return preview::watch(s, k);
         }
 
-        let bar = titlebar::view(s, k, t, chrome.leading, &mut overlays);
+        let bar = titlebar::view(s, k, t, chrome, &mut overlays);
 
         let body = if s.screen == Screen::Welcome {
             welcome::view(s, k, t)
@@ -148,10 +148,11 @@ fn editor_shell(
     } else {
         s.inspector_width.clamp(240.0, 360.0)
     };
+    let tallest = (win_size[1] * 0.6).max(420.0);
     let timeline_h = if win_size[1] < 720.0 {
         s.timeline_height.clamp(198.0, 206.0)
     } else {
-        s.timeline_height.clamp(248.0, 420.0)
+        s.timeline_height.clamp(248.0, tallest)
     };
 
     let center_pane = preview::view(s, k, t);
@@ -188,8 +189,8 @@ fn editor_shell(
         .grow(1.0)
         .min_h(0.0)
         .child(upper)
-        .child(h_resize_handle("resize-timeline", t, |st: &mut AppState, dy: f32| {
-            st.timeline_height = (st.timeline_height - dy).clamp(180.0, 420.0);
+        .child(h_resize_handle("resize-timeline", t, move |st: &mut AppState, dy: f32| {
+            st.timeline_height = (st.timeline_height - dy).clamp(180.0, tallest);
         }))
         .child(bottom)
 }
@@ -232,7 +233,7 @@ fn v_resize_handle(
 fn h_resize_handle(
     key: &'static str,
     t: AiVideoTokens,
-    on_dy: fn(&mut AppState, f32),
+    on_dy: impl Fn(&mut AppState, f32) + 'static,
 ) -> El {
     el().key(key)
         .w_full()
@@ -323,7 +324,7 @@ fn context_menu_overlay(
                     );
                     st.context_menu = None;
                 }))
-                .child(ctx_item("Import media…", "⌘I", k, t, |st, tx| {
+                .child(ctx_item("Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                     st.context_menu = None;
                     crate::keys::open_import_dialog(tx);
                 }));
@@ -340,7 +341,7 @@ fn context_menu_overlay(
 
 fn ctx_item(
     label: &'static str,
-    shortcut: &'static str,
+    shortcut: impl Into<String>,
     k: &Kit,
     t: AiVideoTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -355,6 +356,7 @@ fn ctx_item(
         .hover(k.c.hover)
         .on_press(action)
         .child(text(label).font(k.ty.ui_compact).color(t.text_primary));
+    let shortcut: String = shortcut.into();
     if !shortcut.is_empty() {
         r = r.child(
             text(shortcut)
