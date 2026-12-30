@@ -14,7 +14,7 @@ fn sample_video(id: &str, name: &str, duration: f64) -> Asset {
         height: 1920,
         fps: 30.0,
         has_audio: true,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -29,7 +29,7 @@ fn sample_image(id: &str, name: &str) -> Asset {
         height: 1920,
         fps: 0.0,
         has_audio: false,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -44,7 +44,7 @@ fn sample_audio(id: &str, name: &str, duration: f64) -> Asset {
         height: 0,
         fps: 0.0,
         has_audio: true,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -1090,7 +1090,7 @@ fn comments_stay_with_their_footage() {
         height: 1920,
         fps: 30.0,
         has_audio: true,
-        transcript: None,
+        transcript: None, credit: None,
     };
     let id = h.apply("Import", &[EditCommand::AddAsset { asset }]).unwrap()[0].created[0].clone();
     h.apply("Place", &[EditCommand::AddClip {
@@ -1120,7 +1120,7 @@ fn comments_stay_with_their_footage() {
 #[test]
 fn what_is_learned_survives_undo_and_is_no_step() {
     let mut h = History::new(Project::default());
-    let asset = Asset { id: "m1".into(), path: "/a/talk.mp4".into(), name: "talk".into(), kind: AssetKind::Video, duration: 4.0, width: 1080, height: 1920, fps: 30.0, has_audio: true, transcript: None };
+    let asset = Asset { id: "m1".into(), path: "/a/talk.mp4".into(), name: "talk".into(), kind: AssetKind::Video, duration: 4.0, width: 1080, height: 1920, fps: 30.0, has_audio: true, transcript: None, credit: None };
     h.apply("Import", &[EditCommand::AddAsset { asset }]).unwrap();
     h.apply("Rename", &[EditCommand::Rename { name: "Mine".into() }]).unwrap();
     let transcript = Transcript { locale: "en".into(), words: vec![Word { text: "hello".into(), start: 0.0, end: 0.5 }] };

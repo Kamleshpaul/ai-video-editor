@@ -145,6 +145,7 @@ pub(crate) fn cut_timeline_ranges(
                     transition,
                     motion: orig.motion,
                     color: orig.color,
+                    effects: orig.effects.clone(),
                 });
             }
         }

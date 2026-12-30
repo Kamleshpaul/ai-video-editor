@@ -856,13 +856,12 @@ fn the_start_screen_becomes_one_message() {
     let mut rt = test_runtime(scene("start"));
     rt.frame(0.016);
     assert!(rt.state.starting());
-    rt.click("start-style-2");
     rt.click("start-length-60");
     rt.state.brief.about = rune::TextEdit::new("My weekend in Kyoto");
     let (asked, details) = rt.state.brief_message();
     assert_eq!(
         asked,
-        "Edit my footage into a finished 60-second video, documentary style, edited like my reference.\n\nMy weekend in Kyoto"
+        "Edit my footage into a finished 60-second video, edited like my reference.\n\nMy weekend in Kyoto"
     );
     assert!(details.contains("Call `view_reference`") && details.contains("B-roll, not on the timeline yet: a_broll1"), "{details}");
     rt.click("start-timeline");
@@ -890,14 +889,6 @@ fn choosing_a_language_writes_the_captions_again() {
     assert!(!still.is_cancelled(), "choosing the same language again changes nothing");
     rt.click("start-language-mac");
     assert_eq!(rt.state.settings.spoken, None);
-}
-
-#[test]
-fn every_style_has_a_look() {
-    let s = AppState::new(Vec::new());
-    for recipe in &crate::brief::RECIPES {
-        assert!(s.recipe_look(recipe).is_some(), "{} needs the {} look", recipe.name, recipe.look);
-    }
 }
 
 #[test]
@@ -957,7 +948,6 @@ fn live_start_screen_then_comments() {
     s.brief.open = true;
     s.add_files(&[reference], crate::jobs::Zone::References);
     wait(&mut s, "reference", &|s| s.brief.reading == 0 && !s.history.project().references.is_empty());
-    s.brief.recipe = Some(1);
     s.brief.length = Some(15);
     s.start_ai_edit();
     assert!(s.agent_busy);
@@ -1247,4 +1237,48 @@ fn live_the_ai_asks_and_goes_on_with_the_answer() {
     }
     let said = serde_json::to_string(s.history.project().as_ref()).unwrap();
     assert!(said.contains("Chai Point"));
+}
+
+#[test]
+fn the_comment_button_puts_the_comment_away_and_keeps_the_words() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    rt.click("comment-start");
+    rt.frame(0.016);
+    rt.state.comment_draft.as_mut().unwrap().text = rune::TextEdit::new("Too slow");
+    rt.click("comment-start");
+    rt.frame(0.016);
+    assert!(rt.state.comment_draft.is_none() && rt.state.open_comments().is_empty());
+    rt.click("comment-start");
+    assert_eq!(rt.state.comment_draft.as_ref().unwrap().text.text, "Too slow");
+}
+
+#[test]
+fn a_double_click_on_the_video_fills_the_screen_and_escape_leaves() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips.clear();
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let twice = |rt: &mut Runtime<AppState>, (x, y): (f32, f32)| {
+        rt.pointer_move(x, y);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+        }
+    };
+    let steps = rt.state.history.depth();
+    let middle = centre(rect_of(&rt, "preview-frame"));
+    twice(&mut rt, middle);
+    assert!(rt.state.watching);
+    let [_, _, _, h] = rect_of(&rt, "preview-frame");
+    assert!(h > 780.0, "{h}");
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(0.016);
+    assert!(!rt.state.watching);
+    // A title on top of it, or the selected clip, is no obstacle.
+    let title = centre(rect_of(&rt, "preview-clip-c_t1"));
+    twice(&mut rt, title);
+    assert!(rt.state.watching);
+    assert_eq!(rt.state.history.depth(), steps);
 }

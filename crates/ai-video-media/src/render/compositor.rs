@@ -1,17 +1,18 @@
 //! Pure frame compositor: `(project, frame, out_size, source_provider) -> CIImage`.
 //! Shared by `PreviewPlayer`, `export`, and `render_frame`/`render_png`.
 use crate::render::ci_util::{
-    StillImageCache, apply_filter, apply_rounded_rect_mask, ci_filter_image, ci_vector2,
+    StillImageCache, apply_filter, apply_rounded_rect_mask, ci_color, ci_filter_image, ci_vector2,
     ci_vector4, ns_f64, offline_placeholder, solid_color_image, transparent_image, tx_rotation,
     tx_scale, tx_translation,
 };
+use crate::look;
 use crate::render::text::{TextRasterCache, ensure_fonts_registered};
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_image::CIImage;
 use ai_video_core::{
-    AssetKind, CaptionCue, Clip, ClipContent, ColorAdjust, Fit, Frame, Motion, Project, Rgba,
+    AssetKind, CaptionCue, Clip, ClipContent, ColorAdjust, Fit, Frame, Project, Rgba,
     TrackKind, TransitionKind,
 };
 
@@ -280,13 +281,15 @@ fn render_media_clip(
     };
 
     // 4. Motion (eased camera move across the clip) + Transform.
-    let (m_scale, m_dx, m_dy) = motion_params(clip.motion, frame - clip.start, clip.duration, wf, hf);
+    let fps = project.canvas.fps.max(1) as f64;
+    let pose = look::motion(clip.motion, frame - clip.start, clip.duration, fps, wf, hf);
+    let feel = look::feel(&clip.effects, frame - clip.start, fps, wf, hf);
     let t = clip.transform;
-    let total_scale = (t.scale as f64).max(0.01) * m_scale;
+    let total_scale = (t.scale as f64).max(0.01) * pose.scale * feel.pose.scale;
     // Clockwise degrees in top-down UI -> negative angle in Core Image y-up.
-    let rot_rad = -(t.rotation as f64).to_radians();
-    let dx = t.x as f64 * wf + m_dx;
-    let dy = -t.y as f64 * hf + m_dy;
+    let rot_rad = -(t.rotation as f64 + pose.turn + feel.pose.turn).to_radians();
+    let dx = t.x as f64 * wf + pose.dx + feel.pose.dx;
+    let dy = -(t.y as f64 * hf + pose.dy + feel.pose.dy);
 
     let moved = if (total_scale - 1.0).abs() > 0.0005
         || rot_rad.abs() > 0.0005
@@ -305,8 +308,10 @@ fn render_media_clip(
         masked
     };
 
+    let moved = apply_feel(moved, &feel, wf, hf);
+
     // 5. Opacity + clip fade_in / fade_out.
-    let mut opacity = t.opacity.clamp(0.0, 1.0) as f64;
+    let mut opacity = t.opacity.clamp(0.0, 1.0) as f64 * pose.alpha;
     let age = (frame - clip.start).max(0);
     if clip.fade_in > 0 && age < clip.fade_in {
         opacity *= (age as f64 / clip.fade_in as f64).clamp(0.0, 1.0);
@@ -386,31 +391,6 @@ fn apply_fit(img: &CIImage, fit: Fit, wf: f64, hf: f64, _bg: Rgba) -> (Retained<
             let dimmed = unsafe { dimmed.imageByCroppingToRect(canvas_rect) };
             let comp = composite_over(&fg, &dimmed, canvas_rect);
             (comp, canvas_rect)
-        }
-    }
-}
-
-fn motion_params(motion: Motion, age: Frame, duration: Frame, wf: f64, _hf: f64) -> (f64, f64, f64) {
-    let denom = (duration - 1).max(1) as f64;
-    let p = (age.max(0) as f64 / denom).clamp(0.0, 1.0);
-    let smooth = p * p * (3.0 - 2.0 * p);
-    match motion {
-        Motion::None => (1.0, 0.0, 0.0),
-        Motion::ZoomIn => (1.0 + 0.12 * smooth, 0.0, 0.0),
-        Motion::ZoomOut => (1.12 - 0.12 * smooth, 0.0, 0.0),
-        Motion::PanLeft => {
-            let x = (0.035 - 0.070 * smooth) * wf;
-            (1.08, x, 0.0)
-        }
-        Motion::PanRight => {
-            let x = (-0.035 + 0.070 * smooth) * wf;
-            (1.08, x, 0.0)
-        }
-        Motion::PunchIn => {
-            let punch_len = 6.0_f64.min(denom.max(1.0));
-            let t = (age.max(0) as f64 / punch_len).clamp(0.0, 1.0);
-            let e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
-            (1.0 + 0.14 * e, 0.0, 0.0)
         }
     }
 }
@@ -540,6 +520,103 @@ fn apply_color_adjust(
     unsafe { cur.imageByCroppingToRect(canvas_rect) }
 }
 
+fn blurred(img: &CIImage, radius: f64, rect: CGRect) -> Retained<CIImage> {
+    if radius < 0.3 {
+        return img.retain();
+    }
+    // SAFETY: Plain Core Image graph building on a live image.
+    let wide = unsafe { img.imageByClampingToExtent() };
+    apply_filter(&wide, "CIGaussianBlur", &[("inputRadius", &ns_f64(radius))])
+        // SAFETY: As above.
+        .map(|o| unsafe { o.imageByCroppingToRect(rect) })
+        .unwrap_or_else(|| img.retain())
+}
+
+/// Red moved one way and blue the other.
+fn colours_apart(img: &CIImage, by: f64, rect: CGRect) -> Retained<CIImage> {
+    let off = ci_vector4(0.0, 0.0, 0.0, 0.0);
+    let only = |r: f64, g: f64, b: f64, dx: f64| {
+        let (r, g, b) = (ci_vector4(r, 0.0, 0.0, 0.0), ci_vector4(0.0, g, 0.0, 0.0), ci_vector4(0.0, 0.0, b, 0.0));
+        let part = apply_filter(img, "CIColorMatrix", &[("inputRVector", &r), ("inputGVector", &g), ("inputBVector", &b), ("inputBiasVector", &off)])
+            .unwrap_or_else(|| img.retain());
+        // SAFETY: Plain Core Image graph building on a live image.
+        unsafe { part.imageByApplyingTransform(tx_translation(dx, 0.0)) }
+    };
+    let (red, green, blue) = (only(1.0, 0.0, 0.0, -by), only(0.0, 1.0, 0.0, 0.0), only(0.0, 0.0, 1.0, by));
+    let add = |a: &CIImage, b: &CIImage| {
+        apply_filter(a, "CIMaximumCompositing", &[("inputBackgroundImage", b)]).unwrap_or_else(|| b.retain())
+    };
+    let all = add(&red, &add(&green, &blue));
+    // SAFETY: As above.
+    unsafe { all.imageByCroppingToRect(rect) }
+}
+
+fn apply_feel(img: Retained<CIImage>, feel: &look::Feel, wf: f64, hf: f64) -> Retained<CIImage> {
+    let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(wf, hf));
+    // SAFETY: Reads a live image's extent.
+    let ext = unsafe { img.extent() };
+    let covers = ext.origin.x <= 0.5 && ext.origin.y <= 0.5 && ext.origin.x + ext.size.width >= wf - 0.5 && ext.origin.y + ext.size.height >= hf - 0.5;
+    // Blurs repeat the outermost pixels, which around a small overlay must be clear ones.
+    let mut cur = if covers { img } else { composite_over(&img, &transparent_image(wf, hf), rect) };
+    if feel.mirror {
+        let half = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(wf * 0.5, hf));
+        // SAFETY: Plain Core Image graph building on live images.
+        cur = unsafe {
+            let left = cur.imageByCroppingToRect(half);
+            let right = left.imageByApplyingTransform(concat(tx_scale(-1.0, 1.0), tx_translation(wf, 0.0)));
+            composite_over(&left, &right, rect)
+        };
+    }
+    if feel.block > 1.0 {
+        let centre = ci_vector2(0.0, 0.0);
+        // SAFETY: As above.
+        let wide = unsafe { cur.imageByClampingToExtent() };
+        if let Some(o) = apply_filter(&wide, "CIPixellate", &[("inputScale", &ns_f64(feel.block)), ("inputCenter", &centre)]) {
+            // SAFETY: As above.
+            cur = unsafe { o.imageByCroppingToRect(rect) };
+        }
+    }
+    cur = blurred(&cur, feel.blur, rect);
+    if feel.split > 0.3 {
+        cur = colours_apart(&cur, feel.split, rect);
+    }
+    if feel.exposure.abs() > 0.005
+        && let Some(o) = apply_filter(&cur, "CIExposureAdjust", &[("inputEV", &ns_f64(feel.exposure))])
+    {
+        cur = o;
+    }
+    if feel.glow > 0.0 {
+        let soft = blurred(&cur, wf.min(hf) * 0.022, rect);
+        let soft = multiply_alpha(&soft, 0.65 * feel.glow);
+        if let Some(o) = apply_filter(&soft, "CIScreenBlendMode", &[("inputBackgroundImage", &cur)]) {
+            cur = o;
+        }
+    }
+    if let Some((strength, x, y)) = feel.leak {
+        let warm = |a: f64| ci_color(Rgba { r: 1.0, g: 0.48, b: 0.16, a: a as f32 });
+        let light = ci_filter_image(
+            "CIRadialGradient",
+            &[
+                ("inputCenter", &ci_vector2(x * wf, (1.0 - y) * hf)),
+                ("inputRadius0", &ns_f64(0.0)),
+                ("inputRadius1", &ns_f64(wf.max(hf) * 0.6)),
+                ("inputColor0", &warm(0.75 * strength)),
+                ("inputColor1", &warm(0.0)),
+            ],
+        );
+        if let Some(light) = light {
+            // Only where there is a picture: an overlay's surroundings stay clear.
+            let lit = apply_filter(&light, "CIScreenBlendMode", &[("inputBackgroundImage", &cur)])
+                .and_then(|l| apply_filter(&l, "CISourceAtopCompositing", &[("inputBackgroundImage", &cur)]));
+            if let Some(o) = lit {
+                cur = o;
+            }
+        }
+    }
+    // SAFETY: As above.
+    unsafe { cur.imageByCroppingToRect(rect) }
+}
+
 fn apply_transition(
     kind: TransitionKind,
     raw_t: f64,
@@ -598,6 +675,57 @@ fn apply_transition(
             let b = unsafe { to.imageByApplyingTransform(tx_translation(0.0, -hf + shift)) };
             let black = solid_color_image(Rgba::BLACK, wf, hf);
             composite_over(&b, &composite_over(&a, &black, rect), rect)
+        }
+        TransitionKind::SlideRight | TransitionKind::SlideDown => {
+            let (dx, dy) = if kind == TransitionKind::SlideRight { (wf, 0.0) } else { (0.0, -hf) };
+            // SAFETY: Plain Core Image graph building on live images.
+            let (a, b) = unsafe {
+                (
+                    from.imageByApplyingTransform(tx_translation(dx * smooth, dy * smooth)),
+                    to.imageByApplyingTransform(tx_translation(dx * (smooth - 1.0), dy * (smooth - 1.0))),
+                )
+            };
+            composite_over(&b, &a, rect)
+        }
+        TransitionKind::Spin => {
+            // Each half turns away from, or into, upright, and grows so no corner shows.
+            let away = 1.0 - (t * 2.0 - 1.0).abs();
+            let turn = if t < 0.5 { -away } else { away } * 0.9;
+            let s = 1.0 + 1.2 * away;
+            let img = if t < 0.5 { from } else { to };
+            let mat = concat(concat(concat(tx_translation(-wf * 0.5, -hf * 0.5), tx_scale(s, s)), tx_rotation(turn)), tx_translation(wf * 0.5, hf * 0.5));
+            // SAFETY: As above.
+            let turned = unsafe { img.imageByClampingToExtent().imageByApplyingTransform(mat).imageByCroppingToRect(rect) };
+            blurred(&turned, away * wf.min(hf) * 0.012, rect)
+        }
+        TransitionKind::Blur => {
+            let far = 1.0 - (t * 2.0 - 1.0).abs();
+            let radius = far * wf.min(hf) * 0.05;
+            composite_over(&multiply_alpha(&blurred(to, radius, rect), smooth), &blurred(from, radius, rect), rect)
+        }
+        TransitionKind::Glitch => {
+            let far = 1.0 - (t * 2.0 - 1.0).abs();
+            // It jumps back and forth before it settles.
+            let img = if (0.35..0.45).contains(&t) || (0.5..0.6).contains(&t) || t > 0.68 { to } else { from };
+            let jump = ((t * 91.0).sin() * 0.05 * far) * wf;
+            // SAFETY: As above.
+            let moved = unsafe { img.imageByClampingToExtent().imageByApplyingTransform(tx_translation(jump, 0.0)).imageByCroppingToRect(rect) };
+            colours_apart(&moved, far * wf * 0.03, rect)
+        }
+        TransitionKind::Circle => {
+            let radius = smooth * (wf * wf + hf * hf).sqrt() * 0.5 + 1.0;
+            let mask = ci_filter_image(
+                "CIRadialGradient",
+                &[
+                    ("inputCenter", &ci_vector2(wf * 0.5, hf * 0.5)),
+                    ("inputRadius0", &ns_f64(radius)),
+                    ("inputRadius1", &ns_f64(radius + 2.0)),
+                    ("inputColor0", &ci_color(Rgba::WHITE)),
+                    ("inputColor1", &ci_color(Rgba { a: 0.0, ..Rgba::WHITE })),
+                ],
+            );
+            mask.and_then(|m| apply_filter(to, "CIBlendWithAlphaMask", &[("inputBackgroundImage", from), ("inputMaskImage", &m)]))
+                .unwrap_or_else(|| if t < 0.5 { from.retain() } else { to.retain() })
         }
         TransitionKind::Zoom => {
             let cx = wf * 0.5;

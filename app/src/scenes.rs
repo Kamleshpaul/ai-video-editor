@@ -27,11 +27,13 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("export-sheet", scene_export_sheet),
     ("export-custom", scene_export_custom),
     ("exporting", scene_exporting),
+    ("exported", scene_exported),
     ("dragging", scene_dragging),
     ("start", scene_start),
     ("comments", scene_comments),
     ("questions", scene_questions),
     ("title-selected", scene_title_selected),
+    ("watching", scene_watching),
     ("welcome", scene_welcome),
     ("home", scene_home),
     ("model-picker", scene_model_picker),
@@ -51,7 +53,6 @@ fn scene_start(s: &mut AppState) {
     populate_rich_project(s);
     s.messages.clear();
     s.brief.open = true;
-    s.brief.recipe = Some(1);
     s.brief.length = Some(30);
     s.brief.broll = s.history.project().assets.iter().filter(|a| a.id.contains("broll")).map(|a| a.path.clone()).collect();
     if let Some(id) = s.history.project().references.first().map(|r| r.id.clone()) {
@@ -79,6 +80,11 @@ fn scene_questions(s: &mut AppState) {
     debug_assert!(asked.is_ok());
     s.pick_option(0, 1);
     s.pick_option(1, 0);
+}
+
+fn scene_watching(s: &mut AppState) {
+    populate_rich_project(s);
+    s.watching = true;
 }
 
 fn scene_title_selected(s: &mut AppState) {
@@ -198,6 +204,14 @@ fn scene_exporting(s: &mut AppState) {
     s.export.progress = 0.64;
 }
 
+/// With a downloaded song whose licence asks for its maker to be named.
+fn scene_exported(s: &mut AppState) {
+    populate_rich_project(s);
+    s.export.open = true;
+    s.export.phase = ExportPhase::Done;
+    s.export.output_path = Some(PathBuf::from("/Users/me/Movies/Morning coffee.mp4"));
+}
+
 fn scene_dragging(s: &mut AppState) {
     populate_rich_project(s);
     // Simulate dragging `coffee_pour` (4.8s = 144 frames) from the media strip onto `v2` (Overlay),
@@ -281,6 +295,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             height: 1920,
             fps: 30.0,
             has_audio: true,
+            credit: None,
             transcript: Some(Transcript {
                 locale: "en-US".into(),
                 words: talk_words,
@@ -296,7 +311,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             height: 1080,
             fps: 30.0,
             has_audio: false,
-            transcript: None,
+            transcript: None, credit: None,
         },
         Asset {
             id: "a_broll2".into(),
@@ -308,7 +323,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             height: 1920,
             fps: 60.0,
             has_audio: true,
-            transcript: None,
+            transcript: None, credit: None,
         },
         Asset {
             id: "a_music".into(),
@@ -320,7 +335,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             height: 0,
             fps: 0.0,
             has_audio: true,
-            transcript: None,
+            transcript: None, credit: Some("\"Slow Morning\" by UNIVERSFIELD (CC BY 4.0) https://freesound.org/people/UNIVERSFIELD/sounds/702866".into()),
         },
     ];
 
@@ -373,6 +388,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                     temperature: 0.12,
                     ..ColorAdjust::default()
                 },
+                effects: Vec::new(),
             },
             Clip {
                 id: "c2".into(),
@@ -394,6 +410,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::ZoomIn,
                 color: ColorAdjust::default(),
+                effects: Vec::new(),
             },
             Clip {
                 id: "c3".into(),
@@ -415,6 +432,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::None,
                 color: ColorAdjust::default(),
+                effects: Vec::new(),
             },
         ],
     };
@@ -449,6 +467,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
+            effects: Vec::new(),
         }],
     };
 
@@ -475,6 +494,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
+                effects: Vec::new(),
             },
             Clip {
                 id: "c_t2".into(),
@@ -491,6 +511,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
+                effects: Vec::new(),
             },
         ],
     };
@@ -519,6 +540,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
+            effects: Vec::new(),
         }],
     };
 
@@ -588,9 +610,6 @@ pub fn populate_rich_project(s: &mut AppState) {
     s.last_saved_text = Some("Saved just now".into());
 
     // Populate visual presets if core crate hasn't implemented StylePack::presets() yet.
-    if s.style_presets.is_empty() {
-        s.style_presets = fallback_style_presets();
-    }
 
     s.fonts = vec![
         FontInfo { family: "Avenir Next".into(), weights: vec![400, 500, 600, 700, 800] },
@@ -758,46 +777,6 @@ pub fn fake_agents() -> Vec<AgentInfo> {
         },
         missing(AgentKind::Codex, "Codex", "Install Codex CLI (`npm i -g @openai/codex`) and run `codex login`."),
         missing(AgentKind::Gemini, "Gemini CLI", "Install Gemini CLI (`npm i -g @google/gemini-cli`) and run `gemini` to sign in."),
-    ]
-}
-
-pub fn fallback_style_presets() -> Vec<StylePack> {
-    let mk = |name: &str, font: &str, fg: &str, hi: &str, bg: Option<&str>, weight: u16, upper: bool| {
-        StylePack {
-            name: name.into(),
-            accent: Rgba::parse(hi).unwrap_or(Rgba::WHITE),
-            caption: TextStyle {
-                font: font.into(),
-                weight,
-                size: 74.0,
-                color: Rgba::parse(fg).unwrap_or(Rgba::WHITE),
-                uppercase: upper,
-                highlight: if bg.is_some() { Highlight::Box } else { Highlight::Color },
-                highlight_color: Rgba::parse(hi).unwrap_or(Rgba::WHITE),
-                background: bg.and_then(Rgba::parse),
-                ..TextStyle::default()
-            },
-            title: TextStyle {
-                font: font.into(),
-                weight,
-                size: 112.0,
-                y: 0.22,
-                highlight: Highlight::None,
-                ..TextStyle::default()
-            },
-            grade: ColorAdjust::default(),
-            transition: Some(TransitionKind::Crossfade),
-            font_files: Vec::new(),
-            music_volume: 0.25,
-        }
-    };
-    vec![
-        mk("Editorial", "Avenir Next", "#FFFFFF", "#F5C451", None, 700, false),
-        mk("Clean", "Helvetica Neue", "#FFFFFF", "#4F8CFF", None, 700, false),
-        mk("Cinema", "Georgia", "#F5F2EB", "#E8B878", None, 400, false),
-        mk("Punch", "Futura", "#FFFFFF", "#FF5C5C", None, 700, true),
-        mk("Mono", "Menlo", "#E8ECEF", "#5ED6A0", Some("#121417CC"), 700, false),
-        mk("Paper", "Georgia", "#1A1A1D", "#2864DC", Some("#FFFFFFEB"), 700, false),
     ]
 }
 

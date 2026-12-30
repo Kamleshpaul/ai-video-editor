@@ -12,7 +12,7 @@ pub fn button(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     row()
         .key("comment-start")
         .role("button")
-        .label("Comment at this moment")
+        .label(if active { "Close the comment" } else { "Comment at this moment" })
         .h(26.0)
         .px(8.0)
         .gap(5.0)
@@ -20,7 +20,7 @@ pub fn button(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .center_y()
         .fill(if active { t.accent_soft } else { rune::Color::TRANSPARENT })
         .hover(k.c.hover)
-        .on_press(|st: &mut AppState, tx: &mut Tx| st.start_comment(tx))
+        .on_press(|st: &mut AppState, tx: &mut Tx| st.toggle_comment(tx))
         .child(icon(&icons::COMMENT, 13.0).color(t.text_secondary))
         .child(text("Comment").font(TextStyle::new(12.0, 500.0)).color(t.text_primary))
 }

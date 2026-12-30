@@ -41,14 +41,14 @@ pub fn view(
             row()
                 .key("agent-setup")
                 .role("button")
-                .label("Footage, references and style")
+                .label("Footage and references")
                 .h(24.0)
                 .px(7.0)
                 .radius(6.0)
                 .center_y()
                 .hover(k.c.hover)
                 .on_press(|st: &mut AppState| st.brief.open = true)
-                .child(text("References and style").font(k.ty.small).color(t.text_secondary))
+                .child(text("Footage and references").font(k.ty.small).color(t.text_secondary))
         });
 
     // Scrollable thread

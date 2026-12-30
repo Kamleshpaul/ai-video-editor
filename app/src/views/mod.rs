@@ -30,6 +30,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         let k = &*k;
         let mut overlays: Vec<El> = Vec::new();
 
+        if s.watching && s.screen == Screen::Editor {
+            return preview::watch(s, k);
+        }
+
         let bar = titlebar::view(s, k, t, chrome.leading, &mut overlays);
 
         let body = if s.screen == Screen::Welcome {

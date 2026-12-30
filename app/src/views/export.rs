@@ -70,6 +70,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
                 )
         }
         ExportPhase::Done => {
+            let credits = credits(s);
             let out_display = s.export.output_path.as_deref().map(short_path).unwrap_or_default();
             col()
                 .w_full()
@@ -94,6 +95,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
                         .color(t.text_muted)
                         .truncate(),
                 )
+                .children((!credits.is_empty()).then(|| credits_box(credits, k, t)))
         }
     };
 
@@ -176,6 +178,46 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
             }
         })
         .build(k, overlays);
+}
+
+/// Whom to name in the post: the makers of downloaded sounds that are on the timeline.
+fn credits(s: &AppState) -> String {
+    let p = s.history.project();
+    let used = |id: &str| p.tracks.iter().flat_map(|t| &t.clips).any(|c| c.asset_id().is_some_and(|a| *a == *id));
+    let lines: Vec<&str> = p.assets.iter().filter(|a| used(&a.id)).filter_map(|a| a.credit.as_deref()).collect();
+    lines.join("\n")
+}
+
+fn credits_box(credits: String, k: &Kit, t: AiVideoTokens) -> El {
+    col()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(text("Add this to your post's description").font(k.ty.ui_medium).color(t.text_primary))
+                .child(
+                    Button::new("Copy")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press({
+                            let credits = credits.clone();
+                            move |st: &mut AppState, tx: &mut Tx| {
+                                tx.copy(credits.clone());
+                                st.push_toast("Copied the credits", false);
+                            }
+                        })
+                        .build(k)
+                        .key("export-copy-credits"),
+                ),
+        )
+        .child(text(credits).font(k.ty.small).color(t.text_secondary).wrap())
 }
 
 /// Name and length beside a picture of the video in its own shape.

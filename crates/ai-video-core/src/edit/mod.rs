@@ -11,6 +11,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use validate::*;
 
+/// More than this is mud, and slow to draw.
+const MAX_EFFECTS: usize = 4;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditCommand {
@@ -123,6 +126,8 @@ pub enum EditCommand {
         #[serde(default)]
         style: Option<TextStyle>,
     },
+    /// Replaces a video or picture clip's effects; an empty list clears them.
+    SetEffects { clip: Id, effects: Vec<Effect> },
     /// `None` removes it. On a clip with no clip right before it, only DipToBlack/Flash/Zoom
     /// make sense; others are an error.
     SetTransition {
@@ -296,6 +301,7 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             text.as_deref(),
             style.as_ref(),
         ),
+        EditCommand::SetEffects { clip, effects } => apply_set_effects(project, clip, effects),
         EditCommand::SetTransition { clip, transition } => {
             apply_set_transition(project, clip, *transition)
         }
@@ -675,6 +681,7 @@ fn apply_add_clip(
         transition: None,
         motion: Motion::default(),
         color: ColorAdjust::default(),
+        effects: Vec::new(),
     };
     project.tracks[target_ti].clips.push(clip);
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
@@ -755,6 +762,7 @@ fn apply_add_text(
         transition: None,
         motion: Motion::default(),
         color: ColorAdjust::default(),
+        effects: Vec::new(),
     });
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
     let tid = project.tracks[target_ti].id.clone();
@@ -1287,6 +1295,30 @@ fn apply_update_clip(
         }
     }
     Ok(EditOutcome { created: Vec::new(), summary: format!("Updated clip {clip_id}") })
+}
+
+fn apply_set_effects(project: &mut Project, clip_id: &str, effects: &[Effect]) -> Result<EditOutcome, EditError> {
+    let (ti, ci) = find_clip_pos(project, clip_id)?;
+    if project.tracks[ti].locked {
+        return Err(locked_track_err(&project.tracks[ti]));
+    }
+    if project.tracks[ti].kind != TrackKind::Video {
+        return Err(EditError::new(format!("effects need a video or picture clip, and {clip_id:?} isn't one")));
+    }
+    if effects.len() > MAX_EFFECTS {
+        return Err(EditError::new(format!("at most {MAX_EFFECTS} effects per clip, got {}", effects.len())));
+    }
+    for e in effects {
+        check_f32("effect.amount", e.amount, 0.0, 1.0)?;
+    }
+    project.tracks[ti].clips[ci].effects = effects.to_vec();
+    let names: Vec<String> = effects.iter().map(|e| format!("{:?}", e.kind)).collect();
+    let summary = if names.is_empty() {
+        format!("Removed effects from {clip_id}")
+    } else {
+        format!("Set {} on {clip_id}", names.join(" + "))
+    };
+    Ok(EditOutcome { created: Vec::new(), summary })
 }
 
 fn apply_set_transition(

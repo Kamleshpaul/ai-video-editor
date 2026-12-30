@@ -11,7 +11,7 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
 use ai_video_core::{
-    ClipContent, ColorAdjust, EditCommand, Fit, Highlight, Motion, Rgba, StylePack,
+    Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
     Transition, TransitionKind,
 };
 
@@ -89,97 +89,6 @@ pub fn view(
 
 fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let p = s.history.project();
-    let presets: Vec<StylePack> = if s.style_presets.is_empty() {
-        crate::scenes::fallback_style_presets()
-    } else {
-        s.style_presets.clone()
-    };
-
-    // Preset visual cards in 2 columns, showing each look in its own real font/colour.
-    let mut grid = col().w_full().gap(6.0);
-    for pair in presets.chunks(2) {
-        let mut r = row().w_full().gap(6.0);
-        for pack in pair {
-            let active = p.style.name.eq_ignore_ascii_case(&pack.name);
-            let pack_clone = pack.clone();
-            let fg = rgba_to_color(pack.caption.color);
-            let hi = rgba_to_color(pack.caption.highlight_color);
-            let card_bg = if pack.caption.color.r < 0.25 && pack.caption.background.is_some() {
-                Color::srgb(0xf4f4f6)
-            } else {
-                Color::srgb(0x16171b)
-            };
-            let sample = if pack.caption.uppercase { "REEL" } else { "Reel" };
-            let card = col()
-                .key(format!("style-preset-{}", pack.name))
-                .role("button")
-                .label(format!("{} style", pack.name))
-                .grow(1.0)
-                .min_w(0.0)
-                .padding(8.0)
-                .gap(4.0)
-                .radius(8.0)
-                .fill(k.c.layer_02)
-                .border(1.0, if active { t.accent } else { t.border_hairline })
-                .hover(k.c.hover)
-                .on_press(move |st: &mut AppState| {
-                    let _ = st.apply_edit(
-                        &format!("Apply {} style", pack_clone.name),
-                        &[EditCommand::SetStyle {
-                            style: Box::new(pack_clone.clone()),
-                        }],
-                    );
-                })
-                .child(
-                    row()
-                        .w_full()
-                        .h(34.0)
-                        .px(8.0)
-                        .radius(5.0)
-                        .fill(card_bg)
-                        .center()
-                        .gap(4.0)
-                        .child(
-                            text(sample)
-                                .font(TextStyle {
-                                    family: rune::Family::intern(&pack.caption.font),
-                                    ..TextStyle::new(13.0, pack.caption.weight as f32)
-                                })
-                                .color(fg),
-                        )
-                        .child(
-                            text("look")
-                                .font(TextStyle {
-                                    family: rune::Family::intern(&pack.caption.font),
-                                    ..TextStyle::new(13.0, pack.caption.weight as f32)
-                                })
-                                .color(hi),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .child(
-                            text(pack.name.clone())
-                                .font(TextStyle::new(11.5, if active { 600.0 } else { 500.0 }))
-                                .color(t.text_primary),
-                        )
-                        .child(if active {
-                            icon(&icons::CHECK, 11.0).color(t.accent_text)
-                        } else {
-                            el()
-                        }),
-                );
-            r = r.child(card);
-        }
-        if pair.len() == 1 {
-            r = r.child(el().grow(1.0));
-        }
-        grid = grid.child(r);
-    }
-
     // Font picker with search + Add font file…
     let query = s.font_search.text.trim().to_lowercase();
     let matching_fonts: Vec<_> = s
@@ -296,7 +205,6 @@ fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .w_full()
         .padding(12.0)
         .gap(16.0)
-        .child(section("Presets", t).child(grid))
         .child(
             section("Font", t)
                 .child(
@@ -431,23 +339,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 Fit::Fit => 1,
                 Fit::BlurFit => 2,
             };
-            let motion_idx = match clip.motion {
-                Motion::None => 0,
-                Motion::ZoomIn => 1,
-                Motion::ZoomOut => 2,
-                Motion::PunchIn => 3,
-                Motion::PanLeft | Motion::PanRight => 1,
-            };
-            let trans_idx = match clip.transition.map(|tr| tr.kind) {
-                None => 0,
-                Some(TransitionKind::Crossfade) => 1,
-                Some(TransitionKind::DipToBlack) => 2,
-                Some(TransitionKind::Whip) => 3,
-                _ => 1,
-            };
             let cid_fit = cid.clone();
-            let cid_mot = cid.clone();
-            let cid_tr = cid.clone();
             let cid_spd = cid.clone();
             let cid_vol = cid.clone();
             let cid_op = cid.clone();
@@ -519,53 +411,140 @@ fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                         })),
                 )
                 .child(
-                    section("Motion & transition", t)
-                        .child(
-                            col()
-                                .gap(5.0)
-                                .child(text("Camera move").font(k.ty.small).color(t.text_secondary))
-                                .child(pill_row(
-                                    "clip-motion-seg",
-                                    &["None", "In", "Out", "Punch"],
-                                    motion_idx,
-                                    k,
-                                    t,
-                                    move |st, i| {
-                                        let m = match i { 1 => Motion::ZoomIn, 2 => Motion::ZoomOut, 3 => Motion::PunchIn, _ => Motion::None };
-                                        let _ = st.apply_edit("Set motion", &[EditCommand::UpdateClip {
-                                            clip: cid_mot.clone(), volume: None, fade_in: None, fade_out: None,
-                                            transform: None, fit: None, motion: Some(m), color: None, text: None, style: None,
-                                        }]);
-                                    },
-                                )),
-                        )
-                        .child(
-                            col()
-                                .gap(5.0)
-                                .child(text("Incoming transition").font(k.ty.small).color(t.text_secondary))
-                                .child(pill_row(
-                                    "clip-trans-seg",
-                                    &["Cut", "Fade", "Dip", "Whip"],
-                                    trans_idx,
-                                    k,
-                                    t,
-                                    move |st, i| {
-                                        let tr = match i {
-                                            1 => Some(Transition { kind: TransitionKind::Crossfade, frames: 8 }),
-                                            2 => Some(Transition { kind: TransitionKind::DipToBlack, frames: 10 }),
-                                            3 => Some(Transition { kind: TransitionKind::Whip, frames: 6 }),
-                                            _ => None,
-                                        };
-                                        let _ = st.apply_edit("Set transition", &[EditCommand::SetTransition {
-                                            clip: cid_tr.clone(),
-                                            transition: tr,
-                                        }]);
-                                    },
-                                )),
-                        ),
+                    section("Camera move", t).child(chips(
+                        "clip-motion",
+                        &MOTIONS,
+                        |m| clip.motion == m,
+                        k,
+                        t,
+                        {
+                            let cid = cid.clone();
+                            move |st, m| {
+                                let _ = st.apply_edit("Set motion", &[EditCommand::UpdateClip {
+                                    clip: cid.clone(), volume: None, fade_in: None, fade_out: None,
+                                    transform: None, fit: None, motion: Some(m), color: None, text: None, style: None,
+                                }]);
+                            }
+                        },
+                    )),
                 )
+                .child(section("Transition into it", t).child(chips(
+                    "clip-transition",
+                    &TRANSITIONS,
+                    |kind| clip.transition.map(|tr| tr.kind) == kind,
+                    k,
+                    t,
+                    {
+                        let cid = cid.clone();
+                        move |st, kind| {
+                            let transition = kind.map(|kind| Transition { kind, frames: 12 });
+                            if let Err(why) = st.apply_edit("Set transition", &[EditCommand::SetTransition { clip: cid.clone(), transition }]) {
+                                st.push_toast(why, true);
+                            }
+                        }
+                    },
+                )))
+                .child(effects_section(clip, k, t))
         }
     }
+}
+
+const MOTIONS: [(&str, Motion); 11] = [
+    ("None", Motion::None),
+    ("Zoom in", Motion::ZoomIn),
+    ("Zoom out", Motion::ZoomOut),
+    ("Pan left", Motion::PanLeft),
+    ("Pan right", Motion::PanRight),
+    ("Punch in", Motion::PunchIn),
+    ("Float", Motion::Float),
+    ("Pop in", Motion::PopIn),
+    ("From left", Motion::SlideInLeft),
+    ("From right", Motion::SlideInRight),
+    ("From below", Motion::SlideInUp),
+];
+
+const TRANSITIONS: [(&str, Option<TransitionKind>); 14] = [
+    ("Cut", None),
+    ("Fade", Some(TransitionKind::Crossfade)),
+    ("Black", Some(TransitionKind::DipToBlack)),
+    ("Flash", Some(TransitionKind::Flash)),
+    ("Left", Some(TransitionKind::SlideLeft)),
+    ("Right", Some(TransitionKind::SlideRight)),
+    ("Up", Some(TransitionKind::SlideUp)),
+    ("Down", Some(TransitionKind::SlideDown)),
+    ("Zoom", Some(TransitionKind::Zoom)),
+    ("Whip", Some(TransitionKind::Whip)),
+    ("Spin", Some(TransitionKind::Spin)),
+    ("Blur", Some(TransitionKind::Blur)),
+    ("Glitch", Some(TransitionKind::Glitch)),
+    ("Circle", Some(TransitionKind::Circle)),
+];
+
+const EFFECTS: [(&str, EffectKind); 10] = [
+    ("Shake", EffectKind::Shake),
+    ("Pulse", EffectKind::Pulse),
+    ("Glow", EffectKind::Glow),
+    ("Blur", EffectKind::Blur),
+    ("Focus in", EffectKind::FocusIn),
+    ("Colour split", EffectKind::RgbSplit),
+    ("Light leak", EffectKind::LightLeak),
+    ("Flicker", EffectKind::Flicker),
+    ("Mirror", EffectKind::Mirror),
+    ("Pixels", EffectKind::Pixelate),
+];
+
+/// Press to add or remove; each one on gets a strength.
+fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
+    let (id, now) = (clip.id.clone(), clip.effects.clone());
+    let mut part = section("Effects", t).child(chips("clip-effect", &EFFECTS, |kind| clip.effects.iter().any(|e| e.kind == kind), k, t, move |st, kind| {
+        let mut next = now.clone();
+        if next.iter().any(|e| e.kind == kind) {
+            next.retain(|e| e.kind != kind);
+        } else {
+            next.push(Effect { kind, amount: 0.5 });
+        }
+        if let Err(why) = st.apply_edit("Set effects", &[EditCommand::SetEffects { clip: id.clone(), effects: next }]) {
+            st.push_toast(why, true);
+        }
+    }));
+    for (label, kind) in EFFECTS {
+        // Mirroring is all or nothing.
+        let Some(at) = clip.effects.iter().position(|e| e.kind == kind).filter(|_| kind != EffectKind::Mirror) else { continue };
+        let (id, now) = (clip.id.clone(), clip.effects.clone());
+        let amount = now[at].amount;
+        part = part.child(slider_row(label, amount, 0.0, 1.0, format!("{:.0}%", amount * 100.0), label, k, t, move |st, v| {
+            let mut next = now.clone();
+            next[at].amount = v;
+            let _ = st.apply_edit("Effect strength", &[EditCommand::SetEffects { clip: id.clone(), effects: next }]);
+        }));
+    }
+    part
+}
+
+fn chips<T: Copy + 'static>(
+    key: &'static str,
+    choices: &[(&'static str, T)],
+    active: impl Fn(T) -> bool,
+    k: &Kit,
+    t: AiVideoTokens,
+    on_pick: impl Fn(&mut AppState, T) + Clone + 'static,
+) -> El {
+    row().w_full().gap(5.0).flex_wrap().children(choices.iter().map(|&(label, value)| {
+        let (on, pick) = (active(value), on_pick.clone());
+        row()
+            .key(format!("{key}-{label}"))
+            .role("button")
+            .label(label)
+            .h(24.0)
+            .px(8.0)
+            .radius(6.0)
+            .center_y()
+            .fill(if on { t.accent_soft } else { k.c.layer_02 })
+            .border(1.0, if on { t.accent } else { t.border_hairline })
+            .hover(k.c.hover)
+            .on_press(move |st: &mut AppState| pick(st, value))
+            .child(text(label).font(TextStyle::new(11.0, 500.0)).color(if on { t.text_primary } else { t.text_secondary }))
+    }))
 }
 
 fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {

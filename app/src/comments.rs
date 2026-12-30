@@ -14,13 +14,19 @@ pub struct CommentDraft {
 }
 
 impl AppState {
-    /// Pauses and opens a comment at the playhead.
-    pub fn start_comment(&mut self, tx: &mut Tx) {
+    /// Pauses and opens a comment at the playhead, or puts an open one away.
+    pub fn toggle_comment(&mut self, tx: &mut Tx) {
+        if let Some(draft) = self.comment_draft.take() {
+            // What was typed is there again the next time.
+            self.comment_kept = draft.text.text.clone();
+            return;
+        }
         if self.settings.by_hand || self.history.project().duration() == 0 {
             return;
         }
         self.pause();
-        self.comment_draft = Some(CommentDraft { at: self.playhead, text: TextEdit::new("") });
+        self.comment_draft = Some(CommentDraft { at: self.playhead, text: TextEdit::new(std::mem::take(&mut self.comment_kept)) });
+        self.stop_watching(tx);
         tx.focus(INPUT_KEY, false);
     }
 

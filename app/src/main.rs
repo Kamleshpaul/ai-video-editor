@@ -10,6 +10,7 @@ mod keys;
 mod projects;
 mod questions;
 mod scenes;
+mod sounds;
 mod state;
 mod surface;
 mod theme;

@@ -172,6 +172,7 @@ impl AppState {
         self.ai_turn = Default::default();
         self.missing.clear();
         self.preview_drag = None;
+        self.comment_kept.clear();
         self.old_conversation = path.as_ref().is_some_and(|p| self.shelf.old_chats.remove(p));
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p));
         (self.messages, self.conversation) = chat.map(|c| (c.messages, c.conversation)).unwrap_or_default();

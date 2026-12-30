@@ -70,6 +70,9 @@ pub struct Asset {
     pub has_audio: bool,
     #[serde(default)]
     pub transcript: Option<Transcript>,
+    /// Whom to name in the post's description, for downloads whose licence asks for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<String>,
 }
 
 /// Words with times in source seconds, sorted by start.
@@ -135,6 +138,41 @@ pub struct Clip {
     pub motion: Motion,
     #[serde(default)]
     pub color: ColorAdjust,
+    /// Applied in order, on top of the colours. Not for text or audio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+}
+
+/// Something that keeps happening to a clip's picture while it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    pub kind: EffectKind,
+    /// 0..=1.
+    #[serde(default = "half")]
+    pub amount: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    /// Handheld camera shake.
+    Shake,
+    /// A small zoom bump twice a second, like a heartbeat.
+    Pulse,
+    /// Bright parts bloom softly.
+    Glow,
+    Blur,
+    /// Starts out of focus and sharpens in half a second.
+    FocusIn,
+    /// Red and blue drift apart, as on a broken tape.
+    RgbSplit,
+    /// Warm light drifts across.
+    LightLeak,
+    /// Brightness trembles like an old projector.
+    Flicker,
+    /// The left half reflected onto the right.
+    Mirror,
+    Pixelate,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -197,6 +235,16 @@ pub enum TransitionKind {
     SlideUp,
     Zoom,
     Whip,
+    SlideRight,
+    SlideDown,
+    /// Both pictures turn through the cut.
+    Spin,
+    /// Out of focus, then sharp again on the next shot.
+    Blur,
+    /// Torn colours and jumps.
+    Glitch,
+    /// The next shot opens from the middle in a circle.
+    Circle,
 }
 
 /// Slow camera move across the whole clip.
@@ -211,6 +259,13 @@ pub enum Motion {
     PanRight,
     /// Quick punch-in over the first ~6 frames, then hold.
     PunchIn,
+    /// Pops up from nothing with a little overshoot. For overlays, as are the three below.
+    PopIn,
+    SlideInLeft,
+    SlideInRight,
+    SlideInUp,
+    /// Drifts gently up and down.
+    Float,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -241,6 +296,10 @@ pub struct Comment {
     pub text: String,
     #[serde(default)]
     pub done: bool,
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 pub(crate) fn one() -> f32 {

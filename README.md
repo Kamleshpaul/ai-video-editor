@@ -13,10 +13,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue.svg" alt="MIT licence"></a>
 </p>
 
-![Choosing footage, a style and a length](assets/screenshots/start.png)
+![Choosing footage and a length, and saying what you want](assets/screenshots/start.png)
 
 - **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Gemini and others.
-- **Copy a look you like.** Drop in reference videos, or pick one of eight ready-made styles.
+- **Copy a look you like.** Drop in reference videos and the AI matches their pace and look.
+- **More than cuts.** It layers clips and titles and adds transitions, camera moves and effects.
+- **Sound included.** The AI makes music and sound effects, or finds free ones on the internet.
 - **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.
 - **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
 - **Stay in control.** There's a full timeline, and everything the AI does can be undone.
@@ -52,17 +54,24 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
 2. Make a new project and drop in your videos, or a whole folder. Folders inside it named `b-roll`
    and `reference` are used for that.
 3. Drop videos you like under "Edit it like these". The AI measures how fast they cut and looks at
-   their captions and colours. Or pick one of the ready-made styles.
+   their captions and colours. Or just describe what you want, in any language.
 4. Choose a length and shape, and press "Edit my video". Allow speech recognition when macOS asks:
    captions and "Remove pauses" need it.
 5. If the AI asks something, press an option, type your own answer, or press "You decide".
-6. Watch it. Pause anywhere and press C to leave a comment. Add as many as you like, then press
+6. Double-click the preview to watch it full screen. Pause anywhere and press C to leave a comment. Add as many as you like, then press
    "Fix all".
 7. Drag a title in the preview to move it, or its corner to resize it.
 8. Press Export.
 
 Everything an agent does is a normal edit, so you can undo it or adjust it by hand. Each project keeps
 its conversation for the next time you open it.
+
+## Sounds from the internet
+
+Ask for a sound, such as "add a crowd cheering", and the AI searches Openverse, Wikimedia Commons and
+the Internet Archive. No account is needed, and only the search words are sent. It uses sounds that
+are public domain, CC0 or CC BY. For CC BY the maker must be named: the export window gives you the
+line to paste into your post. Famous and film songs aren't there, so drop in your own file for those.
 
 ## Agents
 

@@ -1,7 +1,7 @@
 #![allow(clippy::field_reassign_with_default)]
 //! Comprehensive integration tests for `ai_video_media::render`.
 use ai_video_core::{
-    Align, Asset, AssetKind, Canvas, Clip, ClipContent, ColorAdjust, Fit, Highlight, Motion,
+    Align, Asset, AssetKind, Canvas, Clip, ClipContent, ColorAdjust, Effect, EffectKind, Fit, Highlight, Motion,
     Project, Rgba, TextAnimation, TextStyle, Transform, Transition, TransitionKind,
 };
 use ai_video_media::render::{
@@ -31,7 +31,7 @@ fn video_asset(id: &str, name: &str, path: PathBuf, w: u32, h: u32, dur: f64, ha
         height: h,
         fps: 30.0,
         has_audio,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -46,7 +46,7 @@ fn image_asset(id: &str, name: &str, path: PathBuf, w: u32, h: u32) -> Asset {
         height: h,
         fps: 0.0,
         has_audio: false,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -61,7 +61,7 @@ fn audio_asset(id: &str, name: &str, path: PathBuf, dur: f64) -> Asset {
         height: 0,
         fps: 0.0,
         has_audio: true,
-        transcript: None,
+        transcript: None, credit: None,
     }
 }
 
@@ -84,6 +84,7 @@ fn media_clip(id: &str, asset: &str, start: i64, dur: i64, source_in: f64, speed
         transition: None,
         motion: Motion::None,
         color: ColorAdjust::default(),
+        effects: Vec::new(),
     }
 }
 
@@ -215,6 +216,7 @@ fn text_clip_changes_expected_pixels_and_png_decodes() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
+            effects: Vec::new(),
         },
     );
     let txt_proj = Arc::new(p);
@@ -269,6 +271,7 @@ fn image_only_and_text_only_and_gaps_render_full_duration() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
+            effects: Vec::new(),
         },
     );
     let proj = Arc::new(p);
@@ -510,6 +513,7 @@ fn caption_highlight_modes_render_and_shift_nothing() {
             height: 0,
             fps: 0.0,
             has_audio: true,
+            credit: None,
             transcript: Some(ai_video_core::Transcript {
                 locale: "en-US".into(),
                 words: vec![
@@ -603,5 +607,94 @@ fn a_vp9_download_opens_and_exports_with_its_greys_unchanged() {
     let _ = std::fs::remove_file(&out);
     for (a, b) in before.iter().zip(&after) {
         assert!((a - b).abs() < 3.0, "brightness changed: {before:?} became {after:?}");
+    }
+}
+
+fn shot(p: &Project, frame: i64, side: u32) -> ai_video_media::ThumbImage {
+    render_frame(&Arc::new(p.clone()), frame, side).unwrap()
+}
+
+/// A picture with an edge in it, small in the middle of a green canvas on the overlay track.
+fn effect_project(effects: Vec<Effect>, motion: Motion, small: bool) -> Project {
+    let path = std::env::temp_dir().join(format!("aivideo-effects-{}.png", std::process::id()));
+    if !path.exists() {
+        let mut p = Project::default();
+        p.canvas = Canvas { width: 320, height: 320, fps: 30, background: Rgba { r: 0.75, g: 0.3, b: 0.2, a: 1.0 } };
+        p.tracks[2].clips.push(Clip {
+            content: ClipContent::Text { text: "ABC".into(), style: TextStyle { size: 400.0, ..TextStyle::default() } },
+            ..media_clip("t", "", 0, 90, 0.0, 1.0, Fit::Fill)
+        });
+        let half = path.with_extension(format!("{:?}.png", std::thread::current().id()));
+        std::fs::write(&half, render_png(&Arc::new(p), 45, 320).unwrap()).unwrap();
+        std::fs::rename(half, &path).unwrap();
+    }
+    let mut p = Project::default();
+    p.canvas = Canvas { width: 360, height: 640, fps: 30, background: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } };
+    p.assets.push(image_asset("i", "i", path, 320, 320));
+    let scale = if small { 0.4 } else { 1.0 };
+    add_clip(&mut p, "v2", Clip {
+        effects,
+        motion,
+        transform: Transform { scale, ..Transform::default() },
+        ..media_clip("c", "i", 0, 90, 0.0, 1.0, Fit::Fill)
+    });
+    p
+}
+
+#[test]
+fn every_effect_shows_and_stays_on_its_clip() {
+    use EffectKind::*;
+    for small in [false, true] {
+        let plain = effect_project(Vec::new(), Motion::None, small);
+        for kind in [Shake, Pulse, Glow, Blur, FocusIn, RgbSplit, LightLeak, Flicker, Mirror, Pixelate] {
+            let p = effect_project(vec![Effect { kind, amount: 0.8 }], Motion::None, small);
+            // Effects that come and go show on at least one of these.
+            let most = [1, 7, 32]
+                .map(|f| mean_abs_diff(&shot(&p, f, 360), &shot(&plain, f, 360)))
+                .into_iter()
+                .fold(0.0, f64::max);
+            assert!(most > 0.15, "{kind:?} (small: {small}) changes only {most}");
+            if small {
+                let corner = avg_rgb(&shot(&p, 7, 640), 0, 0, 40, 40);
+                assert!(corner.0 < 3.0 && corner.1 > 250.0 && corner.2 < 3.0, "{kind:?} spills over the canvas: {corner:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn entrances_start_out_of_sight_and_end_in_place() {
+    let still = shot(&effect_project(Vec::new(), Motion::None, true), 60, 360);
+    for motion in [Motion::PopIn, Motion::SlideInLeft, Motion::SlideInRight, Motion::SlideInUp] {
+        let p = effect_project(Vec::new(), motion, true);
+        let first = shot(&p, 0, 640);
+        let middle = avg_rgb(&first, 170, 310, 190, 330);
+        assert!(middle.1 > 240.0 && middle.0 < 15.0, "{motion:?} is there from the start: {middle:?}");
+        assert!(mean_abs_diff(&shot(&p, 60, 360), &still) < 0.5, "{motion:?} doesn't settle");
+    }
+}
+
+#[test]
+fn every_transition_begins_with_one_shot_and_ends_with_the_next() {
+    use TransitionKind::*;
+    for kind in [Crossfade, DipToBlack, Flash, SlideLeft, SlideRight, SlideUp, SlideDown, Zoom, Whip, Spin, Blur, Glitch, Circle] {
+        let mut p = effect_project(Vec::new(), Motion::None, false);
+        p.tracks[1].clips[0].duration = 30;
+        let red = p.tracks[1].clips[0].clone();
+        add_clip(&mut p, "v2", Clip {
+            id: "d".into(),
+            start: 30,
+            color: ColorAdjust { saturation: -1.0, ..ColorAdjust::default() },
+            transition: Some(Transition { kind, frames: 20 }),
+            ..red
+        });
+        // Reddish before, grey after.
+        let tint = |f| {
+            let (r, _, b) = avg_rgb(&shot(&p, f, 360), 0, 0, 360, 640);
+            r - b
+        };
+        assert!(tint(5) > 40.0 && tint(55).abs() < 6.0, "{kind:?}: {} {}", tint(5), tint(55));
+        let (early, late) = (tint(21), tint(38));
+        assert!(early > late + 15.0, "{kind:?} goes from {early} to {late}");
     }
 }

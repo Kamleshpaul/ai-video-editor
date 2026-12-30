@@ -1,6 +1,6 @@
-//! Where an AI edit begins: footage, videos to edit it like, a style, and a few words.
+//! Where an AI edit begins: footage, videos to edit it like, and a few words.
 
-use crate::brief::{LENGTHS, RECIPES, Recipe};
+use crate::brief::{LENGTHS};
 use crate::jobs::Zone;
 use crate::state::{AppState, AspectPreset, format_secs};
 use crate::theme::{AiVideoTokens, icons};
@@ -27,7 +27,6 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> 
                 .child(references(s, k, t)),
         )
         .child(about(s, k, t))
-        .child(styles(s, k, t))
         .child(details(s, k, t));
 
     col()
@@ -222,63 +221,6 @@ fn tile(
         .child(text(name.to_string()).font(TextStyle::new(10.5, 400.0)).color(t.text_secondary).truncate())
 }
 
-fn styles(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
-    let note = if s.history.project().references.is_empty() {
-        "Or leave it to the AI"
-    } else {
-        "Optional: your references come first"
-    };
-    let mut grid = col().w_full().gap(10.0);
-    for (r, four) in RECIPES.chunks(4).enumerate() {
-        let mut line = row().w_full().gap(10.0);
-        for (c, recipe) in four.iter().enumerate() {
-            line = line.child(style_card(s, r * 4 + c, recipe, k, t));
-        }
-        grid = grid.child(line);
-    }
-    col().w_full().gap(10.0).child(section("Style", note, t)).child(grid)
-}
-
-fn style_card(s: &AppState, index: usize, recipe: &Recipe, k: &Kit, t: AiVideoTokens) -> El {
-    let active = s.brief.recipe == Some(index);
-    let mut sample = row().w_full().h(56.0).gap(5.0).center().fill(Color::srgb(0x17181c));
-    if let Some(pack) = s.recipe_look(recipe) {
-        let caption = &pack.caption;
-        let font = TextStyle {
-            family: rune::Family::intern(&caption.font),
-            ..TextStyle::new(17.0, f32::from(caption.weight))
-        };
-        let word = |w: &str| if caption.uppercase { w.to_uppercase() } else { w.to_string() };
-        sample = sample
-            .child(text(word("Your")).font(font).color(super::preview::rgba_to_color(caption.color)))
-            .child(text(word("words")).font(font).color(super::preview::rgba_to_color(caption.highlight_color)));
-    }
-    col()
-        .key(format!("start-style-{index}"))
-        .role("button")
-        .label(format!("{} style: {}", recipe.name, recipe.blurb))
-        .grow(1.0)
-        .w(0.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(if active { t.accent_soft } else { t.surface_panel })
-        .border(if active { 1.5 } else { 1.0 }, if active { t.accent } else { t.border_hairline })
-        .hover(k.c.hover)
-        .on_press(move |st: &mut AppState| {
-            st.brief.recipe = if st.brief.recipe == Some(index) { None } else { Some(index) };
-        })
-        .child(sample)
-        .child(
-            col()
-                .w_full()
-                .px(11.0)
-                .py(9.0)
-                .gap(2.0)
-                .child(text(recipe.name).font(TextStyle::new(12.5, 600.0)).color(t.text_primary))
-                .child(text(recipe.blurb).font(TextStyle::new(11.5, 400.0).lh(15.0)).color(t.text_secondary).wrap()),
-        )
-}
-
 fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let chip = |key: String, label: String, active: bool| {
         row()
@@ -339,14 +281,14 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 
 fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let about = TextArea::new(&s.brief.about)
-        .label("What is the video about?")
-        .placeholder("What is it about? Anything to keep, leave out or say on screen?")
-        .auto_grow(2, 5)
+        .label("What do you want?")
+        .placeholder("Describe the video: what it is about, the mood, the music, the effects and titles you like, anything to keep or leave out.")
+        .auto_grow(4, 9)
         .on_edit(|st: &mut AppState| &mut st.brief.about)
         .build(k)
         .key("start-about")
         .w_full();
-    col().w_full().gap(10.0).child(section("Tell the AI more", "Optional, in any language", t)).child(about)
+    col().w_full().gap(10.0).child(section("What do you want?", "In any language", t)).child(about)
 }
 
 fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {

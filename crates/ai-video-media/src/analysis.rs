@@ -62,7 +62,7 @@ impl MediaInfo {
             height: self.height,
             fps: self.fps,
             has_audio: self.has_audio,
-            transcript: None,
+            transcript: None, credit: None,
         }
     }
 }

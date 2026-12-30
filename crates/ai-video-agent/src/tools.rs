@@ -13,6 +13,10 @@
 //! | `view_asset` | `asset`, `at_seconds[]` (max 6) | source frames as images |
 //! | `view_reference` | `reference` | the user's style reference as images plus their note |
 //! | `transcribe` | `asset` | runs speech recognition, then replies like `get_transcript` |
+//! | `make_sound` | `kind`, `name`, `seconds?` | a new audio asset: music in a mood, or a sound effect |
+//! | `search_sounds` | `query`, `kind`, `max_seconds?` | free music and effects on the internet, with ids |
+//! | `download_sound` | `id` | downloads a search result as a new audio asset |
+//! | `listen` | `asset` | how loud it is over time, and its beats |
 //! | `undo` | – | undoes the last step |
 use serde_json::{Value, json};
 
@@ -35,6 +39,7 @@ EditCommand examples:
 - move_clip: {"op":"move_clip","clip":"c2","start":0,"track":"v1"}
 - set_speed: {"op":"set_speed","clip":"c1","speed":1.25}
 - update_clip: {"op":"update_clip","clip":"c1","volume":0.8,"fade_in":6,"fade_out":12,"motion":"punch_in","transform":{"x":0.0,"y":0.0,"scale":1.15,"rotation":0.0,"opacity":1.0,"corner_radius":0.0},"fit":"blur_fit","color":{"contrast":0.1,"saturation":0.15}}
+- set_effects: {"op":"set_effects","clip":"c1","effects":[{"kind":"glow","amount":0.4},{"kind":"shake","amount":0.3}]}
 - set_transition: {"op":"set_transition","clip":"c2","transition":{"kind":"crossfade","frames":8}}
 - set_all_transitions: {"op":"set_all_transitions","transition":null}
 - add_track: {"op":"add_track","kind":"video","name":"B-roll"}
@@ -50,10 +55,17 @@ EditCommand examples:
 - add_comment: {"op":"add_comment","at":90,"text":"Too slow here"}
 - update_comment: {"op":"update_comment","comment":"n1","done":true}
 - remove_comment: {"op":"remove_comment","comment":"n1"}
-- rename: {"op":"rename","name":"Morning Coffee Reel"}"##;
+- rename: {"op":"rename","name":"Morning Coffee Reel"}
+
+What there is to choose from:
+* effects (up to 4 on a video or picture clip, amount 0 to 1): shake, pulse (beats like a heart), glow, blur, focus_in (sharpens at the start), rgb_split, light_leak (warm light drifting), flicker, mirror, pixelate
+* motion: none, zoom_in, zoom_out, pan_left, pan_right, punch_in, float; and for overlays coming in: pop_in, slide_in_left, slide_in_right, slide_in_up
+* transition kinds: crossfade, dip_to_black, flash, slide_left, slide_right, slide_up, slide_down, zoom, whip, spin, blur, glitch, circle
+* title and caption animation (in a style): none, fade, pop, slide_up, typewriter, bounce, zoom
+* layers: add_track kind video for more overlays. A small overlay with `transform` (scale, x, y, rotation, corner_radius) is a sticker, card or picture-in-picture; two or three clips scaled and offset make a split screen or collage. Emoji in add_text work as stickers."##;
 
 /// Every tool's name.
-pub const TOOLS: [&str; 13] = [
+pub const TOOLS: [&str; 17] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -65,6 +77,10 @@ pub const TOOLS: [&str; 13] = [
     "view_asset",
     "view_reference",
     "transcribe",
+    "make_sound",
+    "search_sounds",
+    "download_sound",
+    "listen",
     "ask_user",
     "undo",
 ];
@@ -86,7 +102,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "get_project",
-            "description": "Returns a compact summary of the open project: canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), current style, caption settings, style references, the user's open comments, selection, and playhead.",
+            "description": "Returns a compact summary of the open project (anything left out has its default value): canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), current style, caption settings, style references, the user's open comments, selection, and playhead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -143,6 +159,7 @@ pub fn definitions() -> Vec<Value> {
                                         "move_clip",
                                         "set_speed",
                                         "update_clip",
+                                        "set_effects",
                                         "set_transition",
                                         "set_all_transitions",
                                         "add_track",
@@ -299,6 +316,58 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "make_sound",
+            "description": "Makes original, royalty-free sound and adds it to the library: background music in a mood, or a short sound effect. Returns the asset id, its length, and for music the tempo and beat times, so cuts and titles can land on beats. It isn't on the timeline until you `add_clip` it to an audio track. Prefer music and effects the person added themselves.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["music", "effect"] },
+                    "name": {
+                        "type": "string",
+                        "description": "Music: upbeat, calm, romantic, dramatic, playful, lofi, festive (dhol-like drums, for weddings and festivals). Effect: whoosh, swish, riser, boom, hit, pop, click, ding, chime, sparkle, heartbeat, drum_roll, shutter."
+                    },
+                    "seconds": { "type": "number", "description": "Music: the length of the video, so it ends together with it. Effect: leave out for its natural length." },
+                    "variation": { "type": "integer", "minimum": 0, "description": "Another number gives another tune in the same mood." }
+                },
+                "required": ["kind", "name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "search_sounds",
+            "description": "Searches free archives on the internet for real recordings: music, and sound effects such as a crowd, rain, a car horn or a camera. Only gives sounds that anyone may use in a video. Use it when the person asks for a particular song style, instrument or sound that `make_sound` doesn't have. It can't find famous or film songs: say so and ask for the file instead. Searches are limited each day, so choose the words well and don't repeat one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "One to four plain English words, such as \"wedding shehnai\", \"crowd cheering\" or \"happy ukulele\"." },
+                    "kind": { "type": "string", "enum": ["music", "effect"] },
+                    "max_seconds": { "type": "number", "description": "Leave out longer ones. Normally 30 for effects and 900 for music." }
+                },
+                "required": ["query", "kind"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "download_sound",
+            "description": "Downloads one result of `search_sounds` into the library and returns its asset id. Then `listen` to it to find where the useful part starts, and `add_clip` it to an audio track. Between two that fit equally well, take the one with `credit_needed` false. When the reply has a `credit`, tell the person to put that line in their post's description.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "A result's id, such as s3." } },
+                "required": ["id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "listen",
+            "description": "Measures an audio or video asset you can't hear: where sound starts and stops, how loud it is over time, and the tempo and beat times when it has a steady beat. Use it on the person's own music before cutting to it, and to see how long a sound effect really is.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "asset": { "type": "string", "description": "Asset id." } },
+                "required": ["asset"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "ask_user",
             "description": "Shows the person questions with options to press and a box to type another answer. Use it instead of writing a question in your reply. It returns at once: end your turn right after it, and the answer arrives as their next message.",
             "inputSchema": {
@@ -386,6 +455,10 @@ mod tests {
             "view_asset",
             "view_reference",
             "transcribe",
+            "make_sound",
+    "search_sounds",
+    "download_sound",
+            "listen",
             "ask_user",
             "undo",
         ]
@@ -428,6 +501,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 32, "expected all 32 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 33, "expected all 33 EditCommand variants documented");
     }
 }

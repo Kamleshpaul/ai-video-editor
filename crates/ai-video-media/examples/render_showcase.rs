@@ -57,7 +57,7 @@ fn main() {
             height: h,
             fps: 30.0,
             has_audio: false,
-            transcript: None,
+            transcript: None, credit: None,
         });
         p.tracks[0].clips.push(Clip {
             id: "c1".into(),
@@ -71,6 +71,7 @@ fn main() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
+            effects: Vec::new(),
         });
         let png = render_png(&Arc::new(p), 30, 640).expect(label);
         save_png(&dir, &format!("{label}.png"), &png);
@@ -89,23 +90,23 @@ fn main() {
         let mut p = Project::default();
         p.assets.push(Asset {
             id: "a1".into(), path: talk.clone(), name: "talk".into(), kind: AssetKind::Video,
-            duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None,
+            duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None, credit: None,
         });
         p.assets.push(Asset {
             id: "a2".into(), path: broll.clone(), name: "broll".into(), kind: AssetKind::Video,
-            duration: 4.0, width: 1920, height: 1080, fps: 30.0, has_audio: false, transcript: None,
+            duration: 4.0, width: 1920, height: 1080, fps: 30.0, has_audio: false, transcript: None, credit: None,
         });
         p.tracks[0].clips.push(Clip {
             id: "c1".into(), start: 0, duration: 60,
             content: ClipContent::Media { asset: "a1".into(), source_in: 2.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         p.tracks[0].clips.push(Clip {
             id: "c2".into(), start: 60, duration: 60,
             content: ClipContent::Media { asset: "a2".into(), source_in: 1.0, speed: 1.0, fit: Fit::Fill },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: Some(Transition { kind, frames: 20 }), motion: Motion::None, color: ColorAdjust::default(),
+            transition: Some(Transition { kind, frames: 20 }), motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         let png = render_png(&Arc::new(p), 59, 640).expect(label);
         save_png(&dir, &format!("{label}.png"), &png);
@@ -116,11 +117,11 @@ fn main() {
         let mut p = Project::default();
         p.assets.push(Asset {
             id: "a1".into(), path: talk.clone(), name: "talk".into(), kind: AssetKind::Video,
-            duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None,
+            duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None, credit: None,
         });
         p.assets.push(Asset {
             id: "img".into(), path: still.clone(), name: "still".into(), kind: AssetKind::Image,
-            duration: 0.0, width: 1200, height: 1500, fps: 0.0, has_audio: false, transcript: None,
+            duration: 0.0, width: 1200, height: 1500, fps: 0.0, has_audio: false, transcript: None, credit: None,
         });
         p.style.grade = ColorAdjust {
             exposure: 0.12, contrast: 0.25, saturation: 0.18, temperature: 0.35, tint: 0.05,
@@ -130,14 +131,14 @@ fn main() {
             id: "c1".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "a1".into(), source_in: 2.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(),
+            transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(),
         });
         // PiP card with rounded corners.
         p.tracks[1].clips.push(Clip {
             id: "pip".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "img".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fit },
             transform: Transform { x: 0.30, y: -0.28, scale: 0.32, rotation: 4.0, opacity: 1.0, corner_radius: 0.08 },
-            volume: 1.0, fade_in: 0, fade_out: 0, transition: None, motion: Motion::None, color: ColorAdjust::default(),
+            volume: 1.0, fade_in: 0, fade_out: 0, transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         // Bold outer-stroke title with emoji.
         p.tracks[2].clips.push(Clip {
@@ -152,7 +153,7 @@ fn main() {
                 },
             },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         // Rounded pill per-line box with italic & tracking.
         p.tracks[2].clips.push(Clip {
@@ -168,7 +169,7 @@ fn main() {
                 },
             },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         let png = render_png(&Arc::new(p), 30, 960).expect("text_grade_pip");
         save_png(&dir, "text_grade_pip.png", &png);
@@ -186,6 +187,7 @@ fn main() {
         p.assets.push(Asset {
             id: "a1".into(), path: talk.clone(), name: "talk".into(), kind: AssetKind::Video,
             duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true,
+            credit: None,
             transcript: Some(ai_video_core::Transcript {
                 locale: "en-US".into(),
                 words: vec![
@@ -200,7 +202,7 @@ fn main() {
             id: "c1".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "a1".into(), source_in: 0.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
         });
         p.captions.enabled = true;
         p.style.caption = TextStyle {
@@ -229,34 +231,34 @@ fn main() {
     };
     p.assets.push(Asset {
         id: "talk".into(), path: talk, name: "talk".into(), kind: AssetKind::Video,
-        duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None,
+        duration: 15.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, transcript: None, credit: None,
     });
     p.assets.push(Asset {
         id: "outro".into(), path: outro, name: "outro".into(), kind: AssetKind::Video,
-        duration: 3.7, width: 1080, height: 1920, fps: 30.0, has_audio: true, transcript: None,
+        duration: 3.7, width: 1080, height: 1920, fps: 30.0, has_audio: true, transcript: None, credit: None,
     });
     p.assets.push(Asset {
         id: "music".into(), path: music, name: "music".into(), kind: AssetKind::Audio,
-        duration: 30.0, width: 0, height: 0, fps: 0.0, has_audio: true, transcript: None,
+        duration: 30.0, width: 0, height: 0, fps: 0.0, has_audio: true, transcript: None, credit: None,
     });
     p.tracks[0].clips.push(Clip {
         id: "c1".into(), start: 0, duration: 360,
         content: ClipContent::Media { asset: "talk".into(), source_in: 0.0, speed: 1.0, fit: Fit::BlurFit },
         transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-        transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(),
+        transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(),
     });
     p.tracks[0].clips.push(Clip {
         id: "c2".into(), start: 360, duration: 90,
         content: ClipContent::Media { asset: "outro".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fill },
         transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
         transition: Some(Transition { kind: TransitionKind::Crossfade, frames: 15 }),
-        motion: Motion::None, color: ColorAdjust::default(),
+        motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
     });
     p.tracks[3].clips.push(Clip {
         id: "m1".into(), start: 0, duration: 450,
         content: ClipContent::Media { asset: "music".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fill },
         transform: Transform::default(), volume: 1.0, fade_in: 15, fade_out: 30,
-        transition: None, motion: Motion::None, color: ColorAdjust::default(),
+        transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
     });
     let proj = Arc::new(p);
 

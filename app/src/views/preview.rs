@@ -5,42 +5,16 @@
 use crate::state::{AppState, Placement, PreviewDrag, format_tc};
 use crate::theme::{AiVideoTokens, icons, mono_medium, mono_style};
 use rune::{Color, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
 use ai_video_core::{AssetKind, Clip, ClipContent, EditCommand, Fit, Project, Rgba, Transform};
 
 pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     let proj = s.history.project();
     let ratio = (proj.canvas.width.max(1) as f32) / (proj.canvas.height.max(1) as f32);
 
-    // Build the canvas surface content.
-    let mut canvas_inner = el()
-        .key("preview-frame")
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK)
-        .clip_rounded(6.0)
-        .on_layout(|st: &mut AppState, [_, _, w, h]| st.preview_size = (w, h));
-
-    if let Some(composite) = &s.preview_composite {
-        // Headless AppSpec scenes draw a rich pre-composited frame + live styled text overlays
-        // so visual snapshots show exact typography, caption highlight, and selection gizmos.
-        canvas_inner = canvas_inner
-            .child(
-                el().absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .pixels_fit(composite, SurfaceFit::Fill),
-            )
-            .child(scene_overlays(s));
-    } else {
-        canvas_inner = canvas_inner.child(
-            el().key("preview-native-surface")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .native_surface(&s.preview_surface, SurfaceFit::Fit),
-        );
-    }
+    let mut canvas_inner = picture(s)
+        .on_layout(|st: &mut AppState, [_, _, w, h]| st.preview_size = (w, h))
+        .on_double_press(|st: &mut AppState, tx: &mut Tx| st.toggle_watching(tx));
 
     // Optional social safe-area guides (9:16 top/bottom/right platform chrome zones).
     if s.safe_areas {
@@ -112,6 +86,73 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         pane = pane.child(draft).child(super::h_rule("comment-rule", t));
     }
     pane.child(transport)
+}
+
+/// The video itself.
+fn picture(s: &AppState) -> El {
+    let frame = el().key("preview-frame").w_full().h_full().fill(Color::BLACK).clip_rounded(6.0);
+    let layer = el().absolute(0.0, 0.0).w_full().h_full();
+    match &s.preview_composite {
+        // Headless scenes have no player: a drawn picture with its titles over it.
+        Some(composite) => frame.child(layer.pixels_fit(composite, SurfaceFit::Fill)).child(scene_overlays(s)),
+        None => frame.child(layer.key("preview-native-surface").native_surface(&s.preview_surface, SurfaceFit::Fit)),
+    }
+}
+
+/// Only the video and a way to move through it, over the whole screen.
+pub fn watch(s: &AppState, k: &Kit) -> El {
+    let p = s.history.project();
+    let (fps, total) = (p.canvas.fps, p.duration());
+    let dim = Color::srgba(0xffffffb0);
+    let button = |key: &'static str, label: &'static str, i: &'static rune::Icon| {
+        row().key(key).role("button").label(label).size(34.0, 34.0).radius(17.0).center().hover(Color::srgba(0xffffff22)).child(icon(i, 14.0).color(Color::WHITE))
+    };
+    col()
+        .key("watch")
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK)
+        .child(
+            col().w_full().grow(1.0).min_h(0.0).center().child(
+                el().aspect_fit(p.canvas.width.max(1) as f32 / p.canvas.height.max(1) as f32)
+                    .w_full()
+                    .h_full()
+                    .child(picture(s).on_double_press(|st: &mut AppState, tx: &mut Tx| st.stop_watching(tx))),
+            ),
+        )
+        .child(
+            row()
+                .key("watch-bar")
+                .w_full()
+                .h(52.0)
+                .px(20.0)
+                .gap(14.0)
+                .center_y()
+                .child(
+                    button("watch-play", if s.playing { "Pause" } else { "Play" }, if s.playing { &icons::PAUSE } else { &icons::PLAY })
+                        .on_press(|st: &mut AppState| st.toggle_play()),
+                )
+                .child(text(format_tc(s.playhead, fps)).font(mono_medium(11.5)).color(Color::WHITE))
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        Slider::new("watch-seek", s.playhead as f32)
+                            .label("Position")
+                            .hide_label()
+                            .range(0.0..=(total - 1).max(1) as f32)
+                            .fill()
+                            .on_change(|st: &mut AppState, v: f32, _: bool| {
+                                st.pause();
+                                st.seek(v as i64);
+                            })
+                            .build(k),
+                    ),
+                )
+                .child(text(format_tc(total, fps)).font(mono_style(11.5)).color(dim))
+                .child(
+                    button("watch-close", "Leave full screen", &icons::CLOSE)
+                        .on_press(|st: &mut AppState, tx: &mut Tx| st.stop_watching(tx)),
+                ),
+        )
 }
 
 fn scene_overlays(s: &AppState) -> El {
@@ -382,6 +423,10 @@ fn handles(s: &AppState, t: AiVideoTokens) -> El {
 
 fn drag_clip(st: &mut AppState, id: &str, drag: Drag, scaling: bool, tx: &mut Tx) {
     match drag.phase {
+        Phase::Down if drag.clicks == 2 => {
+            st.preview_drag = None;
+            st.toggle_watching(tx);
+        }
         Phase::Down => {
             if st.selected_clips.first().map(String::as_str) != Some(id) {
                 st.select_clip(id.to_string(), false);
@@ -516,6 +561,14 @@ fn transport_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         right = right.child(super::comments::button(s, k, t));
     }
 
+    let full_btn = IconButton::new(&icons::FIT)
+        .label("Full screen (F)")
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|st: &mut AppState, tx: &mut Tx| st.toggle_watching(tx))
+        .build(k)
+        .key("transport-full-screen");
+
     row()
         .key("transport-bar")
         .w_full()
@@ -534,7 +587,7 @@ fn transport_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
                 .child(play_btn)
                 .child(step_fwd),
         )
-        .child(right.child(dims).child(safe_btn))
+        .child(right.child(dims).child(safe_btn).child(full_btn))
 }
 
 pub fn rgba_to_color(c: Rgba) -> Color {

@@ -7,9 +7,11 @@
 
 pub mod analysis;
 pub mod fonts;
+mod look;
 pub mod pace;
 pub mod render;
 pub mod speech;
+pub mod synth;
 
 pub use analysis::{MediaInfo, ThumbImage, load_image, probe, thumbnails, waveform};
 pub use fonts::{FontInfo, families, register_font};

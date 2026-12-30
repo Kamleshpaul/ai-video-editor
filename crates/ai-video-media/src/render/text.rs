@@ -199,7 +199,7 @@ impl TextRasterCache {
 
         let raster = self.get_or_rasterize(&key, text, None, style, out_w, out_h, None, 1.0, visible_chars)?;
         let (alpha, anim_scale, anim_dy_px) =
-            animation_params(style.animation, clip_frame, clip_duration, fade_in, fade_out, fps, out_w, out_h, true);
+            crate::look::text_entry(style.animation, clip_frame, clip_duration, fade_in, fade_out, fps, out_w, out_h, true);
         Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px))
     }
 
@@ -294,7 +294,7 @@ impl TextRasterCache {
         )?;
 
         let (alpha, anim_scale, anim_dy_px) =
-            animation_params(style.animation, age, duration, 0, 0, fps, out_w, out_h, false);
+            crate::look::text_entry(style.animation, age, duration, 0, 0, fps, out_w, out_h, false);
         Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px))
     }
 
@@ -340,81 +340,6 @@ impl TextRasterCache {
             }
         }
     }
-}
-
-/// Computes `(alpha, scale, dy_px_ci_up)` for entry/exit animations.
-#[allow(clippy::too_many_arguments)]
-fn animation_params(
-    anim: TextAnimation,
-    age: Frame,
-    duration: Frame,
-    fade_in: Frame,
-    fade_out: Frame,
-    fps: f64,
-    out_w: f64,
-    out_h: f64,
-    is_title: bool,
-) -> (f64, f64, f64) {
-    let scale_ref = out_w.min(out_h) / 1080.0;
-    let mut alpha = 1.0_f64;
-    let mut scale = 1.0_f64;
-    let mut dy = 0.0_f64;
-
-    let age_f = age.max(0) as f64;
-    match anim {
-        TextAnimation::None | TextAnimation::Typewriter => {}
-        TextAnimation::Fade => {
-            let len = (fps * 0.22).round().max(4.0);
-            let t = (age_f / len).clamp(0.0, 1.0);
-            alpha *= ease_out_cubic(t);
-        }
-        TextAnimation::Pop => {
-            // Quick spring overshoot completed in ~7 frames (< 8 frames at 30fps).
-            let len = (fps * 0.23).round().clamp(5.0, 7.0);
-            let t = (age_f / len).clamp(0.0, 1.0);
-            alpha *= (age_f / 2.5).clamp(0.0, 1.0);
-            // Damped spring overshoot: starts ~0.72, peaks ~1.07 around t=0.55, settles at 1.0.
-            if t < 1.0 {
-                let s = 1.0 - (-6.5 * t).exp() * (t * 7.2).cos();
-                scale = 0.72 + 0.28 * s;
-            }
-        }
-        TextAnimation::SlideUp => {
-            let len = (fps * 0.27).round().clamp(6.0, 10.0);
-            let t = (age_f / len).clamp(0.0, 1.0);
-            let e = ease_out_cubic(t);
-            alpha *= (age_f / (len * 0.65)).clamp(0.0, 1.0);
-            // Negative dy in CI y-up coordinates moves from lower position up to 0.
-            dy = -34.0 * scale_ref * (1.0 - e);
-        }
-    }
-
-    // Explicit clip fade_in override / multiplication.
-    if fade_in > 0 && age < fade_in {
-        alpha *= (age_f / fade_in as f64).clamp(0.0, 1.0);
-    }
-
-    // Brief end fade for titles (or explicit fade_out on any text).
-    let out_len = if fade_out > 0 {
-        fade_out as f64
-    } else if is_title && duration > 10 {
-        (fps * 0.16).round().clamp(4.0, 6.0)
-    } else {
-        0.0
-    };
-    if out_len > 0.0 {
-        let remaining = (duration - 1 - age).max(0) as f64;
-        if remaining < out_len {
-            alpha *= (remaining / out_len).clamp(0.0, 1.0);
-        }
-    }
-
-    (alpha.clamp(0.0, 1.0), scale.max(0.05), dy)
-}
-
-fn ease_out_cubic(t: f64) -> f64 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - u * u * u
 }
 
 fn place_raster(

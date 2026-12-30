@@ -86,7 +86,12 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
             s.renaming_project = false;
             return true;
         }
-        if s.comment_draft.take().is_some() {
+        if s.watching {
+            s.stop_watching(tx);
+            return true;
+        }
+        if s.comment_draft.is_some() {
+            s.toggle_comment(tx);
             return true;
         }
         if s.word_edit_target.is_some() {
@@ -155,7 +160,11 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                 true
             }
             "c" | "C" => {
-                s.start_comment(tx);
+                s.toggle_comment(tx);
+                true
+            }
+            "f" | "F" => {
+                s.toggle_watching(tx);
                 true
             }
             "b" | "B" => {

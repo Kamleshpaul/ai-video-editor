@@ -11,12 +11,12 @@ use crate::jobs::{
 use crate::surface;
 use crate::theme::aivideo_theme;
 use crate::toolhost::{self, AiVideoToolHost};
-use rune::{NativeSurface, Pixels, TextEdit, Waker};
+use rune::{NativeSurface, Pixels, TextEdit, Tx, Waker};
 use rune_kit::KitTheme;
 use ai_video_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
 use ai_video_core::{
     AssetKind, Clip, ClipContent, EditCommand, EditOutcome, Fit, Frame, History, Id, Project,
-    StylePack, TrackKind,
+    TrackKind,
 };
 use ai_video_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
 use std::collections::HashMap;
@@ -425,6 +425,10 @@ pub struct AppState {
     pub preview_size: (f32, f32),
     /// While set, edits are only shown in the preview: a slider or clip is still being dragged.
     pub trying: bool,
+    /// Only the video, over the whole screen.
+    pub watching: bool,
+    /// A comment put away before it was added.
+    pub comment_kept: String,
     /// The title in `caption_edit_cache` as the project has it, and the revision typing it made.
     title_synced: String,
     title_revision: Option<u64>,
@@ -463,7 +467,6 @@ pub struct AppState {
     pub active_tool_ids: HashMap<String, u64>,
 
     // Inspector helpers
-    pub style_presets: Vec<StylePack>,
     pub fonts: Vec<FontInfo>,
     pub font_search: TextEdit,
     pub font_picker_open: bool,
@@ -505,7 +508,6 @@ impl AppState {
     pub fn new(pending_open_paths: Vec<PathBuf>) -> Self {
         let project = Project::default();
         let name = project.name.clone();
-        let style_presets = std::panic::catch_unwind(StylePack::presets).unwrap_or_default();
         let (_, recent_projects) = load_recent_projects();
         Self {
             theme: aivideo_theme(),
@@ -553,6 +555,8 @@ impl AppState {
             preview_drag: None,
             preview_size: (300.0, 533.0),
             trying: false,
+            watching: false,
+            comment_kept: String::new(),
             title_synced: String::new(),
             title_revision: None,
             questions: Vec::new(),
@@ -581,7 +585,6 @@ impl AppState {
             attachments: Vec::new(),
             active_tool_ids: HashMap::new(),
 
-            style_presets,
             fonts: Vec::new(),
             font_search: TextEdit::new(""),
             font_picker_open: false,
@@ -906,6 +909,21 @@ impl AppState {
     pub fn step_frames(&mut self, delta: Frame) {
         self.pause();
         self.seek(self.playhead + delta);
+    }
+
+    pub fn toggle_watching(&mut self, tx: &mut Tx) {
+        if self.watching {
+            self.stop_watching(tx);
+        } else if self.history.project().duration() > 0 {
+            self.watching = true;
+            tx.set_full_screen(true);
+        }
+    }
+
+    pub fn stop_watching(&mut self, tx: &mut Tx) {
+        if std::mem::take(&mut self.watching) {
+            tx.set_full_screen(false);
+        }
     }
 
     pub fn toggle_play(&mut self) {
@@ -1668,6 +1686,9 @@ impl AppState {
                 }
                 Err(e) => self.push_toast(format!("Couldn't save project: {e}"), true),
             },
+            JobEvent::SoundMade { path, seconds, credit, about, reply_tx } => {
+                crate::toolhost::sound_made(self, &path, seconds, credit, about, &reply_tx);
+            }
             JobEvent::ProjectLoaded { path, result } => match result {
                 Ok(loaded) => {
                     self.remember_chat(&path, loaded.chat);
@@ -1798,6 +1819,10 @@ fn humanize_tool_name(name: &str) -> String {
         "list_fonts" => "Searched fonts".into(),
         "view_frame" => "Reviewed frame".into(),
         "ask_user" => "Asked you".into(),
+        "make_sound" => "Made a sound".into(),
+        "search_sounds" => "Searched for free sounds".into(),
+        "download_sound" => "Downloaded a sound".into(),
+        "listen" => "Checked the sound".into(),
         "view_asset" => "Inspected clip".into(),
         "view_reference" => "Checked reference".into(),
         "transcribe" => "Transcribed audio".into(),

@@ -6,10 +6,11 @@
 //! the UI thread with `catch_unwind`.
 
 use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
+use crate::sounds;
 use crate::state::AppState;
 use ai_video_agent::{ToolContent, ToolHost, ToolReply};
-use ai_video_core::{AssetKind, EditCommand, StylePack, captions};
-use ai_video_media::CancelToken;
+use ai_video_core::{AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
+use ai_video_media::{CancelToken, MediaInfo, synth};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -77,6 +78,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                             "title_font": p.title.font,
                             "accent": p.accent.hex(),
                             "transition": p.transition,
+                            "black_and_white": p.grade.saturation < -0.7,
                         })
                     })
                     .collect();
@@ -268,6 +270,10 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                 let _ = reply_tx.send(reply);
             });
         }
+        "make_sound" => tool_make_sound(state, &args, reply_tx),
+        "search_sounds" => tool_search_sounds(&args, reply_tx),
+        "download_sound" => tool_download_sound(state, &args, reply_tx),
+        "listen" => tool_listen(state, &args, reply_tx),
         "ask_user" => {
             let reply = if state.unattended {
                 ToolReply::text("Nobody is there to answer. Use your best judgement and carry on.")
@@ -303,47 +309,74 @@ fn tool_get_project(state: &AppState) -> ToolReply {
                 .clips
                 .iter()
                 .map(|c| {
-                    json!({
+                    let mut clip = json!({
                         "id": c.id,
                         "start": c.start,
                         "duration": c.duration,
-                        "start_s": (c.start as f64) / fps,
-                        "end_s": (c.end() as f64) / fps,
-                        "content": c.content,
-                        "volume": c.volume,
-                        "motion": c.motion,
-                        "transition": c.transition,
-                        "transform": c.transform,
-                        "color": c.color,
-                    })
+                        "start_s": hundredths((c.start as f64) / fps),
+                        "end_s": hundredths((c.end() as f64) / fps),
+                        "content": match &c.content {
+                            // Every title carries its whole style; what differs from the project's is what matters.
+                            ClipContent::Text { text, style } => json!({
+                                "type": "text", "text": text, "style": changed(style, &p.style.title),
+                            }),
+                            media => json!(media),
+                        },
+                    });
+                    if c.volume != 1.0 {
+                        clip["volume"] = json!(c.volume);
+                    }
+                    for (key, frames) in [("fade_in", c.fade_in), ("fade_out", c.fade_out)] {
+                        if frames != 0 {
+                            clip[key] = json!(frames);
+                        }
+                    }
+                    if c.motion != Motion::None {
+                        clip["motion"] = json!(c.motion);
+                    }
+                    if let Some(tr) = &c.transition {
+                        clip["transition"] = json!(tr);
+                    }
+                    if !c.effects.is_empty() {
+                        clip["effects"] = json!(c.effects);
+                    }
+                    for (key, value) in [("transform", changed(&c.transform, &Transform::default())), ("color", changed(&c.color, &ColorAdjust::default()))] {
+                        if value.as_object().is_some_and(|o| !o.is_empty()) {
+                            clip[key] = value;
+                        }
+                    }
+                    clip
                 })
                 .collect();
-            json!({
-                "id": t.id,
-                "name": t.name,
-                "kind": t.kind,
-                "muted": t.muted,
-                "hidden": t.hidden,
-                "locked": t.locked,
-                "clips": clips,
-            })
+            let mut track = json!({ "id": t.id, "name": t.name, "kind": t.kind, "clips": clips });
+            for (key, on) in [("muted", t.muted), ("hidden", t.hidden), ("locked", t.locked)] {
+                if on {
+                    track[key] = json!(true);
+                }
+            }
+            track
         })
         .collect();
     let assets: Vec<Value> = p
         .assets
         .iter()
         .map(|a| {
-            json!({
-                "id": a.id,
-                "name": a.name,
-                "kind": a.kind,
-                "duration": a.duration,
-                "width": a.width,
-                "height": a.height,
-                "fps": a.fps,
-                "has_audio": a.has_audio,
-                "has_transcript": a.transcript.is_some(),
-            })
+            let mut asset = json!({ "id": a.id, "name": a.name, "kind": a.kind });
+            if a.kind != AssetKind::Image {
+                asset["duration"] = json!(hundredths(a.duration));
+                asset["has_transcript"] = json!(a.transcript.is_some());
+            }
+            if a.kind != AssetKind::Audio {
+                asset["size"] = json!([a.width, a.height]);
+            }
+            if a.kind == AssetKind::Video {
+                asset["fps"] = json!(hundredths(a.fps));
+                asset["has_audio"] = json!(a.has_audio);
+            }
+            if let Some(credit) = &a.credit {
+                asset["credit"] = json!(credit);
+            }
+            asset
         })
         .collect();
     let summary = json!({
@@ -364,7 +397,169 @@ fn tool_get_project(state: &AppState) -> ToolReply {
         })).collect::<Vec<_>>(),
         "undo_label": state.history.undo_label(),
     });
-    ToolReply::text(serde_json::to_string_pretty(&summary).unwrap_or_default())
+    // Agents cut off long replies, so nothing here is padding.
+    ToolReply::text(serde_json::to_string(&summary).unwrap_or_default())
+}
+
+fn hundredths(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// The fields of `value` that aren't as in `usual`.
+fn changed<T: serde::Serialize>(value: &T, usual: &T) -> Value {
+    let (Ok(Value::Object(mut value)), Ok(usual)) = (serde_json::to_value(value), serde_json::to_value(usual)) else {
+        return Value::Null;
+    };
+    value.retain(|key, v| usual.get(key) != Some(v));
+    Value::Object(value)
+}
+
+fn tool_make_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
+    let (kind, name) = (text("kind"), text("name"));
+    let seconds = args.get("seconds").and_then(Value::as_f64).map(|s| s as f32);
+    let variation = args.get("variation").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let Some(sender) = state.jobs_sender() else {
+        let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
+        return;
+    };
+    let music_len = seconds.unwrap_or(state.history.project().seconds(state.history.project().duration()) as f32);
+    let folder = sounds_folder(state);
+    thread::spawn(move || {
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
+            let (sound, file) = if kind == "music" {
+                let sound = synth::music(&name, music_len, variation + 1).map_err(|e| e.to_string())?;
+                (sound, format!("{name} music {music_len:.1}s {}", variation + 1))
+            } else {
+                (synth::effect(&name, seconds).map_err(|e| e.to_string())?, seconds.map_or(name.clone(), |s| format!("{name} {s:.2}s")))
+            };
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            let path = folder.join(format!("{file}.wav"));
+            sound.write_wav(&path).map_err(|e| e.to_string())?;
+            Ok((path, sound.seconds(), sound.bpm, sound.beats))
+        }))
+        .unwrap_or_else(|e| Err(format!("make_sound failed: {}", panic_message(e))));
+        match made {
+            Err(why) => {
+                let _ = reply_tx.send(ToolReply::error(why));
+            }
+            Ok((path, seconds, bpm, beats)) => {
+                let mut about = json!({ "seconds": hundredths(seconds) });
+                if let Some(bpm) = bpm {
+                    about["bpm"] = json!(bpm.round());
+                    about["beats"] = json!(beats.iter().map(|b| hundredths(*b)).collect::<Vec<_>>());
+                }
+                sender.send(JobEvent::SoundMade { path, seconds, credit: None, about, reply_tx });
+            }
+        }
+    });
+}
+
+/// Puts a made sound in the library, or finds it there from before.
+pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Option<String>, mut about: Value, reply_tx: &Sender<ToolReply>) {
+    let there = state.history.project().assets.iter().find(|a| a.path == path).map(|a| a.id.clone());
+    let asset = there.map(Ok).unwrap_or_else(|| {
+        let info = MediaInfo { kind: AssetKind::Audio, duration: seconds, width: 0, height: 0, fps: 0.0, has_audio: true };
+        let mut asset = info.into_asset(path);
+        asset.credit = credit;
+        let label = format!("Add {}", asset.name);
+        let out = state.apply_edit_from_agent(&label, &[EditCommand::AddAsset { asset }])?;
+        let id = out.first().and_then(|o| o.created.first()).cloned().ok_or("The sound couldn't be added.")?;
+        if let Some(sender) = state.jobs_sender() {
+            crate::jobs::spawn_asset_analysis(sender, id.clone(), path.to_path_buf(), false, true, seconds, 4);
+        }
+        Ok::<_, String>(id)
+    });
+    let _ = reply_tx.send(match asset {
+        Ok(id) => {
+            about["asset"] = json!(id);
+            ToolReply::text(about.to_string())
+        }
+        Err(why) => ToolReply::error(why),
+    });
+}
+
+/// Beside the project, so sounds go along when the folder is moved.
+fn sounds_folder(state: &AppState) -> std::path::PathBuf {
+    state.project_path.as_deref().and_then(Path::parent).map_or_else(crate::jobs::support_dir, Path::to_path_buf).join("Sounds")
+}
+
+fn tool_search_sounds(args: &Value, reply_tx: Sender<ToolReply>) {
+    let query = args.get("query").and_then(Value::as_str).unwrap_or("").to_string();
+    let want = if args.get("kind").and_then(Value::as_str) == Some("music") { sounds::Want::Music } else { sounds::Want::Effect };
+    let longest = args.get("max_seconds").and_then(Value::as_f64);
+    thread::spawn(move || {
+        let _ = reply_tx.send(match sounds::search(&query, want, longest) {
+            Ok(found) => ToolReply::text(found.to_string()),
+            Err(why) => ToolReply::error(why),
+        });
+    });
+}
+
+fn tool_download_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let id = args.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let Some(sender) = state.jobs_sender() else {
+        let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
+        return;
+    };
+    let folder = sounds_folder(state);
+    thread::spawn(move || {
+        let got = std::panic::catch_unwind(|| {
+            let (path, sound) = sounds::download(&id, &folder)?;
+            match ai_video_media::probe(&path) {
+                Ok(info) if info.has_audio => Ok((path, sound, info.duration)),
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                    Err(format!("\"{}\" isn't a sound that can be played. Try another result.", sound.title))
+                }
+            }
+        })
+        .unwrap_or_else(|e| Err(format!("download_sound failed: {}", panic_message(e))));
+        match got {
+            Err(why) => {
+                let _ = reply_tx.send(ToolReply::error(why));
+            }
+            Ok((path, sound, seconds)) => {
+                let credit = sound.credit();
+                let mut about = json!({ "seconds": hundredths(seconds), "title": sound.title, "license": sound.license });
+                if let Some(credit) = &credit {
+                    about["credit"] = json!(credit);
+                }
+                sender.send(JobEvent::SoundMade { path, seconds, credit, about, reply_tx });
+            }
+        }
+    });
+}
+
+fn tool_listen(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let id = args.get("asset").and_then(Value::as_str).unwrap_or("");
+    let Some(asset) = state.history.project().asset(id).cloned() else {
+        let _ = reply_tx.send(ToolReply::error(format!("Unknown asset '{id}'")));
+        return;
+    };
+    thread::spawn(move || {
+        const RATE: u32 = 100;
+        let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ai_video_media::waveform(&asset.path, RATE) {
+            Err(e) => ToolReply::error(e.to_string()),
+            Ok(peaks) if peaks.iter().all(|p| *p < 0.002) => ToolReply::text(format!("{} has no sound in it.", asset.name)),
+            Ok(peaks) => {
+                let heard = synth::listen(&peaks, RATE);
+                let mut about = json!({
+                    "name": asset.name,
+                    "seconds": hundredths(asset.duration),
+                    "sound_from_to": [hundredths(heard.sounding.0), hundredths(heard.sounding.1)],
+                    "peak_level_in_equal_parts": heard.levels.iter().map(|l| hundredths(f64::from(*l))).collect::<Vec<_>>(),
+                });
+                if let Some(bpm) = heard.bpm {
+                    about["bpm"] = json!(bpm.round());
+                    about["beats"] = json!(heard.beats.iter().take(400).map(|b| hundredths(*b)).collect::<Vec<_>>());
+                }
+                ToolReply::text(about.to_string())
+            }
+        }))
+        .unwrap_or_else(|e| ToolReply::error(format!("listen failed: {}", panic_message(e))));
+        let _ = reply_tx.send(reply);
+    });
 }
 
 fn tool_get_transcript(state: &AppState, args: &Value) -> ToolReply {

@@ -59,6 +59,10 @@ pub enum TextAnimation {
     Pop,
     SlideUp,
     Typewriter,
+    /// Falls in from above and bounces.
+    Bounce,
+    /// Slams down from very large.
+    Zoom,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
