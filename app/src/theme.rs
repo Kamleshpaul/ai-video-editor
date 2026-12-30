@@ -343,6 +343,12 @@ pub mod icons {
         body: r#"<path d="M4 3V8.2A4 4 0 0 0 12 8.2V3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M2.8 5.5H5.2M10.8 5.5H13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
     };
 
+    pub static CHEVRON_RIGHT: Icon = Icon {
+        name: "t3video-chevron-right",
+        view: 16.0,
+        body: r#"<path d="M6.2 3.8L10.4 8L6.2 12.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+
     pub static CHEVRON_DOWN: Icon = Icon {
         name: "t3video-chevron-down",
         view: 16.0,

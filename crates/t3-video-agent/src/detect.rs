@@ -115,6 +115,8 @@ pub struct AgentModel {
     pub efforts: Vec<AgentEffort>,
     /// An earlier version, shown after "Show more".
     pub older: bool,
+    /// Whose models these are, for an agent that offers several: "OpenCode Go".
+    pub group: Option<String>,
 }
 
 impl AgentModel {
@@ -301,6 +303,7 @@ pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
                 .map(|e| AgentEffort { id: e.into(), model: None })
                 .collect(),
             older: m["overflow"].as_bool().unwrap_or(false),
+            group: None,
         };
         if Some(id) == default { models.insert(0, model) } else { models.push(model) }
     }
@@ -508,16 +511,54 @@ pub(crate) fn parse_model_lines(raw: &str) -> Vec<AgentModel> {
         if id.is_empty() || id.contains(':') {
             continue;
         }
-        let readable = if label.is_empty() { humanize_model_id(id) } else { label.to_string() };
-        if !models.iter().any(|m: &AgentModel| m.id == id) {
-            models.push(AgentModel::new(id, readable));
+        if models.iter().any(|m: &AgentModel| m.id == id) {
+            continue;
         }
+        let (provider, name) = id.split_once('/').map_or((None, id), |(p, name)| (Some(p), name));
+        let label = if label.is_empty() { readable_name(name) } else { label.to_string() };
+        models.push(AgentModel { group: provider.map(provider_name), ..AgentModel::new(id, label) });
     }
     models
 }
 
-fn humanize_model_id(id: &str) -> String {
-    id.replace('/', " / ")
+fn provider_name(id: &str) -> String {
+    match id {
+        "opencode" => "OpenCode Zen".into(),
+        "opencode-go" => "OpenCode Go".into(),
+        "openrouter" => "OpenRouter".into(),
+        "github-copilot" => "GitHub Copilot".into(),
+        _ => readable_name(id),
+    }
+}
+
+/// "claude-haiku-5-5" as people write it: "Claude Haiku 5.5".
+fn readable_name(id: &str) -> String {
+    let is_number = |w: &str| w.len() <= 2 && w.bytes().all(|b| b.is_ascii_digit());
+    let mut out = String::new();
+    let mut after_number = false;
+    for word in id.split(['-', '/', '_']).filter(|w| !w.is_empty()) {
+        let number = is_number(word);
+        if !out.is_empty() {
+            out.push(if number && after_number { '.' } else { ' ' });
+        }
+        after_number = number;
+        match word {
+            "gpt" | "glm" | "vl" | "ai" | "xai" => out.push_str(&word.to_uppercase()),
+            "deepseek" => out.push_str("DeepSeek"),
+            "minimax" => out.push_str("MiniMax"),
+            "mimo" => out.push_str("MiMo"),
+            "longcat" => out.push_str("LongCat"),
+            "openai" => out.push_str("OpenAI"),
+            // A version keeps its small v: "V4.1" isn't how it's written.
+            _ if word.starts_with('v') && word[1..].starts_with(|c: char| c.is_ascii_digit()) => out.push_str(word),
+            _ => {
+                let mut letters = word.chars();
+                out.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+                out.push_str(letters.as_str());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -540,7 +581,12 @@ opencode-go/claude-haiku-5-5
         let models = parse_model_lines(sample);
         assert_eq!(models.len(), 3);
         assert_eq!(models[0].id, "opencode-go/claude-haiku-5-5");
-        assert_eq!(models[0].label, "opencode-go / claude-haiku-5-5");
+        assert_eq!(models[0].label, "Claude Haiku 5.5");
+        assert_eq!(models[0].group.as_deref(), Some("OpenCode Go"));
+        assert_eq!(models[1].label, "DeepSeek v4.1 Flash");
+        assert_eq!(models[2].group, None);
+        assert_eq!(readable_name("gpt-6-luna"), "GPT 6 Luna");
+        assert_eq!(readable_name("nemotron-3.5-super-vl-free"), "Nemotron 3.5 Super VL Free");
         assert_eq!(models[2].id, "gemini-2.5-pro");
         assert_eq!(models[2].label, "Gemini 2.5 Pro");
     }

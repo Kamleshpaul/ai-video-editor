@@ -1,12 +1,12 @@
 //! The model picker: one list, grouped by AI app. The model in use opens up to show how hard it
 //! thinks, so model, version and effort are read in one place.
 
-use crate::ai::PickerRow;
+use crate::ai::{PickerGroup, PickerRow};
 use crate::state::AppState;
 use crate::theme::{T3VideoTokens, brands, icons, mono_style};
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner, TextInput};
-use t3_video_agent::{AgentInfo, AgentKind};
+use t3_video_agent::AgentKind;
 
 pub const SEARCH_KEY: &str = "model-search";
 const LABEL: TextStyle = TextStyle::new(13.0, 450.0);
@@ -78,30 +78,30 @@ pub fn trigger(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) 
 }
 
 fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
-    let (rows, more) = s.picker_rows();
+    let (groups, more) = s.picker_groups();
     let mut list = col()
         .key("picker-models")
         .w_full()
-        .max_h(380.0)
+        .max_h(420.0)
         .px(8.0)
         .pb(8.0)
         .gap(2.0)
         .scroll(ScrollSpec { stick_bottom: false });
-    if rows.is_empty() {
+    if groups.is_empty() {
         let note = if s.detecting_agents { "Looking for your models…" } else { "No model matches that." };
         list = list.child(text(note).font(k.ty.ui_compact).color(t.text_muted).px(8.0).py(12.0));
     }
-    let mut section = None;
-    for (i, item) in rows.iter().enumerate() {
-        if section != Some(item.agent.kind) {
-            section = Some(item.agent.kind);
-            list = list.child(section_header(item.agent, t));
+    let mut index = 0;
+    for group in &groups {
+        list = list.child(group_header(group, k, t));
+        for item in &group.rows {
+            list = list.child(if s.is_current(*item) {
+                current_model(s, index, *item, t)
+            } else {
+                model_row(index, *item, k, t)
+            });
+            index += 1;
         }
-        list = list.child(if s.is_current(*item) {
-            current_model(s, i, *item, t)
-        } else {
-            model_row(i, *item, k, t)
-        });
     }
 
     let link = |key: &'static str, label: &'static str| {
@@ -159,23 +159,42 @@ fn menu(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
 }
 
 /// "Claude Code 2.1.358 … Claude Pro": whose models follow, and which account pays for them.
-fn section_header(agent: &AgentInfo, t: T3VideoTokens) -> El {
+/// A long group folds when its header is pressed.
+fn group_header(group: &PickerGroup<'_>, k: &Kit, t: T3VideoTokens) -> El {
+    let agent = group.agent;
     let version = agent.version.as_deref().and_then(|v| v.split_whitespace().find(|w| w.contains('.')));
+    // A provider's own name doesn't say which app it comes through.
+    let about = match version {
+        Some(version) if group.name.starts_with(agent.label) => version.to_string(),
+        _ if group.name != agent.label => format!("in {}", agent.label),
+        _ => String::new(),
+    };
     let mut header = row()
         .w_full()
-        .h(34.0)
-        .pt(6.0)
+        .h(32.0)
+        .mt(4.0)
         .px(8.0)
         .gap(6.0)
+        .radius(7.0)
         .center_y()
         .child(brand(agent.kind, 13.0, t))
-        .child(text(agent.label).font(TextStyle::new(11.5, 550.0)).color(t.text_secondary));
-    if let Some(version) = version {
-        header = header.child(text(version.to_string()).font(SMALL).color(t.text_muted));
-    }
-    header = header.child(el().grow(1.0));
+        .child(text(group.name.to_string()).font(TextStyle::new(11.5, 550.0)).color(t.text_secondary))
+        .child(text(about).font(SMALL).color(t.text_muted))
+        .child(el().grow(1.0));
     if let Some(plan) = &agent.plan {
         header = header.child(text(plan.clone()).font(SMALL).color(t.text_muted));
+    }
+    if group.foldable {
+        let (kind, name) = (agent.kind, group.name.to_string());
+        let arrow = if group.open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+        header = header
+            .key(format!("picker-group-{}", group.name))
+            .role("button")
+            .label(format!("{} {}, {} models", if group.open { "Hide" } else { "Show" }, group.name, group.count))
+            .hover(k.c.hover)
+            .on_press(move |st: &mut AppState| st.fold_group(kind, &name))
+            .child(text(group.count.to_string()).font(SMALL).color(t.text_muted))
+            .child(icon(arrow, 11.0).color(t.text_muted));
     }
     header
 }

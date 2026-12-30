@@ -25,6 +25,22 @@ pub struct Settings {
 pub struct Picker {
     pub search: TextEdit,
     pub show_older: bool,
+    /// Long groups that are folded away.
+    pub folded: Vec<(AgentKind, String)>,
+}
+
+/// More models than this and a group can be folded.
+const LONG_GROUP: usize = 6;
+
+/// One agent's models, or those of one provider inside it.
+pub struct PickerGroup<'a> {
+    pub agent: &'a AgentInfo,
+    pub name: &'a str,
+    pub count: usize,
+    pub foldable: bool,
+    pub open: bool,
+    /// Empty while folded.
+    pub rows: Vec<PickerRow<'a>>,
 }
 
 /// One line of the model list. `model` is None for an agent that doesn't say what it offers.
@@ -34,7 +50,11 @@ pub struct PickerRow<'a> {
     pub model: Option<&'a AgentModel>,
 }
 
-impl PickerRow<'_> {
+impl<'a> PickerRow<'a> {
+    pub fn group(&self) -> &'a str {
+        self.model.and_then(|m| m.group.as_deref()).unwrap_or(self.agent.label)
+    }
+
     pub fn model_id(&self) -> Option<String> {
         self.model.map(|m| m.id.clone())
     }
@@ -89,6 +109,11 @@ impl AppState {
             self.settings.model = self.current_agent().and_then(|a| a.models.first()).map(|m| m.id.clone());
         }
         self.settle_effort();
+        if self.agent_picker_open {
+            let search = std::mem::take(&mut self.picker.search);
+            self.open_picker();
+            self.picker.search = search;
+        }
     }
 
     /// Keeps the effort if the model has it, else falls back to the model's own middle setting.
@@ -137,13 +162,36 @@ impl AppState {
     pub fn open_picker(&mut self) {
         self.picker = Picker::default();
         self.agent_picker_open = true;
+        // Only the group in use starts open; it stays as it is while choosing.
+        let folded = self
+            .picker_groups()
+            .0
+            .iter()
+            .filter(|g| g.foldable && !g.rows.iter().any(|r| self.is_current(*r)))
+            .map(|g| (g.agent.kind, g.name.to_string()))
+            .collect();
+        self.picker.folded = folded;
     }
 
-    /// What the picker lists, agent by agent, and whether older models are left out.
+    pub fn fold_group(&mut self, kind: AgentKind, name: &str) {
+        let folded = &mut self.picker.folded;
+        match folded.iter().position(|(k, n)| *k == kind && n == name) {
+            Some(i) => drop(folded.remove(i)),
+            None => folded.push((kind, name.to_string())),
+        }
+    }
+
+    /// The rows that show, in order: what ⌘1 to ⌘9 choose from.
     pub fn picker_rows(&self) -> (Vec<PickerRow<'_>>, bool) {
+        let (groups, hidden) = self.picker_groups();
+        (groups.into_iter().flat_map(|g| g.rows).collect(), hidden)
+    }
+
+    /// What the picker lists, group by group, and whether older models are left out.
+    pub fn picker_groups(&self) -> (Vec<PickerGroup<'_>>, bool) {
         let words = self.picker.search.text.to_lowercase();
         let words: Vec<&str> = words.split_whitespace().collect();
-        let mut rows = Vec::new();
+        let mut groups: Vec<PickerGroup> = Vec::new();
         let mut hidden = false;
         for agent in self.detected_agents.iter().filter(|a| a.ready()) {
             let models = agent.models.iter().map(Some).chain(agent.models.is_empty().then_some(None));
@@ -156,15 +204,37 @@ impl AppState {
                     }
                 } else {
                     let id = model.map_or("", |m| m.id.as_str());
-                    let haystack = format!("{} {} {id}", row.label(), agent.label).to_lowercase();
+                    let haystack = format!("{} {} {id}", row.label(), row.group()).to_lowercase();
                     if !words.iter().all(|w| haystack.contains(w)) {
                         continue;
                     }
                 }
-                rows.push(row);
+                let name = row.group();
+                match groups.iter_mut().find(|g| g.agent.kind == agent.kind && g.name == name) {
+                    Some(group) => group.rows.push(row),
+                    None => groups.push(PickerGroup {
+                        agent,
+                        name,
+                        count: 0,
+                        foldable: false,
+                        open: true,
+                        rows: vec![row],
+                    }),
+                }
             }
         }
-        (rows, hidden)
+        for group in &mut groups {
+            group.count = group.rows.len();
+            // Searching shows every match.
+            group.foldable = words.is_empty()
+                && group.rows.iter().filter(|r| r.model.is_some_and(|m| !m.older)).count() > LONG_GROUP;
+            group.open = !group.foldable
+                || !self.picker.folded.iter().any(|(k, n)| *k == group.agent.kind && n == group.name);
+            if !group.open {
+                group.rows.clear();
+            }
+        }
+        (groups, hidden)
     }
 
     pub fn is_current(&self, row: PickerRow<'_>) -> bool {

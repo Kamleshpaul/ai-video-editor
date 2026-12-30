@@ -177,24 +177,24 @@ fn agent_event_stream_updates_thread_and_tool_rows() {
 }
 
 #[test]
-fn export_sheet_state_and_presets() {
+fn export_window_sets_quality_and_never_overwrites() {
     let mut rt = test_runtime(scenes::populate_rich_project);
-    rt.frame(0.016);
-
     rt.state.export.open = true;
-    rt.state
-        .export
-        .apply_preset(crate::state::ExportPreset::TikTok);
-    assert_eq!(rt.state.export.short_side, 1080);
-    assert_eq!(rt.state.export.fps, 30);
-    assert!(
-        rt.state
-            .export
-            .full_output_path()
-            .to_string_lossy()
-            .ends_with(".mp4")
-    );
-    rt.frame(0.032);
+    rt.frame(0.016);
+    rt.click("export-quality-2160");
+    assert_eq!(rt.state.export.short_side, 2160);
+    rt.click("export-more");
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("export-fps")));
+
+    let dir = temp_dir("export");
+    rt.state.export.folder = dir.clone();
+    rt.state.export.filename = rune::TextEdit::new("My reel");
+    assert_eq!(rt.state.export.free_output_path(), dir.join("My reel.mp4"));
+    std::fs::write(dir.join("My reel.mp4"), "first").unwrap();
+    std::fs::write(dir.join("My reel 2.mp4"), "second").unwrap();
+    assert_eq!(rt.state.export.free_output_path(), dir.join("My reel 3.mp4"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
@@ -779,6 +779,32 @@ fn picker_lists_searches_and_takes_shortcuts() {
     assert_eq!(labels(&rt.state), ["Opus 5.5"]);
     rt.state.picker.search = rune::TextEdit::new("helium");
     assert_eq!(labels(&rt.state), ["Gemini Helium"]);
+}
+
+#[test]
+fn long_groups_fold_and_the_one_in_use_starts_open() {
+    let mut rt = test_runtime(scenes::SCENES.iter().find(|(n, _)| *n == "model-picker").unwrap().1);
+    rt.frame(0.016);
+    let open = |s: &AppState| -> Vec<(String, usize, bool)> {
+        s.picker_groups().0.iter().map(|g| (g.name.to_string(), g.count, g.open)).collect()
+    };
+    let go = |open| ("OpenCode Go".to_string(), 34, open);
+    assert!(open(&rt.state).contains(&go(false)));
+    assert!(open(&rt.state).contains(&("Claude Code".to_string(), 4, true)));
+    rt.click("picker-group-OpenCode Go");
+    rt.frame(0.016);
+    assert!(open(&rt.state).contains(&go(true)));
+
+    // Choosing elsewhere doesn't fold the list under the pointer; opening the picker again does.
+    rt.state.choose_model(t3_video_agent::AgentKind::OpenCode, Some("OpenCode Zen/3".into()));
+    assert!(open(&rt.state).contains(&go(true)));
+    rt.state.open_picker();
+    assert!(open(&rt.state).contains(&go(false)));
+    assert!(open(&rt.state).contains(&("OpenCode Zen".to_string(), 9, true)));
+
+    // A search looks inside folded groups.
+    rt.state.picker.search = rune::TextEdit::new("go model 34");
+    assert_eq!(rt.state.picker_rows().0.len(), 1);
 }
 
 #[test]

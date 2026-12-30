@@ -1,13 +1,12 @@
-//! Export sheet modal dialog: platform presets (Instagram Reels, TikTok, YouTube Shorts, Custom),
-//! name & folder, quality (720p/1080p/4K), fps, H.264/HEVC, progress with cancel, and completion
-//! actions ("Show in Finder", "Copy file").
+//! The export window: what comes out and where it goes, progress, then what to do with the file.
 
-use crate::state::{AppState, ExportPhase, ExportPreset};
+use crate::state::{AppState, ExportPhase, format_secs};
 use crate::theme::{T3VideoTokens, icons, mono_style};
-use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Progress, TextInput,
 };
+use std::path::Path;
 use t3_video_media::ExportCodec;
 
 pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
@@ -15,7 +14,6 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
         return;
     }
 
-    let proj = s.history.project();
     let title = match s.export.phase {
         ExportPhase::Configure => "Export video",
         ExportPhase::Running => "Exporting…",
@@ -24,174 +22,15 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
 
     let body = match s.export.phase {
         ExportPhase::Configure => {
-            let presets = export_pills(
-                "export-presets",
-                &["Reels", "TikTok", "Shorts", "Custom"],
-                s.export.preset.index(),
-                k,
-                t,
-                |st, i| st.export.apply_preset(ExportPreset::from_index(i)),
-            );
-
-            let q_idx = match s.export.short_side {
-                720 => 0,
-                2160 => 2,
-                _ => 1,
-            };
-            let quality = export_pills(
-                "export-quality",
-                &["720p", "1080p", "4K"],
-                q_idx,
-                k,
-                t,
-                |st, i| {
-                    st.export.short_side = match i {
-                        0 => 720,
-                        2 => 2160,
-                        _ => 1080,
-                    };
-                    st.export.preset = ExportPreset::Custom;
-                },
-            );
-
-            let fps_idx = match s.export.fps {
-                24 => 0,
-                60 => 2,
-                _ => 1,
-            };
-            let fps = export_pills(
-                "export-fps",
-                &["24 fps", "30 fps", "60 fps"],
-                fps_idx,
-                k,
-                t,
-                |st, i| {
-                    st.export.fps = match i {
-                        0 => 24,
-                        2 => 60,
-                        _ => 30,
-                    };
-                    st.export.preset = ExportPreset::Custom;
-                },
-            );
-
-            let codec_idx = match s.export.codec {
-                ExportCodec::H264 => 0,
-                ExportCodec::Hevc => 1,
-            };
-            let codec = export_pills(
-                "export-codec",
-                &["H.264", "HEVC"],
-                codec_idx,
-                k,
-                t,
-                |st, i| {
-                    st.export.codec = if i == 1 {
-                        ExportCodec::Hevc
-                    } else {
-                        ExportCodec::H264
-                    };
-                    st.export.preset = ExportPreset::Custom;
-                },
-            );
-
-            let folder_display = s.export.folder.display().to_string();
-
             let mut form = col()
                 .w_full()
-                .px(2.0)
-                .pb(4.0)
-                .gap(12.0)
-                .child(field_row("Preset", presets, k, t))
-                .child(
-                    field_row(
-                        "File name",
-                        TextInput::new(&s.export.filename)
-                            .on_edit(|st: &mut AppState| &mut st.export.filename)
-                            .build(k)
-                            .w_full()
-                            .key("export-filename"),
-                        k,
-                        t,
-                    ),
-                )
-                .child(
-                    field_row(
-                        "Folder",
-                        row()
-                            .w_full()
-                            .gap(6.0)
-                            .center_y()
-                            .child(
-                                row()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .h(30.0)
-                                    .px(10.0)
-                                    .radius(6.0)
-                                    .center_y()
-                                    .fill(k.c.layer_02)
-                                    .border(1.0, t.border_hairline)
-                                    .child(
-                                        text(folder_display)
-                                            .font(mono_style(11.0))
-                                            .color(t.text_secondary)
-                                            .truncate(),
-                                    ),
-                            )
-                            .child(
-                                Button::new("Choose…")
-                                    .variant(ButtonVariant::Neutral)
-                                    .control_size(ControlSize::Regular)
-                                    .on_press(|_: &mut AppState, tx: &mut Tx| {
-                                        crate::keys::open_export_folder_dialog(tx);
-                                    })
-                                    .build(k)
-                                    .key("export-choose-folder"),
-                            ),
-                        k,
-                        t,
-                    ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(col().grow(1.0).child(field_row("Quality", quality, k, t)))
-                        .child(col().grow(1.0).child(field_row("Frame rate", fps, k, t))),
-                )
-                .child(field_row("Codec", codec, k, t))
-                .child(
-                    row()
-                        .w_full()
-                        .pt(4.0)
-                        .pb(2.0)
-                        .px(2.0)
-                        .justify_between()
-                        .child(
-                            text(format!(
-                                "{}×{} · {:.1} s",
-                                proj.canvas.width,
-                                proj.canvas.height,
-                                proj.seconds(proj.duration())
-                            ))
-                            .font(mono_style(10.5))
-                            .color(t.text_muted),
-                        )
-                        .child(
-                            text("AAC 48 kHz · Rec.709")
-                                .font(mono_style(10.5))
-                                .color(t.text_muted),
-                        ),
-                );
-
+                .gap(18.0)
+                .child(summary(s, k, t))
+                .child(field_row("Quality", quality_cards(s, k, t), k, t))
+                .child(field_row("Save to", save_to(s, k, t), k, t))
+                .child(more_options(s, k, t));
             if let Some(err) = &s.export.error {
-                form = form.child(
-                    text(err.clone())
-                        .font(k.ty.small)
-                        .color(t.danger)
-                        .wrap(),
-                );
+                form = form.child(text(err.clone()).font(k.ty.small).color(t.danger).wrap());
             }
             form
         }
@@ -208,8 +47,8 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
                         .center_y()
                         .child(
                             text(format!(
-                                "Rendering {}",
-                                s.export.filename.text.trim()
+                                "{}",
+                                s.export.output_path.as_ref().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy()
                             ))
                             .font(k.ty.ui_medium)
                             .color(t.text_primary),
@@ -222,19 +61,14 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
                 )
                 .child(Progress::new(Some(s.export.progress)).build(k).key("export-progress-bar"))
                 .child(
-                    text("Writing MP4 with fast-start headers. Keep T3 Video Editor open until it finishes.")
+                    text("Keep T3 Video Editor open until it finishes.")
                         .font(k.ty.small)
                         .color(t.text_muted)
                         .wrap(),
                 )
         }
         ExportPhase::Done => {
-            let out_display = s
-                .export
-                .output_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
+            let out_display = s.export.output_path.as_deref().map(short_path).unwrap_or_default();
             col()
                 .w_full()
                 .py(10.0)
@@ -330,9 +164,9 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
 
     Dialog::new("export-dialog", title)
         .open(true)
-        .width(480.0)
+        .width(460.0)
         .fit()
-        .child(body)
+        .child(col().w_full().px(16.0).pt(2.0).pb(18.0).child(body))
         .footer(footer)
         .on_close(|st: &mut AppState| {
             if st.export.phase != ExportPhase::Running {
@@ -340,6 +174,151 @@ pub fn view(s: &AppState, k: &Kit, t: T3VideoTokens, overlays: &mut Vec<El>) {
             }
         })
         .build(k, overlays);
+}
+
+/// Name and length beside a picture of the video in its own shape.
+fn summary(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    let p = s.history.project();
+    let shape = p.canvas.width.max(1) as f32 / p.canvas.height.max(1) as f32;
+    let (w, h) = if shape < 1.0 { (72.0 * shape, 72.0) } else { (96.0, 96.0 / shape) };
+    let poster = p
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| s.asset_posters.get(clip.asset_id()?))
+        .next();
+    let mut picture = el().size(w, h).radius(6.0).clip_rounded(6.0).fill(t.surface_stage).center();
+    picture = match poster {
+        Some(px) => picture.child(el().w_full().h_full().pixels_fit(px, SurfaceFit::Fill)),
+        None => picture.child(icon(&icons::FILM, 16.0).color(t.text_muted)),
+    };
+    let side = p.canvas.width.min(p.canvas.height).max(1);
+    let scaled = |v: u32| (f64::from(v) * f64::from(s.export.short_side) / f64::from(side)).round() as u32;
+    let about = format!(
+        "{} · {} × {}",
+        format_secs(p.seconds(p.duration())),
+        scaled(p.canvas.width),
+        scaled(p.canvas.height)
+    );
+    row().w_full().gap(14.0).center_y().child(picture).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(7.0)
+            .child(
+                TextInput::new(&s.export.filename)
+                    .label("File name")
+                    .on_edit(|st: &mut AppState| &mut st.export.filename)
+                    .build(k)
+                    .w_full()
+                    .key("export-filename"),
+            )
+            .child(text(about).font(TextStyle::new(12.0, 400.0)).color(t.text_muted).px(2.0)),
+    )
+}
+
+fn quality_cards(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    let mut cards = row().w_full().gap(8.0);
+    for (side, name, note) in [(720, "720p", "Small file"), (1080, "1080p", "Best for reels"), (2160, "4K", "Large file")] {
+        let active = s.export.short_side == side;
+        cards = cards.child(
+            col()
+                .key(format!("export-quality-{side}"))
+                .role("button")
+                .label(format!("{name}, {note}"))
+                .grow(1.0)
+                .w(0.0)
+                .px(12.0)
+                .py(9.0)
+                .gap(2.0)
+                .radius(8.0)
+                .fill(if active { t.accent_soft } else { k.c.layer_02 })
+                .border(1.0, if active { t.accent } else { t.border_hairline })
+                .hover(k.c.hover)
+                .on_press(move |st: &mut AppState| st.export.short_side = side)
+                .child(text(name).font(TextStyle::new(13.0, 600.0)).color(t.text_primary))
+                .child(text(note).font(TextStyle::new(11.5, 400.0)).color(t.text_secondary)),
+        );
+    }
+    cards
+}
+
+fn save_to(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    row()
+        .w_full()
+        .h(36.0)
+        .pl(12.0)
+        .pr(5.0)
+        .gap(8.0)
+        .radius(8.0)
+        .center_y()
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_hairline)
+        .child(icon(&icons::FOLDER, 13.0).color(t.text_muted))
+        .child(
+            text(short_path(&s.export.folder))
+                .font(TextStyle::new(12.5, 450.0))
+                .color(t.text_primary)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            Button::new("Change…")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|_: &mut AppState, tx: &mut Tx| crate::keys::open_export_folder_dialog(tx))
+                .build(k)
+                .key("export-choose-folder"),
+        )
+}
+
+fn more_options(s: &AppState, k: &Kit, t: T3VideoTokens) -> El {
+    let arrow = if s.export.more { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+    let toggle = row().child(
+        row()
+            .key("export-more")
+            .role("button")
+            .label("More options")
+            .h(22.0)
+            .gap(5.0)
+            .center_y()
+            .on_press(|st: &mut AppState| st.export.more = !st.export.more)
+            .child(icon(arrow, 11.0).color(t.text_muted))
+            .child(text("More options").font(TextStyle::new(12.0, 500.0)).color(t.text_secondary)),
+    );
+    let mut more = col().w_full().gap(12.0).child(toggle);
+    if s.export.more {
+        const RATES: [u32; 3] = [24, 30, 60];
+        let rate = RATES.iter().position(|r| *r == s.export.fps).unwrap_or(1);
+        let rates = export_pills("export-fps", &["24", "30", "60"], rate, k, t, |st, i| st.export.fps = RATES[i]);
+        let hevc = s.export.codec == ExportCodec::Hevc;
+        let codec = export_pills("export-codec", &["H.264", "HEVC"], usize::from(hevc), k, t, |st, i| {
+            st.export.codec = if i == 1 { ExportCodec::Hevc } else { ExportCodec::H264 };
+        });
+        more = more
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(col().grow(1.0).w(0.0).child(field_row("Frames per second", rates, k, t)))
+                    .child(col().grow(1.0).w(0.0).child(field_row("Format", codec, k, t))),
+            )
+            .child(
+                text("H.264 plays everywhere. HEVC makes smaller files for newer devices.")
+                    .font(TextStyle::new(11.5, 400.0))
+                    .color(t.text_muted),
+            );
+    }
+    more
+}
+
+/// "~/Movies" rather than the whole way from the root.
+fn short_path(path: &Path) -> String {
+    match std::env::var_os("HOME").and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 fn export_pills(
@@ -384,7 +363,7 @@ fn export_pills(
 fn field_row(label: &'static str, control: El, k: &Kit, t: T3VideoTokens) -> El {
     col()
         .w_full()
-        .gap(5.0)
+        .gap(7.0)
         .child(text(label).font(k.ty.small).color(t.text_secondary))
         .child(control)
 }

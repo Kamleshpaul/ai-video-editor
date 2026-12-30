@@ -90,6 +90,14 @@ fn scene_home(s: &mut AppState) {
 
 fn scene_model_picker(s: &mut AppState) {
     populate_rich_project(s);
+    if let Some(opencode) = s.detected_agents.iter_mut().find(|a| a.kind == AgentKind::OpenCode) {
+        opencode.signed_in = None;
+        let model = |group: &str, i: usize| AgentModel {
+            group: Some(group.into()),
+            ..AgentModel::new(format!("{group}/{i}"), format!("Model {i}"))
+        };
+        opencode.models = (1..=34).map(|i| model("OpenCode Go", i)).chain((1..=9).map(|i| model("OpenCode Zen", i))).collect();
+    }
     s.open_picker();
 }
 

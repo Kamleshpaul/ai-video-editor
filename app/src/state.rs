@@ -104,46 +104,6 @@ impl AspectPreset {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportPreset {
-    Reels,
-    TikTok,
-    Shorts,
-    Custom,
-}
-
-#[allow(dead_code)]
-impl ExportPreset {
-    pub const ALL: [Self; 4] = [Self::Reels, Self::TikTok, Self::Shorts, Self::Custom];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Reels => "Instagram Reels",
-            Self::TikTok => "TikTok",
-            Self::Shorts => "YouTube Shorts",
-            Self::Custom => "Custom",
-        }
-    }
-
-    pub fn index(self) -> usize {
-        match self {
-            Self::Reels => 0,
-            Self::TikTok => 1,
-            Self::Shorts => 2,
-            Self::Custom => 3,
-        }
-    }
-
-    pub fn from_index(i: usize) -> Self {
-        match i {
-            1 => Self::TikTok,
-            2 => Self::Shorts,
-            3 => Self::Custom,
-            _ => Self::Reels,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportPhase {
     Configure,
     Running,
@@ -153,7 +113,7 @@ pub enum ExportPhase {
 pub struct ExportState {
     pub open: bool,
     pub phase: ExportPhase,
-    pub preset: ExportPreset,
+    pub more: bool,
     pub filename: TextEdit,
     pub folder: PathBuf,
     pub short_side: u32,
@@ -179,7 +139,7 @@ impl ExportState {
         Self {
             open: false,
             phase: ExportPhase::Configure,
-            preset: ExportPreset::Reels,
+            more: false,
             filename: TextEdit::new(format!("{name}.mp4")),
             folder: dir,
             short_side: 1080,
@@ -203,16 +163,17 @@ impl ExportState {
         self.folder.join(raw)
     }
 
-    pub fn apply_preset(&mut self, preset: ExportPreset) {
-        self.preset = preset;
-        match preset {
-            ExportPreset::Reels | ExportPreset::TikTok | ExportPreset::Shorts => {
-                self.short_side = 1080;
-                self.fps = 30;
-                self.codec = ExportCodec::H264;
-            }
-            ExportPreset::Custom => {}
+    /// Never writes over an earlier export: "reel.mp4", then "reel 2.mp4".
+    pub fn free_output_path(&self) -> PathBuf {
+        let wanted = self.full_output_path();
+        let stem = wanted.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut path = wanted.clone();
+        let mut n = 2;
+        while path.exists() {
+            path = wanted.with_file_name(format!("{stem} {n}.mp4"));
+            n += 1;
         }
+        path
     }
 }
 
@@ -1025,7 +986,7 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
-        let out_path = self.export.full_output_path();
+        let out_path = self.export.free_output_path();
         if let Some(parent) = out_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
