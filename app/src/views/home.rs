@@ -5,7 +5,7 @@ use crate::jobs::ProjectCard;
 use crate::state::{AppState, format_secs};
 use crate::theme::{AiVideoTokens, icons};
 use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit};
 use std::time::SystemTime;
 
 const CARD_W: f32 = 216.0;
@@ -105,7 +105,7 @@ fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: AiVi
         None => picture.child(icon(&icons::FILM, 22.0).color(t.text_muted)),
     };
     let length = if card.clips == 0 { "Empty".to_string() } else { format_secs(card.seconds) };
-    let (open, trash) = (card.path.clone(), card.path.clone());
+    let (open, trash) = (card.path.clone(), card.clone());
     col()
         .key(format!("project-{index}"))
         .role("button")
@@ -144,11 +144,57 @@ fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: AiVi
                         .label(format!("Move {} to the {}", card.name, crate::os::TRASH))
                         .variant(IconButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
-                        .on_press(move |st: &mut AppState| st.trash_project(&trash))
+                        .on_press(move |st: &mut AppState| st.shelf.deleting = Some(trash.clone()))
                         .build(k)
                         .key(format!("project-trash-{index}")),
                 ),
         )
+}
+
+/// Asks before a project goes to the Trash.
+pub fn confirm_delete(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
+    let Some(card) = &s.shelf.deleting else { return };
+    let path = card.path.clone();
+    let body = text(format!(
+        "“{}” moves to the {} and its chat is deleted. Your videos and photos stay where they are.",
+        card.name,
+        crate::os::TRASH
+    ))
+    .font(TextStyle::new(13.0, 400.0))
+    .color(t.text_secondary)
+    .wrap();
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(|st: &mut AppState| st.shelf.deleting = None)
+                .build(k)
+                .key("delete-cancel-btn"),
+        )
+        .child(
+            Button::new("Delete")
+                .leading(icon(&icons::TRASH, 13.0).color(t.danger))
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Regular)
+                .on_press(move |st: &mut AppState| {
+                    st.shelf.deleting = None;
+                    st.trash_project(&path);
+                })
+                .build(k)
+                .key("delete-confirm-btn"),
+        );
+    Dialog::new("delete-dialog", "Delete this project?")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .child(col().w_full().px(16.0).pt(2.0).pb(18.0).child(body))
+        .footer(footer)
+        .on_close(|st: &mut AppState| st.shelf.deleting = None)
+        .build(k, overlays);
 }
 
 pub fn ago(then: SystemTime, now: SystemTime) -> String {

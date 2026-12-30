@@ -30,6 +30,8 @@ pub struct Chat {
 pub struct Shelf {
     pub cards: Vec<ProjectCard>,
     pub loaded: bool,
+    /// The one to delete, once the user has said they're sure.
+    pub deleting: Option<ProjectCard>,
     /// With the time of the save they show.
     pub posters: HashMap<PathBuf, (SystemTime, Pixels)>,
     chats: HashMap<PathBuf, Chat>,
@@ -246,9 +248,9 @@ impl AppState {
     }
 
     pub fn trash_project(&mut self, path: &Path) {
-        let Some(sender) = self.jobs_sender() else { return };
         self.shelf.cards.retain(|c| c.path != path);
         self.shelf.chats.remove(path);
+        let Some(sender) = self.jobs_sender() else { return };
         // The next project may get the same name.
         jobs::spawn_save_chat(sender.clone(), path.to_path_buf(), None);
         jobs::spawn_trash_project(sender, path.to_path_buf());

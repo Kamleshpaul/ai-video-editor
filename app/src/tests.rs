@@ -1675,3 +1675,31 @@ fn how_long_frames_take() {
         });
     }
 }
+
+#[test]
+fn deleting_a_project_asks_first() {
+    let mut rt = test_runtime(scenes::scene_home);
+    rt.frame(0.016);
+    let names = |rt: &Runtime<AppState>| rt.state.shelf.cards.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    let before = names(&rt);
+    rt.click("project-trash-1");
+    rt.frame(0.016);
+    assert_eq!(names(&rt), before);
+    rt.click("delete-cancel-btn");
+    rt.frame(0.016);
+    assert!(rt.state.shelf.deleting.is_none());
+    assert_eq!(names(&rt), before);
+
+    rt.click("project-trash-1");
+    rt.frame(0.016);
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(0.016);
+    assert!(rt.state.shelf.deleting.is_none());
+    assert_eq!(names(&rt), before);
+
+    rt.click("project-trash-1");
+    rt.frame(0.016);
+    rt.click("delete-confirm-btn");
+    rt.frame(0.016);
+    assert_eq!(names(&rt), [before[0].clone(), before[2].clone()]);
+}

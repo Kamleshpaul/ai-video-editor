@@ -8,10 +8,10 @@ use ai_video_core::{Frame, Id, Project, Transcript};
 use ai_video_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::SystemTime;
 
@@ -127,6 +127,8 @@ pub struct JobSender {
     tx: Sender<(u64, JobEvent)>,
     /// Which project was open when the work began.
     epoch: u64,
+    /// Which one is open now.
+    current: Arc<AtomicU64>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -140,7 +142,13 @@ impl JobSender {
     }
 
     pub fn for_epoch(&self, epoch: u64) -> Self {
+        self.current.store(epoch, Ordering::Relaxed);
         Self { epoch, ..self.clone() }
+    }
+
+    /// Whether the project this was for has been left.
+    fn is_stale(&self) -> bool {
+        self.current.load(Ordering::Relaxed) != self.epoch
     }
 
     pub fn set_waker(&self, waker: Waker) {
@@ -162,6 +170,7 @@ impl JobBridge {
             sender: JobSender {
                 tx,
                 epoch: 0,
+                current: Arc::new(AtomicU64::new(0)),
                 waker: Arc::new(Mutex::new(None)),
             },
             rx,
@@ -198,21 +207,90 @@ pub fn spawn_guarded<F>(sender: JobSender, label: &'static str, f: F)
 where
     F: FnOnce(JobSender) + Send + 'static,
 {
+    thread::spawn(move || guarded(sender, label, f));
+}
+
+fn guarded(sender: JobSender, label: &'static str, f: impl FnOnce(JobSender)) {
     let s2 = sender.clone();
-    thread::spawn(move || {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s2))) {
-            let msg = panic_message(payload);
-            let friendly = if msg.contains("not yet implemented") {
-                format!("{label} isn't ready yet ({msg})")
-            } else {
-                format!("{label} failed: {msg}")
-            };
-            sender.send(JobEvent::Toast {
-                message: friendly,
-                error: true,
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s2))) {
+        let msg = panic_message(payload);
+        let friendly = if msg.contains("not yet implemented") {
+            format!("{label} isn't ready yet ({msg})")
+        } else {
+            format!("{label} failed: {msg}")
+        };
+        sender.send(JobEvent::Toast {
+            message: friendly,
+            error: true,
+        });
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Work on files that waits its turn. A folder of a hundred photos read all at once would take
+/// every core and hundreds of megabytes, and the window would stutter.
+struct Queue {
+    /// Pictures, then everything that can wait for them.
+    waiting: Mutex<(VecDeque<Job>, VecDeque<Job>)>,
+    more: Condvar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Picture,
+    Later,
+}
+
+impl Queue {
+    fn start(workers: usize) -> Arc<Self> {
+        let queue = Arc::new(Self { waiting: Mutex::default(), more: Condvar::new() });
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
+            thread::spawn(move || {
+                loop {
+                    queue.next()();
+                }
             });
         }
-    });
+        queue
+    }
+
+    /// Half the cores, so the window and the preview have the others.
+    fn shared() -> &'static Arc<Self> {
+        static SHARED: OnceLock<Arc<Queue>> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            let cores = thread::available_parallelism().map_or(2, |n| n.get());
+            Self::start((cores / 2).clamp(1, 4))
+        })
+    }
+
+    fn next(&self) -> Job {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let (pictures, later) = &mut *waiting;
+            if let Some(job) = pictures.pop_front().or_else(|| later.pop_front()) {
+                return job;
+            }
+            waiting = self.more.wait(waiting).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Runs `f` when its turn comes, unless its project has been left by then.
+    fn add(&self, turn: Turn, sender: JobSender, label: &'static str, f: impl FnOnce(JobSender) + Send + 'static) {
+        let job: Job = Box::new(move || {
+            if !sender.is_stale() {
+                guarded(sender, label, f);
+            }
+        });
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        match turn {
+            Turn::Picture => waiting.0.push_back(job),
+            Turn::Later => waiting.1.push_back(job),
+        }
+        drop(waiting);
+        self.more.notify_one();
+    }
 }
 
 /// Probes files one after another, so they land in the order they were given.
@@ -308,7 +386,7 @@ pub fn spawn_sort_files(sender: JobSender, paths: Vec<PathBuf>, zone: Zone) {
 
 /// One picture of a style reference.
 pub fn spawn_poster(sender: JobSender, id: Id, path: PathBuf) {
-    spawn_guarded(sender, "Reading a reference", move |s| {
+    Queue::shared().add(Turn::Picture, sender, "Reading a reference", move |s| {
         let _ = ai_video_media::thumbnails(&path, &[1.0], 180, &mut |_, image| {
             s.send(JobEvent::Poster { asset_id: id.clone(), image });
             true
@@ -328,7 +406,7 @@ pub fn spawn_asset_analysis(
     let s_poster = sender.clone();
     let id_poster = asset_id.clone();
     let path_poster = path.clone();
-    spawn_guarded(s_poster, "Loading thumbnail", move |s| {
+    Queue::shared().add(Turn::Picture, s_poster, "Loading thumbnail", move |s| {
         if is_image {
             if let Ok(image) = ai_video_media::load_image(&path_poster, 320) {
                 s.send(JobEvent::Poster {
@@ -367,7 +445,7 @@ pub fn spawn_asset_analysis(
         let s_wave = sender.clone();
         let id_wave = asset_id.clone();
         let path_wave = path.clone();
-        spawn_guarded(s_wave, "Analyzing waveform", move |s| {
+        Queue::shared().add(Turn::Later, s_wave, "Analyzing waveform", move |s| {
             if let Ok(peaks) = ai_video_media::waveform(&path_wave, 100) {
                 s.send(JobEvent::Waveform {
                     asset_id: id_wave,
@@ -736,5 +814,65 @@ impl WorkerFlag {
     #[allow(dead_code)]
     pub fn stop(&self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    /// Keeps both of a queue's workers waiting until the lock is let go.
+    fn hold(queue: &Queue, sender: &JobSender, gate: &Arc<Mutex<()>>) {
+        for _ in 0..2 {
+            let gate = Arc::clone(gate);
+            queue.add(Turn::Picture, sender.clone(), "gate", move |_| drop(gate.lock()));
+        }
+    }
+
+    #[test]
+    fn files_wait_their_turn_and_pictures_go_first() {
+        let sender = JobBridge::new().sender.for_epoch(1);
+        let (queue, gate) = (Queue::start(2), Arc::new(Mutex::new(())));
+        let (busy, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (tx, rx) = channel();
+        let shut = gate.lock().unwrap();
+        hold(&queue, &sender, &gate);
+        for i in 0..40 {
+            let (busy, most, tx) = (Arc::clone(&busy), Arc::clone(&most), tx.clone());
+            let turn = if i % 2 == 0 { Turn::Later } else { Turn::Picture };
+            queue.add(turn, sender.clone(), "work", move |_| {
+                most.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(1));
+                busy.fetch_sub(1, Ordering::SeqCst);
+                let _ = tx.send(turn == Turn::Picture);
+                // One bad file doesn't stop the rest.
+                assert!(i != 7, "a bad file");
+            });
+        }
+        drop(shut);
+        let order: Vec<bool> = (0..40).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        assert!(most.load(Ordering::SeqCst) <= 2);
+        assert!(order[..18].iter().all(|picture| *picture), "{order:?}");
+    }
+
+    #[test]
+    fn leaving_a_project_drops_what_was_waiting_for_it() {
+        let bridge = JobBridge::new();
+        let (queue, gate) = (Queue::start(2), Arc::new(Mutex::new(())));
+        let (tx, rx) = channel();
+        let shut = gate.lock().unwrap();
+        let old = bridge.sender.for_epoch(1);
+        hold(&queue, &old, &gate);
+        for sender in [old, bridge.sender.for_epoch(2)] {
+            let tx = tx.clone();
+            queue.add(Turn::Later, sender, "work", move |s| {
+                let _ = tx.send(s.epoch);
+            });
+        }
+        drop(shut);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(2));
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
     }
 }

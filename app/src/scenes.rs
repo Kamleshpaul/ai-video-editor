@@ -40,6 +40,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("zoomed-in", scene_zoomed_in),
     ("welcome", scene_welcome),
     ("home", scene_home),
+    ("delete-project", scene_delete_project),
     ("model-picker", scene_model_picker),
 ];
 
@@ -101,7 +102,7 @@ fn scene_welcome(s: &mut AppState) {
     s.screen = Screen::Welcome;
 }
 
-fn scene_home(s: &mut AppState) {
+pub fn scene_home(s: &mut AppState) {
     scene_empty(s);
     s.screen = Screen::Home;
     s.shelf.loaded = true;
@@ -118,6 +119,11 @@ fn scene_home(s: &mut AppState) {
         let clips = if *seconds > 0.0 { 5 } else { 0 };
         s.shelf.cards.push(ProjectCard { path, name: (*name).into(), modified, seconds: *seconds, clips });
     }
+}
+
+fn scene_delete_project(s: &mut AppState) {
+    scene_home(s);
+    s.shelf.deleting = s.shelf.cards.first().cloned();
 }
 
 fn scene_model_picker(s: &mut AppState) {

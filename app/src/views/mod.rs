@@ -53,6 +53,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         // Export sheet modal dialog.
         export::view(s, k, t, &mut overlays);
+        if s.screen == Screen::Home {
+            home::confirm_delete(s, k, t, &mut overlays);
+        }
 
         // Timeline right-click context menu.
         if let Some(menu) = &s.context_menu {
