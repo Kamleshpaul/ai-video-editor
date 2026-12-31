@@ -137,6 +137,8 @@ pub fn level(project: &Project, want: Levels) -> Result<(Vec<EditCommand>, Vec<M
     let spoken: HashSet<Id> = timeline_words(project).into_iter().map(|w| w.clip).collect();
     let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video);
     let anyone = project.tracks.iter().flat_map(|t| &t.clips).any(|c| spoken.contains(&c.id) && c.duck == 0.0);
+    // Longer than any sound effect: 8 seconds, or half of a very short video.
+    let long = ((8.0 * f64::from(project.canvas.fps)) as i64).min((project.duration() + 1) / 2).max(1);
     let mut parts: Vec<Group> = Vec::new();
     for (at, track) in project.tracks.iter().enumerate().filter(|(_, t)| !t.muted && t.kind != TrackKind::Text) {
         for clip in &track.clips {
@@ -145,7 +147,7 @@ pub fn level(project: &Project, want: Levels) -> Result<(Vec<EditCommand>, Vec<M
             let on_audio = track.kind == TrackKind::Audio;
             let part = if clip.duck == 0.0 && spoken.contains(&clip.id) || !anyone && Some(at) == main {
                 Part::Voice
-            } else if on_audio && (project.seconds(clip.duration) >= 8.0 || asset.duration >= 15.0) {
+            } else if on_audio && (clip.duration >= long || asset.duration >= 15.0) {
                 Part::Music
             } else {
                 continue;

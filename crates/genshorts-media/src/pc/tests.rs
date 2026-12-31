@@ -478,6 +478,19 @@ fn exported(p: &Project, name: &str) -> [Vec<Stereo>; 2] {
 }
 
 #[test]
+fn music_in_a_very_short_video_is_levelled_and_effects_are_not() {
+    let mut p = project();
+    p.assets.push(Asset { id: "song".into(), ..tone("short-song.wav", 1000.0, 3.0) });
+    p.assets.push(Asset { id: "pop".into(), ..tone("short-pop.wav", 600.0, 0.5) });
+    let mut h = History::new(p);
+    let add = |asset: &str, at| EditCommand::AddClip { asset: asset.into(), track: Some("a1".into()), at: Some(at), source_in: 0.0, source_out: None, fit: None };
+    h.apply("sound", &[add("song", 0), add("pop", 90)]).unwrap();
+    let (edits, found) = crate::loudness::level(h.project(), crate::loudness::Levels::default()).unwrap();
+    assert_eq!(found.iter().map(|m| (m.asset.as_str(), m.part)).collect::<Vec<_>>(), [("song", crate::loudness::Part::Music)]);
+    assert_eq!(edits.len(), 1);
+}
+
+#[test]
 fn levelled_sound_is_as_loud_as_asked_and_ducks_for_speech() {
     let lufs = |sound: &[Stereo], from: f64, to: f64| {
         let mut m = crate::loudness::Meter::default();
