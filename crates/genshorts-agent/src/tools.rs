@@ -6,8 +6,9 @@
 //! | `get_transcript` | `asset?`, `from?`, `to?` | words with indices and source seconds, or with no asset the words on the timeline in frames; at most 800 at a time |
 //! | `edit_timeline` | `label`, `edits: EditCommand[]` | per-edit outcomes; all or nothing; one undo step |
 //! | `set_style` | `patch` | merge-patches the StylePack (fonts, captions, titles, grade, accent) |
-//! | `list_styles` | – | built-in packs |
-//! | `apply_style` | `name` | applies a built-in pack |
+//! | `list_styles` | – | the person's own styles with their summary and lessons, then built-in packs |
+//! | `apply_style` | `name` | applies one of them |
+//! | `save_style` | `name?`, `lessons[]` | remembers this project's look and pace, and what the person asked for, as their own style |
 //! | `list_fonts` | `query?` | every family's name, or those that match with their weights |
 //! | `view_frame` | `at_seconds[]` (max 6) | composited frames as images: how the agent checks its work |
 //! | `view_asset` | `asset`, `at_seconds[]` (max 6) | source frames as images |
@@ -17,6 +18,7 @@
 //! | `search_sounds` | `query`, `kind`, `max_seconds?` | free music and effects on the internet, with ids |
 //! | `download_sound` | `id` | downloads a search result as a new audio asset |
 //! | `make_graphic` | `name`, `svg`, `size?` | draws an SVG as a new picture asset, and shows it |
+//! | `make_3d` | `name`, `scene` | a new 3D asset, still or moving, and shows it |
 //! | `level_sound` | `voice_lufs?`, `music_below?`, `music_lift?` | sets the volumes: voice to a loudness, music under it |
 //! | `listen` | `asset` | how loud it is over time, and its beats |
 //! | `undo` | – | takes back the agent's last step, never one the person made after it |
@@ -45,10 +47,13 @@ EditCommand examples:
 - update_clip: {"op":"update_clip","clip":"c1","volume":0.8,"fade_in":6,"fade_out":12,"motion":"punch_in","transform":{"x":0.0,"y":0.0,"scale":1.15,"rotation":0.0,"opacity":1.0,"corner_radius":0.0},"fit":"blur_fit","color":{"contrast":0.1,"saturation":0.15}}
 - update_clip: {"op":"update_clip","clip":"c9","behind":true}
 - update_clip: {"op":"update_clip","clip":"c5","duck":8}
+- set_layout: {"op":"set_layout","layout":"bottom","from":90,"to":240}
+- set_layout: {"op":"set_layout","layout":"top_left","from":240,"to":360,"size":0.36,"focus_x":0.5,"focus_y":0.3}
 - set_effects: {"op":"set_effects","clip":"c1","effects":[{"kind":"glow","amount":0.4},{"kind":"shake","amount":0.3}]}
 - set_transition: {"op":"set_transition","clip":"c2","transition":{"kind":"crossfade","frames":8}}
 - set_all_transitions: {"op":"set_all_transitions","transition":null}
 - add_track: {"op":"add_track","kind":"video","name":"B-roll"}
+- add_track: {"op":"add_track","kind":"video","name":"Backdrop","below":true}
 - remove_track: {"op":"remove_track","track":"v3"}
 - update_track: {"op":"update_track","track":"a1","muted":true,"hidden":false,"locked":false,"name":"Music"}
 - set_canvas: {"op":"set_canvas","width":1080,"height":1920,"fps":30,"background":"#000000"}
@@ -59,7 +64,9 @@ EditCommand examples:
 - add_reference: {"op":"add_reference","path":"/path/to/ref.png","note":"Clean yellow captions"}
 - remove_reference: {"op":"remove_reference","reference":"r1"}
 - add_comment: {"op":"add_comment","at":90,"text":"Too slow here"}
+- add_comment: {"op":"add_comment","at":90,"text":"Make this bigger","area":{"x":0.1,"y":0.15,"w":0.8,"h":0.12}}
 - update_comment: {"op":"update_comment","comment":"n1","done":true}
+- update_comment: {"op":"update_comment","comment":"n1","area":{"x":0.55,"y":0.6,"w":0.4,"h":0.3}}
 - remove_comment: {"op":"remove_comment","comment":"n1"}
 - rename: {"op":"rename","name":"Morning Coffee Reel"}
 
@@ -72,6 +79,10 @@ How the timeline behaves:
 * edit_word with "text":"" hides a word from the captions. It keeps its index, and other text brings it back.
 
 What there is to choose from:
+* set_layout puts what a video track (v1 unless you give `track`) shows between two frames in a place on the canvas, splits the clips there, and glides over and back by itself: full, top, bottom, left, right (that side of the canvas, edge to edge, `size` 0.2 to 0.8 of it), top_left, top_right, bottom_left, bottom_right (a small rounded card, `size` 0.12 to 0.6 of the canvas width), framed (a big rounded card). Leave `from`/`to` out for the whole track. `focus_x`/`focus_y` (0 to 1) say which part of the picture stays in view: put them on the face. For the graphic itself use set_layout on its track too, with the opposite side
+* what a graphic fills behind a card or a framed shot lies under v1: make a track with "below":true once, and put it there. On any other video track it would cover the person
+* window: `transform.width`/`height` (fractions of the canvas) is the window a clip is seen through and `fit` fills, `x`/`y` move its middle, `focus_x`/`focus_y` choose the part in view. {"focus_x":0.2} alone reframes landscape footage in an upright video. A transform you send replaces the whole old one
+* glide (update_clip): over how many frames a clip moves to its transform from that of the clip right before it on the track. Split a clip, change the second piece's transform and give it a glide of 8 to 14: a smooth camera move, zoom or change of place
 * effects (up to 4 on a video or picture clip, amount 0 to 1): shake, pulse (beats like a heart), glow, blur, focus_in (sharpens at the start), rgb_split, light_leak (warm light drifting), flicker, mirror, pixelate
 * detach_audio silences a video clip and puts its sound on an audio track, to cut or move by itself
 * motion: none, zoom_in, zoom_out, pan_left, pan_right, punch_in, float; and for overlays coming in: pop_in, slide_in_left, slide_in_right, slide_in_up
@@ -79,17 +90,31 @@ What there is to choose from:
 * title and caption animation (in a style): none, fade, pop, slide_up, typewriter, bounce, zoom
 * behind (text, or a clip above the main video): the person in the main video is cut out and stays in front of it. For one huge word or a graphic around their head. Works on a Mac; on Windows it is drawn under the other layers but over the person, so there keep it clear of faces
 * duck (sound clips): how many dB softer it plays while someone speaks
+* a comment's area: the part of the picture it is about, as fractions of the canvas from its top left corner. In get_project, `clips` there are the ones under it, the topmost first
 * tilt: `transform.rotation` in degrees, clockwise, turns text as well as pictures. -4 to -8 makes a title with a background look like a card stuck on
 * layers: add_track kind video for more overlays. A small overlay with `transform` (scale, x, y, rotation, corner_radius) is a sticker, card or picture-in-picture; two or three clips scaled and offset make a split screen or collage. Emoji in add_text work as stickers."##;
 
+const MAKE_3D_DESCRIPTION: &str = r##"Makes a 3D graphic, still or animated, with a transparent background, real light and shadows, and adds it to the library. For one strong moment: a number reveal, a title or logo in solid letters, an app on a phone, a picture on a turning card, coins, bars, a product name. Returns the asset id and shows it at several moments. Place it like any picture: `add_clip` with `fit` "fit" (or "fill" when its size is the canvas's), on a video track above the main one.
+
+scene: {"size":[1080,1080] pixels, use the canvas size to fill it, "floor":true for soft shadows on the ground, "camera":{"turn":[up_down,round],"zoom":1,"look":[x,y,z],"loop":"sway 6","moves":[{"start":1,"seconds":1.5,"turn":[10,-30],"zoom":1.4}]},"things":[...]}
+Units: the shorter side of the picture is 10 units, 0,0,0 is its middle, x right, y up, z towards the viewer. Keep things inside about -4.5 to 4.5.
+
+A thing: {"shape":..., "size":..., "color":"#FFD60A", "side_color"?, "finish":"soft|matte|glossy|metal|flat", "at":[x,y,z], "turn":[nod,turn,roll] degrees, "scale":1, "in":"way start seconds", "out":"way seconds", "loop":"way seconds", "each":0.08, "moves":[{"start":2,"seconds":0.8,"at":[..],"turn":[..],"scale":1.2}]}
+Shapes and their size: text ("text", "font", "weight", size = height of a capital, default 2; "depth", "round" = bevel; lines break at \n; too wide is made to fit), svg ("svg": any filled SVG pushed out into a solid: logos, icons, arrows, stars; size = longer side), box [w,h,d], ball across, cylinder [across,h] (a coin is a flat one with "turn":[90,0,0]), cone [across,h], ring [across,thick], card [w,h] and phone height (default 7): these two, and the front of a box, can show "picture": an asset id ("picture_at": seconds for a video) or "svg": a drawing as in make_graphic, animated too, viewBox about 400 x 860 on a phone; group with "things" inside, moving as one.
+in and out: pop, spin, flip, drop (bounces), rise, left, right, fly (from far away), grow (bars, from the foot), count (a text's number counts up; in only). loop: spin, sway, float, tumble, pulse. `each` on a text or group: its letters or things come one after another.
+Text is best facing the viewer or turned less than 35 degrees. Metal in gold is #FFC24B, silver #D8DCE4. A slow sway or float keeps a held shot alive.
+
+Example: {"size":[1080,1080],"floor":true,"camera":{"turn":[8,-14]},"things":[{"shape":"text","text":"10,000","size":2.4,"color":"#FFC24B","finish":"metal","in":"count 0 1.2","loop":"sway 5"},{"shape":"text","text":"happy users","size":0.8,"color":"#FFFFFF","at":[0,-2.4,0],"in":"pop 0.9 0.4","each":0.04}]}"##;
+
 /// Every tool's name.
-pub const TOOLS: [&str; 19] = [
+pub const TOOLS: [&str; 21] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
     "set_style",
     "list_styles",
     "apply_style",
+    "save_style",
     "list_fonts",
     "view_frame",
     "view_asset",
@@ -99,6 +124,7 @@ pub const TOOLS: [&str; 19] = [
     "search_sounds",
     "download_sound",
     "make_graphic",
+    "make_3d",
     "level_sound",
     "listen",
     "ask_user",
@@ -191,6 +217,7 @@ pub fn definitions() -> Vec<Value> {
                                         "detach_audio",
                                         "set_speed",
                                         "update_clip",
+                                        "set_layout",
                                         "set_effects",
                                         "set_transition",
                                         "set_all_transitions",
@@ -237,7 +264,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_styles",
-            "description": "Lists the built-in style pack presets available to apply with apply_style.",
+            "description": "Lists the styles apply_style takes: first the person's own (`persons_own`), each with how those videos were cut and lessons on what they like, then the built-in presets.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -246,16 +273,34 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "apply_style",
-            "description": "Applies a built-in style pack preset by name (from list_styles).",
+            "description": "Applies a style by its name from list_styles: one of the person's own, or a built-in preset.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Preset name from list_styles."
+                        "description": "A name from list_styles."
                     }
                 },
                 "required": ["name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "save_style",
+            "description": "Remembers how the person likes their videos, for the next ones: this project's look and pace are saved for you, and you add the lessons. Call it only when they say to remember how they like things, or ask for it. Saving under a name that exists updates that style and keeps its earlier lessons.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "maxLength": 60, "description": "What to call it. Leave out to update the one saved last." },
+                    "lessons": {
+                        "type": "array",
+                        "maxItems": 20,
+                        "items": { "type": "string", "maxLength": 300 },
+                        "description": "What they asked for or corrected, each as one short general rule for any video, such as \"Keep music quieter\" or \"No emojis\". Never what this one video is about, and never personal details such as names, places or contacts. Empty if there is nothing."
+                    }
+                },
+                "required": ["lessons"],
                 "additionalProperties": false
             }
         }),
@@ -391,15 +436,28 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "make_graphic",
-            "description": "Draws a picture you design as SVG and adds it to the library as a transparent image: a card, badge, star, arrow, icon, toggle, checklist row, underline, speech bubble, progress bar or chart. Returns the asset id and shows how it came out. It isn't on the timeline until you `add_clip` it (`fit` \"fit\", on a video track above the main one) and `update_clip` its transform (`scale` 1 is as wide or tall as the canvas) and a motion such as `pop_in`. For something that changes, such as a toggle switching on or a list being ticked, draw each state with the same viewBox and place them one after another.",
+            "description": "Draws a picture you design as SVG, still or animated, and adds it to the library with a transparent background: a card, badge, star, arrow, icon, toggle, checklist, underline, speech bubble, progress bar, chart, counter, diagram or a whole explainer scene. Returns the asset id and shows how it came out, for an animated one at several moments. It isn't on the timeline until you `add_clip` it (`fit` \"fit\", on a video track above the main one) and `update_clip` its transform (`scale` 1 is as wide or tall as the canvas) and a motion such as `pop_in`.\n\nMake things move by putting these on any element or <g> (seconds count from when the clip starts):\n* data-in=\"way start seconds\": how it comes in. fade, pop, rise, drop, left, right, zoom, grow-x (bars from their left), grow-y (columns from their foot), wipe (uncovered from the left), draw (the outline draws itself: for lines, arrows, underlines, paths with a stroke), count (numbers in a <text> count up to what is written), type (a <text> letter by letter). Example: <rect data-in=\"grow-y 0.4 0.6\" .../>\n* data-each=\"0.15\" on a <g> with data-in: its children come one after another, that far apart. For lists, bars, rows of icons\n* data-out=\"way seconds\": how it leaves as the clip ends\n* data-loop=\"way seconds\": goes on all the time: spin, pulse, float, wiggle, blink\n* SVG's own <animate>, <set> and <animateTransform> (values, keyTimes, keySplines, begin and dur in plain seconds, repeatCount, fill=\"freeze\") for anything else, such as a toggle's knob sliding or a colour changing\nTime each `start` to the word it goes with. To fill an upright canvas use viewBox 0 0 1080 1920, or the shape of the part it fills (1080 960 for half). Trimming or splitting the clip keeps the timing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "A short name, such as \"yellow star\"." },
-                    "svg": { "type": "string", "description": "A whole <svg> element with a viewBox cropped close to the drawing. Leave the background empty. Shapes, paths, gradients, filters (drop shadows) and <text> in fonts from list_fonts work; <image>, scripts, animation and emoji don't. Keep lines and letters thick enough for a phone." },
+                    "svg": { "type": "string", "description": "A whole <svg> element with a viewBox cropped close to the drawing. Leave the background empty. Shapes, paths, gradients, filters (drop shadows) and <text> in fonts from list_fonts work; <image>, scripts, CSS animation and emoji don't. Keep lines and letters thick enough for a phone." },
                     "size": { "type": "integer", "minimum": 16, "maximum": 3840, "description": "Longer side in pixels, 1080 if left out. Make it about as large as it will be shown." }
                 },
                 "required": ["name", "svg"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "make_3d",
+            "description": MAKE_3D_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "A short name, such as \"10k reveal\"." },
+                    "scene": { "type": "object", "description": "The scene, as described above.", "additionalProperties": true }
+                },
+                "required": ["name", "scene"],
                 "additionalProperties": false
             }
         }),
@@ -511,6 +569,7 @@ mod tests {
             "set_style",
             "list_styles",
             "apply_style",
+            "save_style",
             "list_fonts",
             "view_frame",
             "view_asset",
@@ -520,6 +579,7 @@ mod tests {
             "search_sounds",
             "download_sound",
             "make_graphic",
+            "make_3d",
             "level_sound",
             "listen",
             "ask_user",
@@ -564,6 +624,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 35, "expected all 35 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 36, "expected all 36 EditCommand variants documented");
     }
 }
