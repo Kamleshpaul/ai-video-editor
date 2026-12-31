@@ -1,7 +1,7 @@
 //! Captions: transcript words mapped through the timeline into on-screen cues.
-use crate::model::{ClipContent, Frame, Id, Project, TrackKind};
+use crate::model::{ClipContent, Frame, Id, Project, TrackKind, Word};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CaptionWord {
@@ -32,10 +32,96 @@ pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
     words
 }
 
+#[derive(Clone, Copy)]
+enum WordOrder {
+    /// Every word is finite with `end >= start` and non-decreasing midpoint.
+    SortedByMid,
+    /// Every word is finite with `end >= start` and non-decreasing `start`; `max_dur` is the
+    /// largest `end - start`.
+    SortedByStart { max_dur: f64 },
+    /// Unsorted, non-finite, or inverted times (e.g. damaged file): scan all words linearly.
+    Unsorted,
+}
+
+fn classify_words(words: &[Word]) -> WordOrder {
+    let mut by_mid = true;
+    let mut by_start = true;
+    let mut max_dur = 0.0f64;
+    let mut prev_start = f64::NEG_INFINITY;
+    let mut prev_mid = f64::NEG_INFINITY;
+    for w in words {
+        if !w.start.is_finite() || !w.end.is_finite() || w.end < w.start {
+            return WordOrder::Unsorted;
+        }
+        let mid = 0.5 * (w.start + w.end);
+        if !mid.is_finite() {
+            return WordOrder::Unsorted;
+        }
+        let dur = w.end - w.start;
+        if dur > max_dur {
+            max_dur = dur;
+        }
+        if w.start < prev_start {
+            by_start = false;
+        }
+        if mid < prev_mid {
+            by_mid = false;
+        }
+        if !by_mid && !by_start {
+            return WordOrder::Unsorted;
+        }
+        prev_start = w.start;
+        prev_mid = mid;
+    }
+    if by_mid {
+        WordOrder::SortedByMid
+    } else if by_start && max_dur.is_finite() {
+        WordOrder::SortedByStart { max_dur }
+    } else {
+        WordOrder::Unsorted
+    }
+}
+
+/// Range of word indices in `words` that may contain words with midpoint in `[src_start, src_end)`.
+fn candidate_word_range(words: &[Word], order: WordOrder, src_start: f64, src_end: f64) -> std::ops::Range<usize> {
+    if src_end <= src_start {
+        return 0..0;
+    }
+    match order {
+        WordOrder::SortedByMid => {
+            let lo = words.partition_point(|w| 0.5 * (w.start + w.end) < src_start);
+            let hi = words.partition_point(|w| 0.5 * (w.start + w.end) < src_end);
+            lo..hi.max(lo)
+        }
+        WordOrder::SortedByStart { max_dur } => {
+            let lo = if max_dur > 1e6 {
+                0
+            } else {
+                // `mid <= start + 0.5 * max_dur <= start + max_dur`, so words before `lo`
+                // cannot reach `src_start`.
+                words.partition_point(|w| w.start + max_dur < src_start)
+            };
+            let hi = words.partition_point(|w| w.start < src_end);
+            lo..hi.max(lo)
+        }
+        WordOrder::Unsorted => 0..words.len(),
+    }
+}
+
 /// The same with the words hidden from captions.
 fn said(project: &Project) -> Vec<CaptionWord> {
     let fps = f64::from(project.canvas.fps);
     if fps <= 0.0 {
+        return Vec::new();
+    }
+    let mut orders: HashMap<&str, (&[Word], WordOrder)> = HashMap::new();
+    for asset in &project.assets {
+        if let Some(transcript) = &asset.transcript {
+            let words = transcript.words.as_slice();
+            orders.insert(asset.id.as_str(), (words, classify_words(words)));
+        }
+    }
+    if orders.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -54,17 +140,16 @@ fn said(project: &Project) -> Vec<CaptionWord> {
             if !speed_f64.is_finite() || speed_f64 <= 0.0 || !source_in.is_finite() {
                 continue;
             }
-            let Some(asset) = project.asset(asset_id) else {
-                continue;
-            };
-            let Some(transcript) = &asset.transcript else {
+            let Some(&(words, order)) = orders.get(asset_id.as_str()) else {
                 continue;
             };
             let clip_end = clip.end();
             let src_start = *source_in;
             let src_end = src_start + (clip.duration as f64 / fps) * speed_f64;
+            let range = candidate_word_range(words, order, src_start, src_end);
 
-            for (index, word) in transcript.words.iter().enumerate() {
+            for index in range {
+                let word = &words[index];
                 if !word.start.is_finite() || !word.end.is_finite() {
                     continue;
                 }
@@ -120,9 +205,16 @@ pub fn speech_curve(project: &Project) -> Vec<(f64, f64)> {
     const RISE: f64 = 0.15;
     const FALL: f64 = 0.35;
     let fps = f64::from(project.canvas.fps.max(1));
+    let ducked: HashSet<&str> = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.duck > 0.0)
+        .map(|c| c.id.as_str())
+        .collect();
     let mut spans: Vec<(f64, f64)> = Vec::new();
     for word in said(project) {
-        if project.clip(&word.clip).is_some_and(|(_, c)| c.duck > 0.0) {
+        if ducked.contains(word.clip.as_str()) {
             continue;
         }
         let (from, to) = (word.start as f64 / fps, word.end as f64 / fps);
