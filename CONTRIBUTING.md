@@ -9,7 +9,7 @@ You need a Mac with macOS 14 or later, Xcode's command line tools (`xcode-select
 then use `cargo run -p genshorts`.
 
 ```sh
-git clone https://github.com/Kamleshpaul/ai-video-editor.git genshorts
+git clone https://github.com/Kamleshpaul/genshorts.git
 cd genshorts
 cargo run --release -p genshorts -- bundle --out dist
 open "dist/Genshorts.app"

@@ -148,6 +148,24 @@ pub(crate) fn transition_halves(frames: Frame) -> (Frame, Frame) {
     (before, after)
 }
 
+/// What goes behind the people in the main video at `frame`: the main track's index, and the
+/// clips. None when there is nothing to put there.
+pub(crate) fn behind_people(project: &Project, frame: Frame) -> Option<(usize, Vec<&Clip>)> {
+    let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video)?;
+    if project.tracks[main].hidden {
+        return None;
+    }
+    let clips: Vec<&Clip> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| *i != main && !t.hidden && t.kind != TrackKind::Audio)
+        .flat_map(|(_, t)| &t.clips)
+        .filter(|c| c.behind && c.contains(frame))
+        .collect();
+    (!clips.is_empty()).then_some((main, clips))
+}
+
 /// Finds whether a video track is inside a transition window at `frame`.
 /// Transitions live on the incoming clip and are centered on `incoming.start`.
 pub(crate) fn find_active_transition(clips: &[Clip], frame: Frame) -> Option<ActiveTransition> {

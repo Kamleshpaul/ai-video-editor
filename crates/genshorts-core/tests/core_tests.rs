@@ -378,6 +378,8 @@ fn split_preserves_look_fades_transition_and_speed_continuity() {
                 color: Some(color),
                 text: None,
                 style: None,
+                behind: None,
+                duck: None,
             },
             EditCommand::SetTransition { clip: c2.clone(), transition: Some(tr) },
         ],
@@ -802,7 +804,7 @@ fn reject_nan_inf_and_absurd_numbers() {
     assert!(h.apply("nan_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: f32::NAN }]).is_err());
     assert!(h.apply("inf_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: f32::INFINITY }]).is_err());
     assert!(h.apply("huge_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: 99.0 }]).is_err());
-    assert!(h.apply("nan_vol", &[EditCommand::UpdateClip { clip: c.clone(), volume: Some(f32::NAN), fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None }]).is_err());
+    assert!(h.apply("nan_vol", &[EditCommand::UpdateClip { clip: c.clone(), volume: Some(f32::NAN), fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind: None, duck: None }]).is_err());
     assert!(h.apply("bad_canvas", &[EditCommand::SetCanvas { width: Some(1_000_000), height: None, fps: None, background: None }]).is_err());
     assert!(h.apply("bad_fps", &[EditCommand::SetCanvas { width: None, height: None, fps: Some(0), background: None }]).is_err());
     assert!(h.apply("bad_cut", &[EditCommand::CutRange { start: -10, end: 10 }]).is_err());
@@ -958,6 +960,8 @@ fn property_random_edits_preserve_invariants_and_undo_cleanly() {
                 color: None,
                 text: None,
                 style: None,
+                behind: None,
+                duck: None,
             },
             11 => EditCommand::SetTransition {
                 clip: pick_clip(&mut rng),
@@ -1203,4 +1207,45 @@ fn a_clips_sound_moves_to_an_audio_track() {
     assert!((heard.volume * p.style.music_volume - 1.0).abs() < 1e-3 || heard.volume == 4.0, "as loud as before");
     assert_eq!(p.clip(&id).unwrap().1.volume, 0.0);
     assert!(h.apply("again", &[EditCommand::DetachAudio { clip: id }]).is_err());
+}
+
+fn change(clip: &str, behind: Option<bool>, duck: Option<f32>) -> EditCommand {
+    EditCommand::UpdateClip { clip: clip.into(), volume: None, fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind, duck }
+}
+
+#[test]
+fn words_go_behind_people_and_music_ducks_only_where_it_makes_sense() {
+    let word = |text: &str, start, end| Word { text: text.into(), start, end };
+    let asset = |id: &str, kind, duration| Asset {
+        id: id.into(), path: id.into(), name: id.into(), kind, duration, width: 100, height: 100, fps: 30.0, has_audio: true, transcript: None, credit: None,
+    };
+    let assets = vec![
+        Asset { transcript: Some(Transcript { locale: "en".into(), words: vec![word("one", 1.0, 1.4), word("two", 1.6, 2.0), word("three", 4.0, 4.5)] }), ..asset("talk", AssetKind::Video, 6.0) },
+        asset("song", AssetKind::Audio, 6.0),
+    ];
+    let mut h = History::new(Project { assets, ..Project::default() });
+    let add = |asset: &str, track: &str| EditCommand::AddClip { asset: asset.into(), track: Some(track.into()), at: Some(0), source_in: 0.0, source_out: None, fit: None };
+    let talk = h.apply("talk", &[add("talk", "v1")]).unwrap()[0].created[0].clone();
+    let song = h.apply("song", &[add("song", "a1")]).unwrap()[0].created[0].clone();
+    let title = h.apply("title", &[EditCommand::AddText { text: "BIG".into(), at: 0, duration: 30, track: None, style: None }]).unwrap()[0].created[0].clone();
+
+    assert!(h.apply("main", &[change(&talk, Some(true), None)]).is_err());
+    assert!(h.apply("sound", &[change(&song, Some(true), None)]).is_err());
+    assert!(h.apply("text", &[change(&title, None, Some(10.0))]).is_err());
+    assert!(h.apply("much", &[change(&song, None, Some(99.0))]).is_err());
+    h.apply("both", &[change(&title, Some(true), None), change(&song, None, Some(12.0))]).unwrap();
+    let copy = h.apply("copy", &[EditCommand::DuplicateClip { clip: title, at: Some(60) }]).unwrap()[0].created[0].clone();
+    assert!(h.project().clip(&copy).unwrap().1.behind);
+
+    // Two words a breath apart are one stretch of speech; the third is another.
+    let curve = speech_curve(h.project());
+    assert_eq!(curve.len(), 8);
+    let at = |s| curve_at(&curve, s);
+    assert_eq!((at(0.0), at(1.2), at(1.5), at(3.0), at(4.2), at(5.9)), (0.0, 1.0, 1.0, 0.0, 1.0, 0.0));
+    assert!(at(0.93) > 0.0 && at(0.93) < 1.0);
+
+    // Saved and opened again, and left out of files that don't use it.
+    let text = serde_json::to_string(&**h.project()).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), **h.project());
+    assert_eq!(text.matches("\"duck\"").count(), 1);
 }

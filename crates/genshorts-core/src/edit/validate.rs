@@ -306,6 +306,8 @@ pub(crate) fn split_clip_at(
         motion: left.motion,
         color: left.color,
         effects: left.effects.clone(),
+        behind: left.behind,
+        duck: left.duck,
     };
     left.duration = left_dur;
     left.fade_in = left.fade_in.clamp(0, left_dur);

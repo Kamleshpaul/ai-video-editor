@@ -8,6 +8,7 @@ use crate::render::composition::{
     SharedCompositorState, build_composition, cm_time,
 };
 use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side};
+use crate::loudness::Limiter;
 use crate::{CancelToken, ExportCodec, ExportSettings};
 use crate::{MediaError, Result, ThumbImage};
 use objc2::rc::{Retained, autoreleasepool};
@@ -24,7 +25,7 @@ use objc2_av_foundation::{
     AVVideoYCbCrMatrix_ITU_R_709_2, AVVideoYCbCrMatrixKey,
 };
 use objc2_core_foundation::{CFString, CGPoint, CGRect, CGSize};
-use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTime};
 use objc2_core_video::{
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelFormatType_32BGRA,
@@ -32,6 +33,7 @@ use objc2_core_video::{
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use genshorts_core::{Frame, Project};
 use std::path::Path;
+use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -239,6 +241,7 @@ pub fn export(
         writer.startSessionAtSourceTime(CMTime::new(0, export_fps as i32));
 
         // Pump video & audio sequentially/interleaved on the calling thread with tight autoreleasepools.
+        let mut limiter = Limiter::new(48_000);
         let mut video_done = false;
         let mut audio_done = audio_in.is_none() || audio_out.is_none();
         let mut frames_written: i64 = 0;
@@ -278,6 +281,7 @@ pub fn export(
                 did_work = true;
                 autoreleasepool(|_| {
                     if let Some(sb) = ao.copyNextSampleBuffer() {
+                        limit(&sb, &mut limiter);
                         let ok = append_sample_buffer(ai, &sb);
                         if !ok {
                             audio_done = true;
@@ -345,6 +349,28 @@ pub fn export(
 
 unsafe fn append_sample_buffer(input: &AVAssetWriterInput, sb: &CMSampleBuffer) -> bool {
     unsafe { input.appendSampleBuffer(sb) }
+}
+
+/// Runs the float stereo samples in `sb` through the limiter, where they are.
+fn limit(sb: &CMSampleBuffer, limiter: &mut Limiter) {
+    // SAFETY: `sb` is a valid CMSampleBuffer.
+    let Some(block) = (unsafe { sb.data_buffer() }) else { return };
+    // SAFETY: `block` is a valid CMBlockBuffer.
+    let len = unsafe { block.data_length() };
+    let mut bytes = vec![0u8; len / 8 * 8];
+    let Some(at) = NonNull::new(bytes.as_mut_ptr()).filter(|_| !bytes.is_empty()) else { return };
+    // SAFETY: `bytes` has room for what is asked for, which the block has.
+    if unsafe { block.copy_data_bytes(0, bytes.len(), at.cast()) } != 0 {
+        return;
+    }
+    for s in bytes.as_chunks_mut::<8>().0 {
+        let [a, b, c, d, e, f, g, h] = *s;
+        let [l, r] = limiter.next([f32::from_le_bytes([a, b, c, d]), f32::from_le_bytes([e, f, g, h])]).map(f32::to_le_bytes);
+        s[..4].copy_from_slice(&l);
+        s[4..].copy_from_slice(&r);
+    }
+    // SAFETY: Writes back the same number of bytes, to a buffer the reader made for us alone.
+    unsafe { CMBlockBuffer::replace_data_bytes(at.cast(), &block, 0, bytes.len()) };
 }
 
 fn build_video_output_settings(
@@ -434,7 +460,7 @@ fn build_video_output_settings(
 }
 
 fn pcm_audio_settings() -> Retained<NSDictionary<NSString, AnyObject>> {
-    // 16-bit interleaved Linear PCM, 48 kHz, stereo.
+    // Interleaved 32-bit float, 48 kHz, stereo: louder than full scale is kept for the limiter.
     let fmt_key = NSString::from_str("AVFormatIDKey");
     let rate_key = NSString::from_str("AVSampleRateKey");
     let ch_key = NSString::from_str("AVNumberOfChannelsKey");
@@ -446,12 +472,13 @@ fn pcm_audio_settings() -> Retained<NSDictionary<NSString, AnyObject>> {
     let k_lpcm = NSNumber::new_u32(0x6c70636d); // 'lpcm'
     let rate = NSNumber::new_f64(48_000.0);
     let ch = NSNumber::new_u32(2);
-    let depth = NSNumber::new_u32(16);
+    let depth = NSNumber::new_u32(32);
+    let yes = NSNumber::new_bool(true);
     let no = NSNumber::new_bool(false);
 
     NSDictionary::from_slices(
         &[&*fmt_key, &*rate_key, &*ch_key, &*depth_key, &*float_key, &*big_key, &*non_inter_key],
-        &[&*k_lpcm, &*rate, &*ch, &*depth, &*no, &*no, &*no],
+        &[&*k_lpcm, &*rate, &*ch, &*depth, &*yes, &*no, &*no],
     )
 }
 

@@ -3,6 +3,7 @@ use super::draw::Painter;
 use super::export::cues;
 use super::reels::Reels;
 use super::sound::{Mixer, Stereo, segments};
+use crate::loudness::Limiter;
 use super::words::ensure_fonts;
 use super::{PlayerFrame, SharedPixelBuffer};
 use crate::common::output_dimensions_from_max_side;
@@ -327,6 +328,7 @@ impl Feeder {
         let output = speakers.from.clone();
         std::thread::spawn(move || {
             let mut mixer = Mixer::new(&project, rate);
+            let mut limiter = Limiter::new(rate);
             let mut at = (project.seconds(from) * f64::from(rate)).round() as i64;
             let mut part = vec![[0.0; 2]; rate as usize / 20];
             let mut heard = false;
@@ -337,6 +339,7 @@ impl Feeder {
                     continue;
                 }
                 mixer.fill(at, &mut part);
+                part.iter_mut().for_each(|s| *s = limiter.next(*s));
                 at += part.len() as i64;
                 if let Ok(mut s) = q.samples.lock() {
                     s.extend(&part);

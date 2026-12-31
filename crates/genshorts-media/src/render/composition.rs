@@ -6,6 +6,7 @@ use crate::render::ci_util::{
     render_ci_to_pixel_buffer, shared_ci_context, tag_pixel_buffer_rec709, tx_translation,
 };
 use crate::common::transition_halves;
+use crate::loudness::ducked;
 use crate::render::compositor::draw_frame_with_cues;
 use crate::render::text::TextRasterCache;
 use crate::{MediaError, Result};
@@ -35,7 +36,7 @@ use objc2_core_video::{
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL, NSValue,
 };
-use genshorts_core::{AssetKind, CaptionCue, ClipContent, Frame, Project, TrackKind};
+use genshorts_core::{AssetKind, CaptionCue, ClipContent, Frame, Project, TrackKind, curve_at, speech_curve};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -184,11 +185,13 @@ struct ClipTimingSig {
     transition_frames: Frame,
 }
 
-type TrackAudioSig = (String, bool, Vec<(String, i32, Frame, Frame)>);
+type TrackAudioSig = (String, bool, Vec<(String, (i32, i32), Frame, Frame)>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AudioMixSignature {
     music_volume_q: i32,
+    /// Where someone speaks, in milliseconds. Empty when nothing is turned down for it.
+    speech: Vec<(i64, bool)>,
     tracks: Vec<TrackAudioSig>,
 }
 
@@ -248,12 +251,17 @@ impl AudioMixSignature {
                 let clips = t
                     .clips
                     .iter()
-                    .map(|c| (c.id.clone(), (c.volume * 1000.0).round() as i32, c.fade_in, c.fade_out))
+                    .map(|c| (c.id.clone(), ((c.volume * 1000.0).round() as i32, (c.duck * 100.0).round() as i32), c.fade_in, c.fade_out))
                     .collect();
                 (t.id.clone(), t.muted, clips)
             })
             .collect();
         Self {
+            speech: if p.tracks.iter().flat_map(|t| &t.clips).any(|c| c.duck > 0.0) {
+                speech_curve(p).into_iter().map(|(t, k)| ((t * 1000.0).round() as i64, k > 0.5)).collect()
+            } else {
+                Vec::new()
+            },
             music_volume_q: (p.style.music_volume * 1000.0).round() as i32,
             tracks,
         }
@@ -1083,6 +1091,7 @@ fn build_audio_mix(
         return None;
     }
 
+    let speech = speech_curve(project);
     // Group segments by composition track ID so ramps on each track are emitted sorted.
     let mut by_track: HashMap<CMPersistentTrackID, Vec<&AudioSegmentMeta>> = HashMap::new();
     for s in segments {
@@ -1131,6 +1140,32 @@ fn build_audio_mix(
                 let scale = dur / (fade_in + fade_out);
                 fade_in *= scale;
                 fade_out *= scale;
+            }
+
+            if clip.duck > 0.0 && !speech.is_empty() {
+                // Straight lines from one point to the next, wherever a fade or speech changes.
+                let end = seg.tl_end;
+                let level = |t: f64| {
+                    let fade = ((t - start) / fade_in.max(1e-6)).min((end - t) / fade_out.max(1e-6)).clamp(0.0, 1.0);
+                    gain * fade as f32 * ducked(clip.duck, curve_at(&speech, t))
+                };
+                let inside = |t: &f64| *t > start && *t < end;
+                let mut points = vec![start, start + fade_in * 0.5, start + fade_in, end - fade_out, end - fade_out * 0.5, end];
+                points.extend(speech.iter().map(|p| p.0).filter(inside));
+                points.sort_by(f64::total_cmp);
+                points.dedup_by(|a, b| *a - *b < 0.001);
+                for pair in points.windows(2) {
+                    // SAFETY: Finite volumes, and ranges in order that don't overlap.
+                    unsafe {
+                        p.setVolumeRampFromStartVolume_toEndVolume_timeRange(
+                            level(pair[0]),
+                            level(pair[1]),
+                            CMTimeRange::new(cm_time(pair[0]), cm_time(pair[1] - pair[0])),
+                        );
+                    }
+                }
+                cursor = end;
+                continue;
             }
 
             unsafe {

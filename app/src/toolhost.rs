@@ -9,7 +9,8 @@ use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
 use crate::sounds;
 use crate::state::AppState;
 use genshorts_agent::{ToolContent, ToolHost, ToolReply};
-use genshorts_core::{AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
+use genshorts_core::{Asset, AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
+use genshorts_media::loudness::{self, Levels};
 use genshorts_media::{CancelToken, MediaInfo, synth};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -273,6 +274,8 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "make_sound" => tool_make_sound(state, &args, reply_tx),
         "search_sounds" => tool_search_sounds(&args, reply_tx),
         "download_sound" => tool_download_sound(state, &args, reply_tx),
+        "make_graphic" => tool_make_graphic(state, &args, reply_tx),
+        "level_sound" => tool_level_sound(state, &args, reply_tx),
         "listen" => tool_listen(state, &args, reply_tx),
         "ask_user" => {
             let reply = if state.unattended {
@@ -336,6 +339,12 @@ fn tool_get_project(state: &AppState) -> ToolReply {
                     }
                     if let Some(tr) = &c.transition {
                         clip["transition"] = json!(tr);
+                    }
+                    if c.behind {
+                        clip["behind"] = json!(true);
+                    }
+                    if c.duck != 0.0 {
+                        clip["duck"] = json!(c.duck);
                     }
                     if !c.effects.is_empty() {
                         clip["effects"] = json!(c.effects);
@@ -424,7 +433,7 @@ fn tool_make_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) 
         return;
     };
     let music_len = seconds.unwrap_or(state.history.project().seconds(state.history.project().duration()) as f32);
-    let folder = sounds_folder(state);
+    let folder = folder(state, "Sounds");
     thread::spawn(move || {
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
             let (sound, file) = if kind == "music" {
@@ -457,19 +466,10 @@ fn tool_make_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) 
 
 /// Puts a made sound in the library, or finds it there from before.
 pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Option<String>, mut about: Value, reply_tx: &Sender<ToolReply>) {
-    let there = state.history.project().assets.iter().find(|a| a.path == path).map(|a| a.id.clone());
-    let asset = there.map(Ok).unwrap_or_else(|| {
-        let info = MediaInfo { kind: AssetKind::Audio, duration: seconds, width: 0, height: 0, fps: 0.0, has_audio: true };
-        let mut asset = info.into_asset(path);
-        asset.credit = credit;
-        let label = format!("Add {}", asset.name);
-        let out = state.apply_edit_from_agent(&label, &[EditCommand::AddAsset { asset }])?;
-        let id = out.first().and_then(|o| o.created.first()).cloned().ok_or("The sound couldn't be added.")?;
-        if let Some(sender) = state.jobs_sender() {
-            crate::jobs::spawn_asset_analysis(sender, id.clone(), path.to_path_buf(), false, true, seconds, 4);
-        }
-        Ok::<_, String>(id)
-    });
+    let info = MediaInfo { kind: AssetKind::Audio, duration: seconds, width: 0, height: 0, fps: 0.0, has_audio: true };
+    let mut asset = info.into_asset(path);
+    asset.credit = credit;
+    let asset = in_library(state, path, asset);
     let _ = reply_tx.send(match asset {
         Ok(id) => {
             about["asset"] = json!(id);
@@ -479,9 +479,147 @@ pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Optio
     });
 }
 
-/// Beside the project, so sounds go along when the folder is moved.
-fn sounds_folder(state: &AppState) -> std::path::PathBuf {
-    state.project_path.as_deref().and_then(Path::parent).map_or_else(crate::jobs::support_dir, Path::to_path_buf).join("Sounds")
+/// Beside the project, so what is made goes along when the folder is moved.
+fn folder(state: &AppState, name: &str) -> std::path::PathBuf {
+    state.project_path.as_deref().and_then(Path::parent).map_or_else(crate::jobs::support_dir, Path::to_path_buf).join(name)
+}
+
+fn tool_make_graphic(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let (name, svg) = (file_name(&text("name")), text("svg"));
+    let size = args.get("size").and_then(Value::as_u64).map_or(1080, |s| s.min(u64::from(u32::MAX)) as u32);
+    let Some(sender) = state.jobs_sender() else {
+        let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
+        return;
+    };
+    let fonts = state.history.project().style.font_files.clone();
+    let folder = folder(state, "Graphics");
+    thread::spawn(move || {
+        let made = std::panic::catch_unwind(|| -> Result<_, String> {
+            let graphic = genshorts_media::graphic::draw_svg(&svg, size, &fonts).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            // An older one keeps its file: it may be on the timeline, or come back with undo.
+            let mut path = folder.join(format!("{name}.png"));
+            for n in 2..1000 {
+                match std::fs::read(&path) {
+                    Ok(there) if there != graphic.png => path = folder.join(format!("{name} {n}.png")),
+                    _ => break,
+                }
+            }
+            std::fs::write(&path, &graphic.png).map_err(|e| e.to_string())?;
+            let shown = genshorts_media::load_image(&path, 512).map_err(|e| e.to_string()).and_then(|i| encode_thumb_png(&i))?;
+            Ok((path, (graphic.width, graphic.height), shown))
+        })
+        .unwrap_or_else(|e| Err(format!("make_graphic failed: {}", panic_message(e))));
+        match made {
+            Err(why) => {
+                let _ = reply_tx.send(ToolReply::error(why));
+            }
+            Ok((path, size, shown)) => {
+                sender.send(JobEvent::GraphicMade { path, size, shown, reply_tx });
+            }
+        }
+    });
+}
+
+/// Letters, digits, spaces and dashes of `name`, to name a file by.
+fn file_name(name: &str) -> String {
+    let kept: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { ' ' }).take(60).collect();
+    let words: Vec<&str> = kept.split_whitespace().collect();
+    if words.is_empty() { "graphic".into() } else { words.join(" ") }
+}
+
+/// Puts a drawing in the library, or finds it there from before.
+pub fn graphic_made(state: &mut AppState, path: &Path, (width, height): (u32, u32), shown: Vec<u8>, reply_tx: &Sender<ToolReply>) {
+    let info = MediaInfo { kind: AssetKind::Image, duration: 0.0, width, height, fps: 0.0, has_audio: false };
+    let _ = reply_tx.send(match in_library(state, path, info.into_asset(path)) {
+        Ok(id) => ToolReply {
+            content: vec![
+                ToolContent::Text(json!({ "asset": id, "size": [width, height] }).to_string()),
+                ToolContent::Image { mime: "image/png", data: shown },
+            ],
+            is_error: false,
+        },
+        Err(why) => ToolReply::error(why),
+    });
+}
+
+/// The id of the asset for `path`, which is added when it isn't there yet.
+fn in_library(state: &mut AppState, path: &Path, asset: Asset) -> Result<String, String> {
+    if let Some(there) = state.history.project().assets.iter().find(|a| a.path == path) {
+        return Ok(there.id.clone());
+    }
+    let (image, sound, seconds) = (asset.kind == AssetKind::Image, asset.has_audio, asset.duration);
+    let label = format!("Add {}", asset.name);
+    let out = state.apply_edit_from_agent(&label, &[EditCommand::AddAsset { asset }])?;
+    let id = out.first().and_then(|o| o.created.first()).cloned().ok_or("It couldn't be added to the library.")?;
+    if let Some(sender) = state.jobs_sender() {
+        crate::jobs::spawn_asset_analysis(sender, id.clone(), path.to_path_buf(), image, sound, seconds, 4);
+    }
+    Ok(id)
+}
+
+fn tool_level_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let usual = Levels::default();
+    let number = |key: &str, usual: f64, least: f64, most: f64| args.get(key).and_then(Value::as_f64).unwrap_or(usual).clamp(least, most);
+    let want = Levels {
+        voice: number("voice_lufs", usual.voice, -30.0, -8.0),
+        music_below: number("music_below", usual.music_below, 0.0, 40.0),
+        music_lift: number("music_lift", usual.music_lift, 0.0, 30.0),
+    };
+    if let Err(why) = level_sound(state, want, Some(reply_tx.clone())) {
+        let _ = reply_tx.send(ToolReply::error(why));
+    }
+}
+
+/// Measures the project's sound in the background; `sound_levelled` comes next.
+pub fn level_sound(state: &AppState, want: Levels, reply_tx: Option<Sender<ToolReply>>) -> Result<(), String> {
+    let sender = state.jobs_sender().ok_or("Background jobs unavailable.")?;
+    let project = Arc::clone(state.history.project());
+    thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loudness::level(&project, want).map_err(|e| e.to_string())))
+            .unwrap_or_else(|e| Err(format!("Measuring the sound failed: {}", panic_message(e))));
+        let speech = !genshorts_core::speech_curve(&project).is_empty();
+        sender.send(JobEvent::SoundLevelled { result, speech, reply_tx });
+    });
+    Ok(())
+}
+
+pub fn sound_levelled(
+    state: &mut AppState,
+    result: Result<(Vec<EditCommand>, Vec<loudness::Measured>), String>,
+    speech: bool,
+    reply_tx: Option<Sender<ToolReply>>,
+) {
+    let done = result.and_then(|(edits, found)| {
+        if found.is_empty() {
+            return Err("There is no voice or music on the timeline to balance.".into());
+        }
+        if !edits.is_empty() {
+            let label = "Balance sound";
+            if reply_tx.is_some() { state.apply_edit_from_agent(label, &edits).map(drop)? } else { state.apply_edit(label, &edits).map(drop)? }
+        }
+        Ok((edits.len(), found))
+    });
+    let Some(reply_tx) = reply_tx else {
+        match done {
+            Ok((0, _)) => state.push_toast("The sound is already balanced", false),
+            Ok((_, found)) if found.iter().any(|f| f.too_quiet) => state.push_toast("Balanced, but one recording is too quiet to bring all the way up", false),
+            Ok(_) => state.push_toast("Voice and music balanced", false),
+            Err(why) => state.push_toast(why, true),
+        }
+        return;
+    };
+    let _ = reply_tx.send(match done {
+        Ok((changed, found)) => {
+            let mut about = json!({ "clips_changed": changed, "measured": found });
+            if !speech {
+                about["note"] = json!("No transcript, so the music doesn't get softer for speech. If someone speaks, transcribe and run this again.");
+            }
+            ToolReply::text(about.to_string())
+        }
+        Err(why) => ToolReply::error(why),
+    });
 }
 
 fn tool_search_sounds(args: &Value, reply_tx: Sender<ToolReply>) {
@@ -502,7 +640,7 @@ fn tool_download_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolRepl
         let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
         return;
     };
-    let folder = sounds_folder(state);
+    let folder = folder(state, "Sounds");
     thread::spawn(move || {
         let got = std::panic::catch_unwind(|| {
             let (path, sound) = sounds::download(&id, &folder)?;
@@ -550,6 +688,9 @@ fn tool_listen(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
                     "sound_from_to": [hundredths(heard.sounding.0), hundredths(heard.sounding.1)],
                     "peak_level_in_equal_parts": heard.levels.iter().map(|l| hundredths(f64::from(*l))).collect::<Vec<_>>(),
                 });
+                if let Ok(Some(lufs)) = loudness::loudness(&asset.path, 0.0, asset.duration) {
+                    about["lufs"] = json!((lufs * 10.0).round() / 10.0);
+                }
                 if let Some(bpm) = heard.bpm {
                     about["bpm"] = json!(bpm.round());
                     about["beats"] = json!(heard.beats.iter().take(400).map(|b| hundredths(*b)).collect::<Vec<_>>());

@@ -382,7 +382,7 @@ fn recognize_chunk(
     // Feed audio PCM sample buffers from AVAssetReader for this chunk's time range.
     let feed_res = autoreleasepool(|_| -> Result<()> {
         let Some(PcmAudioReader { reader, output }) =
-            create_pcm_audio_reader(path, RECOGNITION_SAMPLE_RATE, Some((chunk.start, chunk.end)))?
+            create_pcm_audio_reader(path, RECOGNITION_SAMPLE_RATE, 1, Some((chunk.start, chunk.end)))?
         else {
             return Ok(());
         };

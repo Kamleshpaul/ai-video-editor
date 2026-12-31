@@ -321,6 +321,8 @@ pub fn place(clip: &Clip, at: Placement) -> EditCommand {
         color: None,
         text: None,
         style,
+        behind: None,
+        duck: None,
     }
 }
 

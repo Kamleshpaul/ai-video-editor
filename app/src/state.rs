@@ -822,6 +822,8 @@ impl AppState {
             color: None,
             text: Some(typed.clone()),
             style: None,
+            behind: None,
+            duck: None,
         };
         if self.title_revision == Some(self.history.revision()) {
             if self.history.apply_joined(&[edit]).is_ok() {
@@ -1696,6 +1698,8 @@ impl AppState {
             JobEvent::SoundMade { path, seconds, credit, about, reply_tx } => {
                 crate::toolhost::sound_made(self, &path, seconds, credit, about, &reply_tx);
             }
+            JobEvent::GraphicMade { path, size, shown, reply_tx } => toolhost::graphic_made(self, &path, size, shown, &reply_tx),
+            JobEvent::SoundLevelled { result, speech, reply_tx } => toolhost::sound_levelled(self, result, speech, reply_tx),
             JobEvent::ProjectLoaded { path, result } => match result {
                 Ok(loaded) => {
                     self.remember_chat(&path, loaded.chat);
@@ -1829,6 +1833,8 @@ fn humanize_tool_name(name: &str) -> String {
         "make_sound" => "Made a sound".into(),
         "search_sounds" => "Searched for free sounds".into(),
         "download_sound" => "Downloaded a sound".into(),
+        "make_graphic" => "Drew a graphic".into(),
+        "level_sound" => "Balanced the sound".into(),
         "listen" => "Checked the sound".into(),
         "view_asset" => "Inspected clip".into(),
         "view_reference" => "Checked reference".into(),

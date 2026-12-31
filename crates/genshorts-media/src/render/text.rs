@@ -166,6 +166,7 @@ impl TextRasterCache {
         fade_in: Frame,
         fade_out: Frame,
         fps: f64,
+        turn: f64,
     ) -> Option<Retained<CIImage>> {
         if text.trim().is_empty() || clip_duration <= 0 {
             return None;
@@ -193,7 +194,7 @@ impl TextRasterCache {
         let raster = self.get_or_rasterize(&key, text, None, style, out_w, out_h, None, 1.0, visible_chars)?;
         let (alpha, anim_scale, anim_dy_px) =
             crate::look::text_entry(style.animation, clip_frame, clip_duration, fade_in, fade_out, fps, out_w, out_h, true);
-        Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px))
+        Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px, turn))
     }
 
     pub fn render_caption_cue(
@@ -251,7 +252,7 @@ impl TextRasterCache {
 
         let (alpha, anim_scale, anim_dy_px) =
             crate::look::text_entry(style.animation, age, duration, 0, 0, fps, out_w, out_h, false);
-        Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px))
+        Some(place_raster(&raster, style, out_w, out_h, alpha, anim_scale, anim_dy_px, 0.0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -298,6 +299,8 @@ impl TextRasterCache {
     }
 }
 
+/// `turn` is in degrees, clockwise, about the middle of the words.
+#[allow(clippy::too_many_arguments)]
 fn place_raster(
     raster: &RasterizedText,
     style: &TextStyle,
@@ -306,6 +309,7 @@ fn place_raster(
     alpha: f64,
     anim_scale: f64,
     anim_dy_px: f64,
+    turn: f64,
 ) -> Retained<CIImage> {
     let img = raster.image.0.clone();
     // Anchor center of rasterized block at (style.x * out_w, (1 - style.y) * out_h).
@@ -317,7 +321,9 @@ fn place_raster(
     let tx = crate::render::ci_util::tx_translation(-rw * 0.5, -rh * 0.5);
     let sc = crate::render::ci_util::tx_scale(anim_scale, anim_scale);
     let mv = crate::render::ci_util::tx_translation(cx, cy);
-    let mat = concat_transform(concat_transform(tx, sc), mv);
+    // Core Image's y goes up, so clockwise is negative.
+    let rt = crate::render::ci_util::tx_rotation(-turn.to_radians());
+    let mat = concat_transform(concat_transform(concat_transform(tx, sc), rt), mv);
     let placed = unsafe { img.imageByApplyingTransform(mat) };
 
     if alpha < 0.999 {

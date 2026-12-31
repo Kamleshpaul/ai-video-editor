@@ -299,7 +299,7 @@ impl Words {
         let look = Look { words: vec![text], caption: false, style: plain(style), size, active: None, pop: 100, shown };
         let (alpha, scale, up) =
             look::text_entry(style.animation, age, clip.duration, clip.fade_in, clip.fade_out, fps, size.0 as f64, size.1 as f64, true);
-        self.place(look, style, alpha as f32 * clip.transform.opacity.clamp(0.0, 1.0), scale, up)
+        self.place(look, style, alpha as f32 * clip.transform.opacity.clamp(0.0, 1.0), scale, up, f64::from(clip.transform.rotation))
     }
 
     pub fn caption(&mut self, size: (usize, usize), cue: &CaptionCue, style: &TextStyle, frame: Frame, fps: f64) -> Option<Placed> {
@@ -315,10 +315,10 @@ impl Words {
         let pop = (pop * 20.0).round() as i32 * 5;
         let look = Look { words, caption: true, style: plain(style), size, active, pop, shown };
         let (alpha, scale, up) = look::text_entry(style.animation, age, duration, 0, 0, fps, size.0 as f64, size.1 as f64, false);
-        self.place(look, style, alpha as f32, scale, up)
+        self.place(look, style, alpha as f32, scale, up, 0.0)
     }
 
-    fn place(&mut self, look: Look, style: &TextStyle, alpha: f32, scale: f64, up: f64) -> Option<Placed> {
+    fn place(&mut self, look: Look, style: &TextStyle, alpha: f32, scale: f64, up: f64, turn: f64) -> Option<Placed> {
         let (all_w, all_h) = (look.size.0 as f64, look.size.1 as f64);
         let picture = match self.made.iter().position(|(l, _)| *l == look) {
             Some(at) => self.made[at].1.clone(),
@@ -338,14 +338,15 @@ impl Words {
         let (cx, cy) = (f64::from(style.x) * all_w, f64::from(style.y) * all_h - up);
         // Unscaled words land on whole pixels and stay crisp.
         let (mut dx, mut dy) = (cx - w * 0.5, cy - h * 0.5);
-        if (scale - 1.0).abs() < 1e-3 {
+        if (scale - 1.0).abs() < 1e-3 && turn == 0.0 {
             (dx, dy) = (dx.round(), dy.round());
         }
-        let (middle, half) = (dy + h * 0.5, h * 0.5 * scale + 1.0);
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let (middle, half) = (dy + h * 0.5, (h * cos.abs() + w * sin.abs()) * 0.5 * scale + 1.0);
         Some(Placed {
             picture,
             alpha,
-            back: Place::about(w * 0.5, h * 0.5, scale, 0.0, dx, dy).back(),
+            back: Place::about(w * 0.5, h * 0.5, scale, turn, dx, dy).back(),
             top: (middle - half) as f32,
             bottom: (middle + half) as f32,
         })

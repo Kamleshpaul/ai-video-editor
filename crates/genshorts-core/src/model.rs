@@ -141,6 +141,17 @@ pub struct Clip {
     /// Applied in order, on top of the colours. Not for text or audio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// Drawn right after the main video, with the people in it cut out and put back on top.
+    /// For text, and for pictures and videos above the main track.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub behind: bool,
+    /// How many decibels quieter it plays while someone speaks, 0..=60. For sound.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duck: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// Something that keeps happening to a clip's picture while it plays.

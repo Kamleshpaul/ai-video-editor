@@ -5,13 +5,14 @@ use crate::render::ci_util::{
     ci_vector4, ns_f64, offline_placeholder, solid_color_image, transparent_image, tx_rotation,
     tx_scale, tx_translation,
 };
-use crate::common::find_active_transition;
+use crate::common::{behind_people, find_active_transition};
 use crate::look;
 use crate::render::text::{TextRasterCache, ensure_fonts_registered};
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_image::CIImage;
+use objc2_foundation::NSNumber;
 use genshorts_core::{
     AssetKind, CaptionCue, Clip, ClipContent, ColorAdjust, Fit, Frame, Project, Rgba,
     TrackKind, TransitionKind,
@@ -58,19 +59,19 @@ pub(crate) fn draw_frame_with_cues(
     let fps = project.canvas.fps.max(1) as f64;
 
     let mut acc = solid_color_image(project.canvas.background, wf, hf);
-    let mut first_video_track_seen = false;
+    let behind = behind_people(project, frame);
+    let is_behind = |at: usize, clip: &Clip| clip.behind && behind.as_ref().is_some_and(|(main, _)| *main != at);
 
-    for track in &project.tracks {
+    for (at, track) in project.tracks.iter().enumerate() {
         if track.hidden {
             continue;
         }
         match track.kind {
             TrackKind::Audio => {}
             TrackKind::Video => {
-                let is_base_video = !first_video_track_seen;
-                first_video_track_seen = true;
-
-                if let Some(tr) = find_active_transition(&track.clips, frame) {
+                if let Some(tr) = find_active_transition(&track.clips, frame)
+                    .filter(|tr| !is_behind(at, &track.clips[tr.outgoing_idx]) && !is_behind(at, &track.clips[tr.incoming_idx]))
+                {
                     let from_clip = &track.clips[tr.outgoing_idx];
                     let to_clip = &track.clips[tr.incoming_idx];
                     let from_img = render_media_clip(
@@ -99,6 +100,7 @@ pub(crate) fn draw_frame_with_cues(
                     };
                     acc = composite_over(&blended, &acc, canvas_rect);
                 } else if let Some(clip) = track.clips.iter().find(|c| c.contains(frame))
+                    && !is_behind(at, clip)
                     && let Some(layer) = render_media_clip(
                         project,
                         clip,
@@ -109,8 +111,18 @@ pub(crate) fn draw_frame_with_cues(
                         image_cache,
                     )
                 {
-                    let _ = is_base_video;
                     acc = composite_over(&layer, &acc, canvas_rect);
+                }
+                if let Some((_, clips)) = behind.as_ref().filter(|(main, _)| *main == at) {
+                    let mut under = acc.clone();
+                    for clip in clips {
+                        let layer = render_text(clip, frame, wf, hf, fps, text_cache)
+                            .or_else(|| render_media_clip(project, clip, frame, wf, hf, video_source, image_cache));
+                        if let Some(layer) = layer {
+                            under = composite_over(&layer, &under, canvas_rect);
+                        }
+                    }
+                    acc = people_over(&acc, under, canvas_rect);
                 }
             }
             TrackKind::Text => {
@@ -118,22 +130,10 @@ pub(crate) fn draw_frame_with_cues(
                     if !clip.contains(frame) {
                         continue;
                     }
-                    if let ClipContent::Text { text, style } = &clip.content
-                        && let Some(txt_img) = text_cache.render_text_clip(
-                            text,
-                            style,
-                            wf,
-                            hf,
-                            frame - clip.start,
-                            clip.duration,
-                            clip.fade_in,
-                            clip.fade_out,
-                            fps,
-                        )
+                    if !is_behind(at, clip)
+                        && let Some(words) = render_text(clip, frame, wf, hf, fps, text_cache)
                     {
-                        let opacity = clip.transform.opacity.clamp(0.0, 1.0) as f64;
-                        let txt_img = if opacity < 0.999 { multiply_alpha(&txt_img, opacity) } else { txt_img };
-                        acc = composite_over(&txt_img, &acc, canvas_rect);
+                        acc = composite_over(&words, &acc, canvas_rect);
                     }
                 }
             }
@@ -158,6 +158,62 @@ pub(crate) fn draw_frame_with_cues(
     }
 
     unsafe { acc.imageByCroppingToRect(canvas_rect) }
+}
+
+fn render_text(
+    clip: &Clip,
+    frame: Frame,
+    wf: f64,
+    hf: f64,
+    fps: f64,
+    text_cache: &mut TextRasterCache,
+) -> Option<Retained<CIImage>> {
+    let ClipContent::Text { text, style } = &clip.content else { return None };
+    let words = text_cache.render_text_clip(
+        text,
+        style,
+        wf,
+        hf,
+        frame - clip.start,
+        clip.duration,
+        clip.fade_in,
+        clip.fade_out,
+        fps,
+        f64::from(clip.transform.rotation),
+    )?;
+    let opacity = clip.transform.opacity.clamp(0.0, 1.0) as f64;
+    Some(if opacity < 0.999 { multiply_alpha(&words, opacity) } else { words })
+}
+
+/// The people in `picture`, cut out and laid over `under`. Just `under` when that can't be done.
+fn people_over(picture: &CIImage, under: Retained<CIImage>, rect: CGRect) -> Retained<CIImage> {
+    // Finding people takes as long at any size; it is quicker to hand over a small picture.
+    let small = (1024.0 / rect.size.width.max(rect.size.height)).min(1.0);
+    // SAFETY: Valid CIImage and a finite scale.
+    let seen = unsafe { picture.imageByApplyingTransform(tx_scale(small, small)) };
+    let balanced = NSNumber::new_i32(1);
+    let Some(mask) = apply_filter(&seen, "CIPersonSegmentation", &[("inputQualityLevel", &balanced)]) else {
+        return under;
+    };
+    let mask = normalize_origin(&mask);
+    // SAFETY: Valid CIImage.
+    let size = unsafe { mask.extent() }.size;
+    if !(size.width >= 1.0 && size.height >= 1.0 && size.width.is_finite() && size.height.is_finite()) {
+        return under;
+    }
+    // SAFETY: Valid CIImage and finite scales.
+    let mask = unsafe {
+        mask.imageByClampingToExtent()
+            .imageByApplyingTransform(tx_scale(rect.size.width / size.width, rect.size.height / size.height))
+            .imageByCroppingToRect(rect)
+    };
+    // Where it is nearly sure, be sure: otherwise bright words shine through dark hair.
+    let firm = ci_vector4(1.0 / 0.6, 0.0, 0.0, 0.0);
+    let less = ci_vector4(-0.1 / 0.6, 0.0, 0.0, 0.0);
+    let mask = apply_filter(&mask, "CIColorMatrix", &[("inputRVector", &firm), ("inputBiasVector", &less)])
+        .and_then(|m| apply_filter(&m, "CIColorClamp", &[]))
+        .unwrap_or(mask);
+    apply_filter(picture, "CIBlendWithRedMask", &[("inputBackgroundImage", &under), ("inputMaskImage", &mask)]).unwrap_or(under)
 }
 
 fn composite_over(fg: &CIImage, bg: &CIImage, rect: CGRect) -> Retained<CIImage> {

@@ -1,8 +1,9 @@
 //! Sound: decoding files, changing speed without changing pitch, and mixing a project.
 use super::platform;
 use crate::common::{find_active_transition, transition_halves};
+use crate::loudness::ducked;
 use crate::{MediaError, Result};
-use genshorts_core::{AssetKind, ClipContent, Project, TrackKind};
+use genshorts_core::{AssetKind, ClipContent, Project, TrackKind, curve_at, speech_curve};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -258,6 +259,8 @@ pub(super) struct Segment {
     pub gain: f32,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// How many decibels quieter while someone speaks.
+    pub duck: f32,
 }
 
 pub(super) fn segments(project: &Project) -> Vec<Segment> {
@@ -306,7 +309,7 @@ pub(super) fn segments(project: &Project) -> Vec<Segment> {
                 let k = len / (fade_in + fade_out);
                 (fade_in, fade_out) = (fade_in * k, fade_out * k);
             }
-            all.push(Segment { path: asset.path.clone(), start, end, source, speed, gain, fade_in, fade_out });
+            all.push(Segment { path: asset.path.clone(), start, end, source, speed, gain, fade_in, fade_out, duck: clip.duck });
         }
     }
     all
@@ -324,12 +327,14 @@ pub(super) struct Mixer {
     rate: f64,
     voices: Vec<(Segment, Voice)>,
     part: Vec<Stereo>,
+    /// How much someone is speaking.
+    speech: Vec<(f64, f64)>,
 }
 
 impl Mixer {
     pub fn new(project: &Project, rate: u32) -> Self {
         let voices = segments(project).into_iter().map(|s| (s, Voice::Closed)).collect();
-        Self { rate: f64::from(rate), voices, part: Vec::new() }
+        Self { rate: f64::from(rate), voices, part: Vec::new(), speech: speech_curve(project) }
     }
 
     /// Whether anything is ever heard.
@@ -337,7 +342,7 @@ impl Mixer {
         self.voices.is_empty()
     }
 
-    /// Fills `out` with what is heard from sample `at` on.
+    /// Fills `out` with what is heard from sample `at` on. It may be louder than 1: see `Limiter`.
     pub fn fill(&mut self, at: i64, out: &mut [Stereo]) {
         out.fill([0.0; 2]);
         for (seg, voice) in &mut self.voices {
@@ -374,16 +379,15 @@ impl Mixer {
                 }
                 Voice::Closed | Voice::Silent => continue,
             }
+            let speech = &self.speech;
+            let speaking = |n: i64| if seg.duck > 0.0 { ducked(seg.duck, curve_at(speech, n as f64 / self.rate)) } else { 1.0 };
             let (rise, fall) = ((seg.fade_in * self.rate) as f32, (seg.fade_out * self.rate) as f32);
             for (n, (o, s)) in out[(from - at) as usize..].iter_mut().zip(&self.part).enumerate() {
                 let n = from + n as i64;
-                let k = ((n - first) as f32 / rise.max(1.0)).min((last - n) as f32 / fall.max(1.0)).clamp(0.0, 1.0) * seg.gain;
+                let k = ((n - first) as f32 / rise.max(1.0)).min((last - n) as f32 / fall.max(1.0)).clamp(0.0, 1.0) * seg.gain * speaking(n);
                 o[0] += s[0] * k;
                 o[1] += s[1] * k;
             }
-        }
-        for o in out {
-            *o = o.map(|v| v.clamp(-1.0, 1.0));
         }
     }
 }

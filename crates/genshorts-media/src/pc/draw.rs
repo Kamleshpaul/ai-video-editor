@@ -6,7 +6,7 @@ use super::gpu::Gpu;
 use super::grade::Grade;
 use super::picture::{Place, Px, Raw, colour, times};
 use super::words::{Placed, Words};
-use crate::common::find_active_transition;
+use crate::common::{behind_people, find_active_transition};
 use crate::look::{self, Feel};
 use crate::{Result, ThumbImage};
 use genshorts_core::{AssetKind, CaptionCue, Clip, ClipContent, Fit, Frame, Project, Rgba, TrackKind, TransitionKind};
@@ -106,11 +106,15 @@ impl Painter {
 fn draw<B: Brush>(b: &mut B, project: &Project, frame: Frame, size: (usize, usize), cues: &[CaptionCue], pictures: &mut dyn Pictures, words: &mut Words) -> B::L {
     let fps = f64::from(project.canvas.fps.max(1));
     let mut all = b.filled(colour(Rgba { a: 1.0, ..project.canvas.background }));
-    for track in project.tracks.iter().filter(|t| !t.hidden) {
+    let behind = behind_people(project, frame);
+    let is_behind = |at: usize, clip: &Clip| clip.behind && behind.as_ref().is_some_and(|(main, _)| *main != at);
+    for (at, track) in project.tracks.iter().enumerate().filter(|(_, t)| !t.hidden) {
         match track.kind {
             TrackKind::Audio => {}
             TrackKind::Video => {
-                let layer = if let Some(tr) = find_active_transition(&track.clips, frame) {
+                let layer = if let Some(tr) = find_active_transition(&track.clips, frame)
+                    .filter(|tr| !is_behind(at, &track.clips[tr.outgoing_idx]) && !is_behind(at, &track.clips[tr.incoming_idx]))
+                {
                     let from = media(b, project, &track.clips[tr.outgoing_idx], frame, size, pictures);
                     let to = media(b, project, &track.clips[tr.incoming_idx], frame, size, pictures);
                     match (from, to) {
@@ -118,17 +122,24 @@ fn draw<B: Brush>(b: &mut B, project: &Project, frame: Frame, size: (usize, usiz
                         (from, to) => from.or(to),
                     }
                 } else {
-                    track.clips.iter().find(|c| c.contains(frame)).and_then(|clip| media(b, project, clip, frame, size, pictures))
+                    track.clips.iter().find(|c| c.contains(frame) && !is_behind(at, c)).and_then(|clip| media(b, project, clip, frame, size, pictures))
                 };
                 if let Some(layer) = layer {
                     all = b.over(all, &layer, 1.0);
                 }
+                // The Mac puts the people in the main video back on top of these. Nothing here
+                // can find people yet, so they only go below everything else.
+                for clip in behind.iter().filter(|(main, _)| *main == at).flat_map(|(_, clips)| clips) {
+                    if let Some(layer) = media(b, project, clip, frame, size, pictures) {
+                        all = b.over(all, &layer, 1.0);
+                    } else if let Some(placed) = title(words, clip, frame, size, fps) {
+                        all = b.words(all, &placed);
+                    }
+                }
             }
             TrackKind::Text => {
-                for clip in track.clips.iter().filter(|c| c.contains(frame)) {
-                    if let ClipContent::Text { text, style } = &clip.content
-                        && let Some(placed) = words.title(size, text, style, clip, frame, fps)
-                    {
+                for clip in track.clips.iter().filter(|c| c.contains(frame) && !is_behind(at, c)) {
+                    if let Some(placed) = title(words, clip, frame, size, fps) {
                         all = b.words(all, &placed);
                     }
                 }
@@ -143,6 +154,11 @@ fn draw<B: Brush>(b: &mut B, project: &Project, frame: Frame, size: (usize, usiz
         }
     }
     all
+}
+
+fn title(words: &mut Words, clip: &Clip, frame: Frame, size: (usize, usize), fps: f64) -> Option<Placed> {
+    let ClipContent::Text { text, style } = &clip.content else { return None };
+    words.title(size, text, style, clip, frame, fps)
 }
 
 /// Shown for a clip whose file is missing.

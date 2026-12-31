@@ -18,7 +18,11 @@
 - **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Gemini and others.
 - **Copy a look you like.** Drop in reference videos and the AI matches their pace and look.
 - **More than cuts.** It layers clips and titles and adds transitions, camera moves and effects.
+- **Words behind the person.** A big title can sit behind someone's head, cut out frame by frame. Mac
+  only for now: on Windows the title stays in front.
+- **Its own graphics.** The AI draws cards, stars, arrows and checklists to match your video.
 - **Sound included.** The AI makes music and sound effects, or finds free ones on the internet.
+- **Levels done for you.** Voices come out at -14 LUFS and music gets softer while someone speaks.
 - **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.
 - **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
@@ -28,7 +32,7 @@
 
 ## Install
 
-Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/ai-video-editor/releases).
+Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/genshorts/releases).
 
 **Mac** (Apple silicon, macOS 14 or later)
 
@@ -71,7 +75,7 @@ You need [Rust](https://rustup.rs) 1.99 or later, and Xcode's command line tools
 Studio's C++ build tools on Windows.
 
 ```sh
-git clone https://github.com/Kamleshpaul/ai-video-editor.git genshorts
+git clone https://github.com/Kamleshpaul/genshorts.git
 cd genshorts
 cargo run --release -p genshorts -- bundle --out dist
 open "dist/Genshorts.app"

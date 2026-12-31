@@ -1,7 +1,7 @@
 # Security
 
 Please don't report security problems in a public issue. Use
-[Report a vulnerability](https://github.com/Kamleshpaul/ai-video-editor/security/advisories/new) instead.
+[Report a vulnerability](https://github.com/Kamleshpaul/genshorts/security/advisories/new) instead.
 
 Say what happens, how to repeat it, and which version you use. Fixes go into the newest release.
 

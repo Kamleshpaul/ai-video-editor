@@ -16,6 +16,8 @@
 //! | `make_sound` | `kind`, `name`, `seconds?` | a new audio asset: music in a mood, or a sound effect |
 //! | `search_sounds` | `query`, `kind`, `max_seconds?` | free music and effects on the internet, with ids |
 //! | `download_sound` | `id` | downloads a search result as a new audio asset |
+//! | `make_graphic` | `name`, `svg`, `size?` | draws an SVG as a new picture asset, and shows it |
+//! | `level_sound` | `voice_lufs?`, `music_below?`, `music_lift?` | sets the volumes: voice to a loudness, music under it |
 //! | `listen` | `asset` | how loud it is over time, and its beats |
 //! | `undo` | – | undoes the last step |
 use serde_json::{Value, json};
@@ -41,6 +43,8 @@ EditCommand examples:
 - detach_audio: {"op":"detach_audio","clip":"c1"}
 - set_speed: {"op":"set_speed","clip":"c1","speed":1.25}
 - update_clip: {"op":"update_clip","clip":"c1","volume":0.8,"fade_in":6,"fade_out":12,"motion":"punch_in","transform":{"x":0.0,"y":0.0,"scale":1.15,"rotation":0.0,"opacity":1.0,"corner_radius":0.0},"fit":"blur_fit","color":{"contrast":0.1,"saturation":0.15}}
+- update_clip: {"op":"update_clip","clip":"c9","behind":true}
+- update_clip: {"op":"update_clip","clip":"c5","duck":8}
 - set_effects: {"op":"set_effects","clip":"c1","effects":[{"kind":"glow","amount":0.4},{"kind":"shake","amount":0.3}]}
 - set_transition: {"op":"set_transition","clip":"c2","transition":{"kind":"crossfade","frames":8}}
 - set_all_transitions: {"op":"set_all_transitions","transition":null}
@@ -65,10 +69,13 @@ What there is to choose from:
 * motion: none, zoom_in, zoom_out, pan_left, pan_right, punch_in, float; and for overlays coming in: pop_in, slide_in_left, slide_in_right, slide_in_up
 * transition kinds: crossfade, dip_to_black, flash, slide_left, slide_right, slide_up, slide_down, zoom, whip, spin, blur, glitch, circle
 * title and caption animation (in a style): none, fade, pop, slide_up, typewriter, bounce, zoom
+* behind (text, or a clip above the main video): the person in the main video is cut out and stays in front of it. For one huge word or a graphic around their head. Works on a Mac; on Windows it is drawn under the other layers but over the person, so there keep it clear of faces
+* duck (sound clips): how many dB softer it plays while someone speaks
+* tilt: `transform.rotation` in degrees, clockwise, turns text as well as pictures. -4 to -8 makes a title with a background look like a card stuck on
 * layers: add_track kind video for more overlays. A small overlay with `transform` (scale, x, y, rotation, corner_radius) is a sticker, card or picture-in-picture; two or three clips scaled and offset make a split screen or collage. Emoji in add_text work as stickers."##;
 
 /// Every tool's name.
-pub const TOOLS: [&str; 17] = [
+pub const TOOLS: [&str; 19] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -83,6 +90,8 @@ pub const TOOLS: [&str; 17] = [
     "make_sound",
     "search_sounds",
     "download_sound",
+    "make_graphic",
+    "level_sound",
     "listen",
     "ask_user",
     "undo",
@@ -363,8 +372,35 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "make_graphic",
+            "description": "Draws a picture you design as SVG and adds it to the library as a transparent image: a card, badge, star, arrow, icon, toggle, checklist row, underline, speech bubble, progress bar or chart. Returns the asset id and shows how it came out. It isn't on the timeline until you `add_clip` it (`fit` \"fit\", on a video track above the main one) and `update_clip` its transform (`scale` 1 is as wide or tall as the canvas) and a motion such as `pop_in`. For something that changes, such as a toggle switching on or a list being ticked, draw each state with the same viewBox and place them one after another.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "A short name, such as \"yellow star\"." },
+                    "svg": { "type": "string", "description": "A whole <svg> element with a viewBox cropped close to the drawing. Leave the background empty. Shapes, paths, gradients, filters (drop shadows) and <text> in fonts from list_fonts work; <image>, scripts, animation and emoji don't. Keep lines and letters thick enough for a phone." },
+                    "size": { "type": "integer", "minimum": 16, "maximum": 3840, "description": "Longer side in pixels, 1080 if left out. Make it about as large as it will be shown." }
+                },
+                "required": ["name", "svg"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "level_sound",
+            "description": "Measures the voice and the music on the timeline and sets their volumes: the voice to a loudness phones and social apps play well, the music under it, and softer still only while someone speaks. Leaves sound effects alone. Replaces volumes set before. Run it once the cut, the transcript and the music are in place; without a transcript the music just stays low. Exports never clip, whatever the volumes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "voice_lufs": { "type": "number", "minimum": -30, "maximum": -8, "description": "-14 if left out." },
+                    "music_below": { "type": "number", "minimum": 0, "maximum": 40, "description": "How many dB below the voice the music is while someone speaks. 18 if left out; 12 for a music-led piece." },
+                    "music_lift": { "type": "number", "minimum": 0, "maximum": 30, "description": "How many dB louder than that it gets when nobody speaks. 8 if left out." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "listen",
-            "description": "Measures an audio or video asset you can't hear: where sound starts and stops, how loud it is over time, and the tempo and beat times when it has a steady beat. Use it on the person's own music before cutting to it, and to see how long a sound effect really is.",
+            "description": "Measures an audio or video asset you can't hear: where sound starts and stops, its loudness in LUFS and how loud it is over time, and the tempo and beat times when it has a steady beat. Use it on the person's own music before cutting to it, and to see how long a sound effect really is.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "asset": { "type": "string", "description": "Asset id." } },
@@ -461,8 +497,10 @@ mod tests {
             "view_reference",
             "transcribe",
             "make_sound",
-    "search_sounds",
-    "download_sound",
+            "search_sounds",
+            "download_sound",
+            "make_graphic",
+            "level_sound",
             "listen",
             "ask_user",
             "undo",

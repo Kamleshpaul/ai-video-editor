@@ -6,7 +6,7 @@ members = ["crates/*", "app"]
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/Kamleshpaul/ai-video-editor"
+repository = "https://github.com/Kamleshpaul/genshorts"
 rust-version = "1.99"
 
 [workspace.dependencies]
@@ -32,6 +32,7 @@ objc2-core-graphics = "0.3.2"
 objc2-core-text = "0.3.2"
 objc2-image-io = "0.3.2"
 objc2-speech = "0.3.2"
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
 # Windows only:
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 cpal = "0.18"

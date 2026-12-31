@@ -134,6 +134,10 @@ pub enum EditCommand {
         text: Option<String>,
         #[serde(default)]
         style: Option<TextStyle>,
+        #[serde(default)]
+        behind: Option<bool>,
+        #[serde(default)]
+        duck: Option<f32>,
     },
     /// Replaces a video or picture clip's effects; an empty list clears them.
     SetEffects { clip: Id, effects: Vec<Effect> },
@@ -297,6 +301,8 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             color,
             text,
             style,
+            behind,
+            duck,
         } => apply_update_clip(
             project,
             clip,
@@ -309,6 +315,8 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             *color,
             text.as_deref(),
             style.as_ref(),
+            *behind,
+            *duck,
         ),
         EditCommand::DuplicateClip { clip, at } => apply_duplicate_clip(project, clip, *at),
         EditCommand::DetachAudio { clip } => apply_detach_audio(project, clip),
@@ -674,6 +682,8 @@ fn apply_add_clip(
         motion: Motion::default(),
         color: ColorAdjust::default(),
         effects: Vec::new(),
+        behind: false,
+        duck: 0.0,
     };
     project.tracks[target_ti].clips.push(clip);
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
@@ -845,6 +855,8 @@ fn apply_add_text(
         motion: Motion::default(),
         color: ColorAdjust::default(),
         effects: Vec::new(),
+        behind: false,
+        duck: 0.0,
     });
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
     let tid = project.tracks[target_ti].id.clone();
@@ -1320,6 +1332,8 @@ fn apply_update_clip(
     color: Option<ColorAdjust>,
     text: Option<&str>,
     style: Option<&TextStyle>,
+    behind: Option<bool>,
+    duck: Option<f32>,
 ) -> Result<EditOutcome, EditError> {
     let (ti, ci) = find_clip_pos(project, clip_id)?;
     if project.tracks[ti].locked {
@@ -1358,8 +1372,28 @@ fn apply_update_clip(
     if let Some(s) = style {
         check_text_style("style", s)?;
     }
+    if let Some(d) = duck {
+        check_f32("duck", d, 0.0, 60.0)?;
+        if is_text && d > 0.0 {
+            return Err(EditError::new(format!("duck is for sound, and {clip_id:?} is text")));
+        }
+    }
+    if behind == Some(true) {
+        let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video);
+        if project.tracks[ti].kind == TrackKind::Audio || main == Some(ti) {
+            return Err(EditError::new(format!(
+                "only text, and pictures or videos above the main video track, can go behind the person; {clip_id:?} is neither"
+            )));
+        }
+    }
 
     let clip = &mut project.tracks[ti].clips[ci];
+    if let Some(b) = behind {
+        clip.behind = b;
+    }
+    if let Some(d) = duck {
+        clip.duck = d;
+    }
     if let Some(v) = volume {
         clip.volume = v;
     }

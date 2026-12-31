@@ -147,7 +147,7 @@ fn scene_editing(s: &mut AppState) {
     s.selected_clips.clear();
 }
 
-fn scene_clip_selected(s: &mut AppState) {
+pub fn scene_clip_selected(s: &mut AppState) {
     populate_rich_project(s);
     s.selected_clips = vec!["c1".into()];
     s.inspector_tab = InspectorTab::Clip;
@@ -443,7 +443,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                     temperature: 0.12,
                     ..ColorAdjust::default()
                 },
-                effects: Vec::new(),
+                effects: Vec::new(), behind: false, duck: 0.0,
             },
             Clip {
                 id: "c2".into(),
@@ -465,7 +465,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::ZoomIn,
                 color: ColorAdjust::default(),
-                effects: Vec::new(),
+                effects: Vec::new(), behind: false, duck: 0.0,
             },
             Clip {
                 id: "c3".into(),
@@ -487,7 +487,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(),
+                effects: Vec::new(), behind: false, duck: 0.0,
             },
         ],
     };
@@ -522,7 +522,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(),
+            effects: Vec::new(), behind: false, duck: 0.0,
         }],
     };
 
@@ -549,7 +549,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(),
+                effects: Vec::new(), behind: false, duck: 0.0,
             },
             Clip {
                 id: "c_t2".into(),
@@ -566,7 +566,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(),
+                effects: Vec::new(), behind: false, duck: 0.0,
             },
         ],
     };
@@ -595,7 +595,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(),
+            effects: Vec::new(), behind: false, duck: 0.0,
         }],
     };
 

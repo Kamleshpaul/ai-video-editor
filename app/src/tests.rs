@@ -1669,6 +1669,8 @@ fn how_long_frames_take() {
                 let _ = s.apply_edit("Set opacity", &[EditCommand::UpdateClip {
                     clip: "long1".into(), volume: None, fade_in: None, fade_out: None,
                     transform: Some(transform), fit: None, motion: None, color: None, text: None, style: None,
+                    behind: None,
+                    duck: None,
                 }]);
                 s.trying = false;
             })
@@ -1710,4 +1712,70 @@ fn projects_from_before_the_app_was_renamed_still_open() {
     use std::path::Path;
     assert!(is_project(Path::new("/a/Trip.genshorts")) && is_project(Path::new("/a/Trip.aivideo")) && is_project(Path::new("/a/TRIP.AIVIDEO")));
     assert!(!is_project(Path::new("/a/Trip.mp4")) && !is_project(Path::new("/a/aivideo")));
+}
+
+/// Calls a tool as an agent would, and waits for what it says.
+fn use_tool(s: &mut AppState, name: &str, arguments: serde_json::Value) -> genshorts_agent::ToolReply {
+    let (reply_tx, reply) = std::sync::mpsc::channel();
+    crate::toolhost::handle_tool_call(s, crate::jobs::ToolRequest { name: name.into(), arguments, reply_tx });
+    for i in 0..600 {
+        s.poll(f64::from(i) * 0.05);
+        if let Ok(reply) = reply.try_recv() {
+            return reply;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{name} never answered");
+}
+
+fn said(reply: &genshorts_agent::ToolReply) -> serde_json::Value {
+    match reply.content.first() {
+        Some(genshorts_agent::ToolContent::Text(t)) => serde_json::from_str(t).unwrap_or_else(|_| t.clone().into()),
+        _ => serde_json::Value::Null,
+    }
+}
+
+#[test]
+fn an_agent_can_draw_and_level_the_sound() {
+    use serde_json::json;
+    let mut s = working_state();
+    let star = |fill: &str| json!({ "name": "../Yellow star!", "svg": format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'><rect width='9' height='9' fill='{fill}'/></svg>"), "size": 200 });
+    let reply = use_tool(&mut s, "make_graphic", star("gold"));
+    assert!(!reply.is_error, "{:?}", said(&reply));
+    assert!(matches!(reply.content.get(1), Some(genshorts_agent::ToolContent::Image { .. })));
+    let id = said(&reply)["asset"].as_str().unwrap().to_string();
+    let asset = s.history.project().asset(&id).unwrap().clone();
+    assert_eq!((asset.width, asset.height, asset.name.as_str()), (200, 100, "Yellow star"));
+    assert!(asset.path.parent().unwrap().ends_with("Graphics"));
+    // The same again is the same picture; another by that name leaves the first alone.
+    assert_eq!(said(&use_tool(&mut s, "make_graphic", star("gold")))["asset"], json!(id));
+    assert_ne!(said(&use_tool(&mut s, "make_graphic", star("red")))["asset"], json!(id));
+    assert!(use_tool(&mut s, "make_graphic", json!({ "name": "x", "svg": "hello" })).is_error);
+
+    assert!(use_tool(&mut s, "level_sound", json!({})).is_error, "nothing to level yet");
+    let song = said(&use_tool(&mut s, "make_sound", json!({ "kind": "music", "name": "calm", "seconds": 10 })))["asset"].as_str().unwrap().to_string();
+    let track = s.history.project().tracks.iter().find(|t| t.kind == genshorts_core::TrackKind::Audio).unwrap().id.clone();
+    s.apply_edit("Add", &[EditCommand::AddClip { asset: song, track: Some(track), at: Some(0), source_in: 0.0, source_out: None, fit: None }]).unwrap();
+    let reply = use_tool(&mut s, "level_sound", json!({ "voice_lufs": -16 }));
+    assert!(!reply.is_error, "{:?}", said(&reply));
+    assert_eq!(said(&reply)["clips_changed"], json!(1));
+    assert_eq!(s.history.undo_label(), Some("Balance sound"));
+    crate::toolhost::sound_levelled(&mut s, Err("It broke".into()), false, None);
+    assert!(s.toasts.iter().any(|t| t.message == "It broke"));
+}
+
+#[test]
+fn a_title_can_go_behind_the_person_from_the_inspector() {
+    let mut rt = test_runtime(scenes::scene_clip_selected);
+    rt.update(|s, _| {
+        let title = s.history.project().tracks.iter().filter(|t| t.kind == genshorts_core::TrackKind::Text).flat_map(|t| &t.clips).next().map(|c| c.id.clone());
+        s.select_clip(title.unwrap(), false);
+    });
+    rt.frame(0.016);
+    rt.click("clip-behind");
+    rt.frame(0.016);
+    assert!(rt.state.selected_clip().unwrap().behind);
+    rt.click("clip-behind");
+    rt.frame(0.016);
+    assert!(!rt.state.selected_clip().unwrap().behind);
 }

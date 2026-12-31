@@ -572,6 +572,7 @@ pub(crate) struct PcmAudioReader {
 pub(crate) fn create_pcm_audio_reader(
     path: &Path,
     sample_rate: u32,
+    channels: u32,
     time_range: Option<(f64, f64)>,
 ) -> Result<Option<PcmAudioReader>> {
     let asset = open_av_asset(path)?;
@@ -623,7 +624,7 @@ pub(crate) fn create_pcm_audio_reader(
 
     let v_fmt = NSNumber::numberWithUnsignedInt(K_AUDIO_FORMAT_LINEAR_PCM);
     let v_sr = NSNumber::numberWithDouble(sample_rate as f64);
-    let v_ch = NSNumber::numberWithUnsignedInt(1);
+    let v_ch = NSNumber::numberWithUnsignedInt(channels);
     let v_bits = NSNumber::numberWithUnsignedInt(16);
     let v_false = NSNumber::numberWithBool(false);
 
@@ -674,6 +675,47 @@ pub(crate) fn create_pcm_audio_reader(
     Ok(Some(PcmAudioReader { reader, output }))
 }
 
+/// The sound of `from..to` seconds of a file, a piece at a time, with its sample rate.
+pub(crate) fn hear(path: &Path, from: f64, to: f64, f: &mut dyn FnMut(u32, &[[f32; 2]])) -> Result<()> {
+    const RATE: u32 = 48_000;
+    if !path.is_file() {
+        return Err(MediaError::Message(format!("File not found: {}", path.display())));
+    }
+    if open_image_source(path).is_some() || to <= from {
+        return Ok(());
+    }
+    autoreleasepool(|_| {
+        let Some(PcmAudioReader { reader, output }) = create_pcm_audio_reader(path, RATE, 2, Some((from, to)))? else {
+            return Ok(());
+        };
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut sound: Vec<[f32; 2]> = Vec::new();
+        while autoreleasepool(|_| {
+            // SAFETY: `output` belongs to the started `reader`.
+            let Some(piece) = (unsafe { output.copyNextSampleBuffer() }) else { return false };
+            // SAFETY: `piece` is a valid CMSampleBuffer.
+            let Some(block) = (unsafe { piece.data_buffer() }) else { return true };
+            // SAFETY: `block` is a valid CMBlockBuffer.
+            bytes.resize(unsafe { block.data_length() }, 0);
+            let Some(to) = NonNull::new(bytes.as_mut_ptr()) else { return true };
+            // SAFETY: `bytes` has room for exactly the bytes asked for.
+            if bytes.is_empty() || unsafe { block.copy_data_bytes(0, bytes.len(), to.cast()) } != K_CM_BLOCK_BUFFER_NO_ERR {
+                return true;
+            }
+            let level = |a, b| f32::from(i16::from_le_bytes([a, b])) / 32768.0;
+            sound.clear();
+            sound.extend(bytes.as_chunks::<4>().0.iter().map(|&[a, b, c, d]| [level(a, b), level(c, d)]));
+            f(RATE, &sound);
+            true
+        }) {}
+        // SAFETY: `reader` is valid.
+        match unsafe { reader.status() } {
+            AVAssetReaderStatus::Failed => Err(MediaError::Message(format!("The sound of {} can't be read.", path.display()))),
+            _ => Ok(()),
+        }
+    })
+}
+
 fn waveform_av(path: &Path, per_second: u32, cancel: &CancelToken) -> Result<Vec<f32>> {
     // Low mono rate keeps memory tiny even on hour-long files while preserving slice peaks.
     let sample_rate = if per_second <= 2000 {
@@ -683,7 +725,7 @@ fn waveform_av(path: &Path, per_second: u32, cancel: &CancelToken) -> Result<Vec
     };
 
     let Some(PcmAudioReader { reader, output }) =
-        create_pcm_audio_reader(path, sample_rate, None)?
+        create_pcm_audio_reader(path, sample_rate, 1, None)?
     else {
         return Ok(Vec::new());
     };

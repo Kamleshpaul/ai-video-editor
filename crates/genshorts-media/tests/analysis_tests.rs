@@ -288,6 +288,8 @@ fn pace_finds_the_cuts_and_nothing_else() {
         h.apply("Move", &[EditCommand::UpdateClip {
             clip, volume: None, fade_in: None, fade_out: None, transform: None, fit: None,
             motion: Some(Motion::ZoomIn), color: None, text: None, style: None,
+            behind: None,
+            duck: None,
         }]).unwrap();
     }
     let video = dir.join("cut.mp4");

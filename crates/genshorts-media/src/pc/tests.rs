@@ -203,6 +203,24 @@ fn title(style: TextStyle, text: &str) -> Project {
     p
 }
 
+fn tilted(style: TextStyle, degrees: f32, behind: bool) -> Project {
+    let mut p = title(style, "Tilted card");
+    for c in p.tracks.iter_mut().filter(|t| t.kind == TrackKind::Text).flat_map(|t| &mut t.clips) {
+        c.transform.rotation = degrees;
+        c.behind = behind;
+    }
+    p
+}
+
+#[test]
+fn a_title_can_tilt() {
+    let s = TextStyle { font: "Helvetica Neue".into(), weight: 700, size: 90.0, animation: TextAnimation::None, ..Default::default() };
+    let draw = |degrees| crate::render_frame(&std::sync::Arc::new(tilted(s.clone(), degrees, false)), 15, 640).unwrap();
+    let flat = draw(0.0);
+    assert!(apart(&flat, &draw(20.0)) > 1.0);
+    assert!(apart(&flat, &draw(360.0)) < 0.5);
+}
+
 #[test]
 fn titles_match_the_mac() {
     let s = TextStyle { font: "Helvetica Neue".into(), weight: 700, size: 90.0, animation: TextAnimation::None, ..Default::default() };
@@ -216,7 +234,11 @@ fn titles_match_the_mac() {
         ("hindi".into(), title(TextStyle { ..s.clone() }, "नमस्ते दोस्तों"), 15),
         ("spaced".into(), title(TextStyle { letter_spacing: 12.0, uppercase: true, align: genshorts_core::Align::Left, size: 60.0, ..s.clone() }, "left aligned words"), 15),
         ("popping".into(), title(TextStyle { animation: TextAnimation::Pop, ..s.clone() }, "Pop goes it"), 3),
-        ("typing".into(), title(TextStyle { animation: TextAnimation::Typewriter, ..s }, "Typed out words"), 8),
+        ("typing".into(), title(TextStyle { animation: TextAnimation::Typewriter, ..s.clone() }, "Typed out words"), 8),
+        ("tilted".into(), tilted(TextStyle { background: Some(black), background_padding: 30.0, ..s.clone() }, -8.0, false), 15),
+        ("upright side".into(), tilted(s.clone(), 90.0, false), 15),
+        // Nobody is in these pictures, so nothing covers the words.
+        ("behind nobody".into(), tilted(s, 0.0, true), 15),
     ];
     compare("titles", cases, 3.0);
 }
@@ -433,4 +455,96 @@ fn how_fast() {
         }
         println!("{name}: {:.1} ms a frame", start.elapsed().as_secs_f64() * 1000.0 / 30.0);
     }
+}
+
+/// What an export sounds like, from the Mac's engine and from this one.
+fn exported(p: &Project, name: &str) -> [Vec<Stereo>; 2] {
+    let p = Arc::new(p.clone());
+    let out = folder().join(name);
+    let settings = crate::ExportSettings { short_side: 180, ..Default::default() };
+    crate::export(&p, &out, &settings, &|_| {}, &CancelToken::default()).unwrap();
+    let mut mac = Vec::new();
+    crate::analysis::hear(&out, 0.0, 60.0, &mut |rate, sound| {
+        assert_eq!(rate, 48_000);
+        mac.extend_from_slice(sound);
+    })
+    .unwrap();
+    let got = Arc::new(Mutex::new(Collected::default()));
+    let format = Format { width: 180, height: 320, fps: 30, hevc: false, bitrate: 1_000_000, sound: true };
+    let sink = got.clone();
+    super::export::write(&p, format, &move || Ok(Collect(sink.clone())), &|_| Ok(()), &|_| {}, &CancelToken::default()).unwrap();
+    let own = std::mem::take(&mut got.lock().unwrap().sound);
+    [mac, own]
+}
+
+#[test]
+fn levelled_sound_is_as_loud_as_asked_and_ducks_for_speech() {
+    let lufs = |sound: &[Stereo], from: f64, to: f64| {
+        let mut m = crate::loudness::Meter::default();
+        m.hear(48_000, &sound[(from * 48_000.0) as usize..(to * 48_000.0) as usize]);
+        m.lufs().unwrap_or(-99.0)
+    };
+    let mut p = project();
+    let words = vec![genshorts_core::Word { text: "hello".into(), start: 2.0, end: 4.0 }];
+    p.assets.push(Asset { id: "talk".into(), transcript: Some(genshorts_core::Transcript { locale: "en".into(), words }), ..tone("talk.wav", 300.0, 10.0) });
+    p.assets.push(Asset { id: "song".into(), ..tone("song.wav", 1000.0, 10.0) });
+    p.style.music_volume = 0.25;
+    let mut h = History::new(p);
+    let add = |asset: &str, track: &str| EditCommand::AddClip { asset: asset.into(), track: Some(track.into()), at: Some(0), source_in: 0.0, source_out: None, fit: None };
+    let made = h.apply("sound", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: None }, add("talk", "a1")]).unwrap();
+    let (track, talk) = (made[0].created[0].clone(), made[1].created[0].clone());
+    let song = h.apply("song", &[add("song", &track)]).unwrap()[0].created[0].clone();
+
+    let want = crate::loudness::Levels::default();
+    let (edits, found) = crate::loudness::level(h.project(), want).unwrap();
+    assert_eq!(found.iter().map(|m| (m.asset.as_str(), m.part)).collect::<Vec<_>>().len(), 2, "{found:?}");
+    h.apply("level", &edits).unwrap();
+    // Done once, there is nothing left to do.
+    assert!(crate::loudness::level(h.project(), want).unwrap().0.is_empty());
+
+    let only = |clip: &str| {
+        let mut p = (**h.project()).clone();
+        p.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.id != clip && [&talk, &song].contains(&&c.id)).for_each(|c| c.volume = 0.0);
+        p
+    };
+    for sound in exported(&only(&talk), "voice.mp4") {
+        assert!((lufs(&sound, 1.0, 9.0) + 14.0).abs() < 0.5, "voice {}", lufs(&sound, 1.0, 9.0));
+    }
+    for sound in exported(&only(&song), "music.mp4") {
+        let (under, between) = (lufs(&sound, 2.2, 3.8), lufs(&sound, 5.0, 9.0));
+        assert!((under + 32.0).abs() < 0.6 && (between + 24.0).abs() < 0.6, "music {under} {between}");
+    }
+    let mut loud = (**h.project()).clone();
+    loud.style.music_volume = 4.0;
+    loud.tracks.iter_mut().flat_map(|t| &mut t.clips).for_each(|c| (c.volume, c.duck) = (4.0, 0.0));
+    for sound in exported(&loud, "loud.mp4") {
+        let peak = sound.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.7 && peak < 0.95, "peak {peak}");
+    }
+}
+
+#[test]
+fn a_drawing_lies_over_the_shot_as_on_the_mac() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120"><rect x="5" y="5" width="190" height="110" rx="20" fill="#C6FF1A"/><circle cx="100" cy="60" r="35" fill="#101010" fill-opacity="0.6"/></svg>"##;
+    let g = crate::graphic::draw_svg(svg, 800, &[]).unwrap();
+    let path = folder().join("card.png");
+    std::fs::write(&path, &g.png).unwrap();
+    let mut p = project();
+    p.assets.push(asset("card", path, g.width, g.height));
+    let mut h = History::new(p);
+    let over = h.apply("track", &[EditCommand::AddTrack { kind: TrackKind::Video, name: None }]).unwrap()[0].created[0].clone();
+    h.apply("card", &[EditCommand::AddClip { asset: "card".into(), track: Some(over.clone()), at: Some(0), source_in: 0.0, source_out: Some(1.0), fit: Some(Fit::Fit) }]).unwrap();
+    let mut p = (**h.project()).clone();
+    let bare = { let mut p = p.clone(); p.tracks.iter_mut().filter(|t| t.id == over).for_each(|t| t.hidden = true); p };
+    let card = p.tracks.iter_mut().find(|t| t.id == over).and_then(|t| t.clips.first_mut()).unwrap();
+    (card.transform.scale, card.transform.rotation) = (0.6, -6.0);
+    // The corners of the picture are clear: the shot shows there.
+    let draw = |p: &Project| crate::render_frame(&Arc::new(p.clone()), 8, 640).unwrap();
+    let (with, without) = (draw(&p), draw(&bare));
+    let at = |img: &ThumbImage, x: usize, y: usize| img.rgba[(y * img.width as usize + x) * 4..][..3].to_vec();
+    assert_eq!(at(&with, 180, 150), at(&without, 180, 150));
+    assert_ne!(at(&with, 100, 320), at(&without, 100, 320));
+    let mut behind = p.clone();
+    behind.tracks.iter_mut().filter(|t| t.id == over).flat_map(|t| &mut t.clips).for_each(|c| c.behind = true);
+    compare("drawings", vec![("card".into(), p, 8), ("behind".into(), behind, 8)], 3.0);
 }

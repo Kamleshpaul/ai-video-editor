@@ -64,6 +64,12 @@ pub enum JobEvent {
     AgentsDetected(Vec<AgentInfo>),
     /// A sound the AI asked for is in a file; it still has to join the project.
     SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
+    GraphicMade { path: PathBuf, size: (u32, u32), shown: Vec<u8>, reply_tx: Sender<ToolReply> },
+    SoundLevelled {
+        result: Result<(Vec<genshorts_core::EditCommand>, Vec<genshorts_media::loudness::Measured>), String>,
+        speech: bool,
+        reply_tx: Option<Sender<ToolReply>>,
+    },
     AgentEvent(AgentEvent),
     ExportProgress(f32),
     ExportDone(Result<PathBuf, String>),

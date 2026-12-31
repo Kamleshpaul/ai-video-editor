@@ -1,3 +1,5 @@
 [build]
 # Rune is large; keep parallelism modest so an 8 GB Mac stays responsive.
 jobs = 5
+# Its cache grows to several gigabytes.
+incremental = false

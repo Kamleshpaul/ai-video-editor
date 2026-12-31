@@ -71,7 +71,7 @@ fn main() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(),
+            effects: Vec::new(), behind: false, duck: 0.0,
         });
         let png = render_png(&Arc::new(p), 30, 640).expect(label);
         save_png(&dir, &format!("{label}.png"), &png);
@@ -100,13 +100,13 @@ fn main() {
             id: "c1".into(), start: 0, duration: 60,
             content: ClipContent::Media { asset: "a1".into(), source_in: 2.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         p.tracks[0].clips.push(Clip {
             id: "c2".into(), start: 60, duration: 60,
             content: ClipContent::Media { asset: "a2".into(), source_in: 1.0, speed: 1.0, fit: Fit::Fill },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: Some(Transition { kind, frames: 20 }), motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: Some(Transition { kind, frames: 20 }), motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         let png = render_png(&Arc::new(p), 59, 640).expect(label);
         save_png(&dir, &format!("{label}.png"), &png);
@@ -131,14 +131,14 @@ fn main() {
             id: "c1".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "a1".into(), source_in: 2.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         // PiP card with rounded corners.
         p.tracks[1].clips.push(Clip {
             id: "pip".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "img".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fit },
             transform: Transform { x: 0.30, y: -0.28, scale: 0.32, rotation: 4.0, opacity: 1.0, corner_radius: 0.08 },
-            volume: 1.0, fade_in: 0, fade_out: 0, transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            volume: 1.0, fade_in: 0, fade_out: 0, transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         // Bold outer-stroke title with emoji.
         p.tracks[2].clips.push(Clip {
@@ -153,7 +153,7 @@ fn main() {
                 },
             },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         // Rounded pill per-line box with italic & tracking.
         p.tracks[2].clips.push(Clip {
@@ -169,7 +169,7 @@ fn main() {
                 },
             },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         let png = render_png(&Arc::new(p), 30, 960).expect("text_grade_pip");
         save_png(&dir, "text_grade_pip.png", &png);
@@ -202,7 +202,7 @@ fn main() {
             id: "c1".into(), start: 0, duration: 90,
             content: ClipContent::Media { asset: "a1".into(), source_in: 0.0, speed: 1.0, fit: Fit::BlurFit },
             transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+            transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
         });
         p.captions.enabled = true;
         p.style.caption = TextStyle {
@@ -245,20 +245,20 @@ fn main() {
         id: "c1".into(), start: 0, duration: 360,
         content: ClipContent::Media { asset: "talk".into(), source_in: 0.0, speed: 1.0, fit: Fit::BlurFit },
         transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
-        transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(),
+        transition: None, motion: Motion::ZoomIn, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
     });
     p.tracks[0].clips.push(Clip {
         id: "c2".into(), start: 360, duration: 90,
         content: ClipContent::Media { asset: "outro".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fill },
         transform: Transform::default(), volume: 1.0, fade_in: 0, fade_out: 0,
         transition: Some(Transition { kind: TransitionKind::Crossfade, frames: 15 }),
-        motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+        motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
     });
     p.tracks[3].clips.push(Clip {
         id: "m1".into(), start: 0, duration: 450,
         content: ClipContent::Media { asset: "music".into(), source_in: 0.0, speed: 1.0, fit: Fit::Fill },
         transform: Transform::default(), volume: 1.0, fade_in: 15, fade_out: 30,
-        transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(),
+        transition: None, motion: Motion::None, color: ColorAdjust::default(), effects: Vec::new(), behind: false, duck: 0.0,
     });
     let proj = Arc::new(p);
 

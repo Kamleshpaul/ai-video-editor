@@ -178,6 +178,26 @@ pub(crate) fn small_frames(path: &Path, side: u32, seconds: f64, on_frame: &mut 
     Ok(())
 }
 
+/// The sound of `from..to` seconds of a file, a piece at a time, with its sample rate.
+pub(crate) fn hear(path: &Path, from: f64, to: f64, f: &mut dyn FnMut(u32, &[[f32; 2]])) -> Result<()> {
+    is_file(path)?;
+    if is_still(path) {
+        return Ok(());
+    }
+    let Some(mut reader) = Reader::open(path) else { return Ok(()) };
+    let rate = reader.rate();
+    let mut part = vec![[0.0; 2]; rate as usize / 2];
+    let mut at = from.max(0.0);
+    let to = if reader.seconds() > 0.0 { to.min(reader.seconds()) } else { to };
+    while at < to {
+        let n = (((to - at) * rate).ceil() as usize).min(part.len());
+        reader.read(at, rate, &mut part[..n]);
+        f(rate as u32, &part[..n]);
+        at += n as f64 / rate;
+    }
+    Ok(())
+}
+
 /// *Blocking.* Peak level 0..=1 of each `1 / per_second` slice of the first audio track, mono mix.
 /// Empty when there's no audio.
 pub fn waveform(path: &Path, per_second: u32) -> Result<Vec<f32>> {

@@ -65,6 +65,10 @@ glyphs! {
     WIDE "wide" r#"<rect x="1.6" y="4.4" width="12.8" height="7.2" rx="1.4"/>"#
     BOXED "boxed" r#"<rect x="1.8" y="4.2" width="12.4" height="7.6" rx="1.6"/><path d="M5 8H11"/>"#
 
+    TILT "tilt" r#"<path d="M2.3 6.7L11.8 3.6L13.7 9.3L4.2 12.4Z"/>"#
+    BEHIND "behind" r#"<circle cx="8" cy="6.4" r="2.5" fill="currentColor" stroke="none"/><path d="M3.6 14.2A4.5 4.5 0 0 1 12.4 14.2Z" fill="currentColor" stroke="none"/><path d="M1.6 3V9M1.6 3H3.6M1.6 6H3M14.4 3V9M14.4 3H12.4M14.4 9H12.6"/>"#
+    DUCK "duck" r#"<path d="M1.6 4.4C4.4 4.4 4 11 6.4 11H9.6C12 11 11.6 4.4 14.4 4.4"/><path d="M6.6 7.2H9.4" stroke-dasharray="0.8 1.6"/>"#
+    BALANCE "balance" r#"<path d="M3.6 2.4V13.6M8 2.4V13.6M12.4 2.4V13.6"/><g fill="currentColor" stroke="none"><circle cx="3.6" cy="6" r="1.7"/><circle cx="8" cy="10" r="1.7"/><circle cx="12.4" cy="7.4" r="1.7"/></g>"#
     SPEED "speed" r#"<path d="M3.6 12.2A5.8 5.8 0 1 1 12.4 12.2M8 8.8L10.8 5.8"/><circle cx="8" cy="8.9" r="1.2" fill="currentColor" stroke="none"/>"#
     OPACITY "opacity" r#"<path d="M8 2.6A5.4 5.4 0 0 0 8 13.4"/><path d="M8 2.6A5.4 5.4 0 0 1 8 13.4" stroke-dasharray="1.2 2.2"/>"#
     TEXT_SIZE "text-size" r#"<path d="M1.6 12.6L5.2 3.4L8.8 12.6M2.8 9.6H7.6M9.9 12.6L12.1 7.2L14.3 12.6M10.7 10.8H13.5"/>"#

@@ -4,6 +4,7 @@ use super::picture::to_nv12;
 use super::platform::VideoWriter;
 use super::reels::Reels;
 use super::sound::{Mixer, Stereo};
+use crate::loudness::Limiter;
 use super::words::ensure_fonts;
 use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side};
 use crate::{CancelToken, ExportCodec, ExportSettings, MediaError, Result, ThumbImage};
@@ -94,6 +95,7 @@ pub(super) fn write<S: Sink>(
         let encoder = s.spawn(move || -> Result<()> {
             let mut sink = open()?;
             let mut mixer = Mixer::new(project, RATE);
+            let mut limiter = Limiter::new(RATE);
             let mut heard = 0i64;
             let mut sound: Vec<Stereo> = Vec::new();
             let mut n = 0i64;
@@ -104,6 +106,7 @@ pub(super) fn write<S: Sink>(
                     let until = (n as f64 / fps * f64::from(RATE)).round() as i64;
                     sound.resize((until - heard) as usize, [0.0; 2]);
                     mixer.fill(heard, &mut sound);
+                    sound.iter_mut().for_each(|s| *s = limiter.next(*s));
                     sink.sound(&sound)?;
                     heard = until;
                 }

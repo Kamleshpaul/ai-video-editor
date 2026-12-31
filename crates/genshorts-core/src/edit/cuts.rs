@@ -146,6 +146,8 @@ pub(crate) fn cut_timeline_ranges(
                     motion: orig.motion,
                     color: orig.color,
                     effects: orig.effects.clone(),
+                    behind: orig.behind,
+                    duck: orig.duck,
                 });
             }
         }

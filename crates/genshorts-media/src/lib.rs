@@ -9,7 +9,9 @@
 //! called from the UI thread when marked *blocking*.
 
 mod common;
+pub mod graphic;
 mod look;
+pub mod loudness;
 pub mod pace;
 pub mod synth;
 

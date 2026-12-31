@@ -13,7 +13,7 @@ use rune_kit::{
 };
 use genshorts_core::{
     Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
-    TransitionKind, Word,
+    TrackKind, Transform, TransitionKind, Word,
 };
 use std::ops::Range;
 
@@ -275,6 +275,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
 
     let cid = clip.id.clone();
     let p = s.history.project();
+    let on = p.clip(&clip.id).map(|(track, _)| track);
 
     match &clip.content {
         ClipContent::Text { text: txt, style } => {
@@ -313,6 +314,8 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 color: None,
                                 text: None,
                                 style: Some(next),
+                                behind: None,
+                                duck: None,
                             }]);
                         }))
                         .child(slider_row(&glyphs::OPACITY, "Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "title-opacity", k, t, move |st, v| {
@@ -329,8 +332,12 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 color: None,
                                 text: None,
                                 style: None,
+                                behind: None,
+                                duck: None,
                             }]);
-                        })),
+                        }))
+                        .child(tilt(clip, k, t))
+                        .child(behind_switch(clip, k, t)),
                 )
         }
         ClipContent::Media { asset, speed, fit, .. } => {
@@ -348,6 +355,9 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             let cid_vol = cid.clone();
             let cid_op = cid.clone();
             let tr_copy = clip.transform;
+            let on_audio = on.is_some_and(|tr| tr.kind == TrackKind::Audio);
+            let main = p.tracks.iter().find(|tr| tr.kind == TrackKind::Video);
+            let over_main = !on_audio && main.map(|tr| &tr.id) != on.map(|tr| &tr.id);
 
             col()
                 .key("inspector-clip-media")
@@ -386,8 +396,29 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                             let _ = st.apply_edit("Set volume", &[EditCommand::UpdateClip {
                                 clip: cid_vol.clone(), volume: Some(v), fade_in: None, fade_out: None,
                                 transform: None, fit: None, motion: None, color: None, text: None, style: None,
+                                behind: None,
+                                duck: None,
                             }]);
-                        })),
+                        }))
+                        .children(on_audio.then(|| {
+                            let id = cid.clone();
+                            slider_row(&glyphs::DUCK, "Softer under speech", clip.duck, 0.0, 30.0, format!("{:.0} dB", clip.duck), "clip-duck", k, t, move |st, v| {
+                                let _ = st.apply_edit("Softer under speech", &[change(id.clone(), None, None, Some(v.round()))]);
+                            })
+                        }))
+                        .child(
+                            Button::new("Balance all sound")
+                                .leading(icon(&glyphs::BALANCE, 13.0).color(t.text_secondary))
+                                .variant(ButtonVariant::Neutral)
+                                .control_size(ControlSize::Small)
+                                .on_press(|st: &mut AppState| {
+                                    if let Err(why) = crate::toolhost::level_sound(st, Default::default(), None) {
+                                        st.push_toast(why, true);
+                                    }
+                                })
+                                .build(k)
+                                .key("btn-balance"),
+                        ),
                 )
                 .child(
                     section(&glyphs::CROP, "Framing", t)
@@ -402,6 +433,8 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 let _ = st.apply_edit("Change fit", &[EditCommand::UpdateClip {
                                     clip: cid_fit.clone(), volume: None, fade_in: None, fade_out: None,
                                     transform: None, fit: Some(next), motion: None, color: None, text: None, style: None,
+                                    behind: None,
+                                    duck: None,
                                 }]);
                             },
                         ))
@@ -411,8 +444,12 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                             let _ = st.apply_edit("Set opacity", &[EditCommand::UpdateClip {
                                 clip: cid_op.clone(), volume: None, fade_in: None, fade_out: None,
                                 transform: Some(tr), fit: None, motion: None, color: None, text: None, style: None,
+                                behind: None,
+                                duck: None,
                             }]);
-                        })),
+                        }))
+                        .child(tilt(clip, k, t))
+                        .children(over_main.then(|| behind_switch(clip, k, t))),
                 )
                 .child(
                     section(&glyphs::CAMERA, "Camera move", t).child(chips(
@@ -428,6 +465,8 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 let _ = st.apply_edit("Set motion", &[EditCommand::UpdateClip {
                                     clip: cid.clone(), volume: None, fade_in: None, fade_out: None,
                                     transform: None, fit: None, motion: Some(m), color: None, text: None, style: None,
+                                    behind: None,
+                                    duck: None,
                                 }]);
                             }
                         },
@@ -450,6 +489,39 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .child(effects_section(clip, k, t))
         }
     }
+}
+
+fn change(clip: String, transform: Option<Transform>, behind: Option<bool>, duck: Option<f32>) -> EditCommand {
+    EditCommand::UpdateClip {
+        clip, volume: None, fade_in: None, fade_out: None, transform, fit: None, motion: None, color: None, text: None, style: None, behind, duck,
+    }
+}
+
+fn tilt(clip: &Clip, k: &Kit, t: GenshortsTokens) -> El {
+    let (id, now) = (clip.id.clone(), clip.transform);
+    slider_row(&glyphs::TILT, "Tilt", now.rotation, -45.0, 45.0, format!("{:.0}°", now.rotation), "clip-tilt", k, t, move |st, v| {
+        let next = Transform { rotation: v.round(), ..now };
+        let _ = st.apply_edit("Tilt", &[change(id.clone(), Some(next), None, None)]);
+    })
+}
+
+/// The people in the main video in front of this clip.
+fn behind_switch(clip: &Clip, k: &Kit, t: GenshortsTokens) -> El {
+    let (id, next) = (clip.id.clone(), !clip.behind);
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(icon(&glyphs::BEHIND, 13.0).color(t.text_muted))
+        .child(
+            Switch::new(clip.behind)
+                .label("Behind the person")
+                .on_toggle(move |st: &mut AppState| {
+                    let _ = st.apply_edit("Behind the person", &[change(id.clone(), None, Some(next), None)]);
+                })
+                .build(k)
+                .key("clip-behind"),
+        )
 }
 
 pub const MOTIONS: [(&str, Motion); 11] = [

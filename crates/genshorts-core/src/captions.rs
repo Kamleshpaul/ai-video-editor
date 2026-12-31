@@ -93,6 +93,38 @@ pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
     out
 }
 
+/// How much someone is speaking, as straight lines between `(second, 0..=1)` points in order;
+/// empty when nobody does. It rises just before the first word and falls after the last one, and
+/// short breaths don't count as silence. What is itself turned down for speech is not speech.
+pub fn speech_curve(project: &Project) -> Vec<(f64, f64)> {
+    const BREATH: f64 = 0.6;
+    const RISE: f64 = 0.15;
+    const FALL: f64 = 0.35;
+    let fps = f64::from(project.canvas.fps.max(1));
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for word in timeline_words(project) {
+        if project.clip(&word.clip).is_some_and(|(_, c)| c.duck > 0.0) {
+            continue;
+        }
+        let (from, to) = (word.start as f64 / fps, word.end as f64 / fps);
+        match spans.last_mut() {
+            Some(last) if from - last.1 < BREATH => last.1 = last.1.max(to),
+            _ => spans.push((from, to)),
+        }
+    }
+    spans.iter().flat_map(|&(from, to)| [(from - RISE, 0.0), (from, 1.0), (to, 1.0), (to + FALL, 0.0)]).collect()
+}
+
+/// The value of such a curve at a second.
+pub fn curve_at(curve: &[(f64, f64)], second: f64) -> f64 {
+    let next = curve.partition_point(|p| p.0 <= second);
+    match (next.checked_sub(1).and_then(|i| curve.get(i)), curve.get(next)) {
+        (Some(a), Some(b)) => a.1 + (b.1 - a.1) * (second - a.0) / (b.0 - a.0).max(1e-9),
+        (Some(p), None) | (None, Some(p)) => p.1,
+        (None, None) => 0.0,
+    }
+}
+
 fn ends_sentence(text: &str) -> bool {
     let trimmed = text.trim_end_matches(|c: char| {
         c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '\u{201D}' | '\u{2019}')
