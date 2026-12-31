@@ -188,6 +188,53 @@ fn transitions_match_the_mac() {
     compare("transitions", cases.into(), 5.0);
 }
 
+#[test]
+fn solo_flash_and_solo_transitions_match_the_mac() {
+    let mut cases = Vec::new();
+    for kind in [TransitionKind::Flash, TransitionKind::DipToBlack, TransitionKind::Zoom] {
+        let mut p = project();
+        clips(&mut p)[0].transition = Some(Transition { kind, frames: 12 });
+        cases.push((format!("solo {kind:?}"), p, 2));
+    }
+    compare("solo", cases, 5.0);
+}
+
+#[test]
+fn sound_transition_window_respects_short_clips() {
+    let mut p = project();
+    p.assets.push(Asset { id: "a_snd".into(), ..tone("a_snd.wav", 440.0, 2.0) });
+    p.assets.push(Asset { id: "b_snd".into(), ..tone("b_snd.wav", 660.0, 2.0) });
+    p.assets.push(Asset { id: "c_snd".into(), ..tone("c_snd.wav", 880.0, 2.0) });
+    let v1 = p.tracks.iter_mut().find(|t| t.kind == TrackKind::Video).unwrap();
+    v1.clips.clear();
+    let mk = |id: &str, asset: &str, start, dur, tr| Clip {
+        id: id.into(),
+        start,
+        duration: dur,
+        content: ClipContent::Media { asset: asset.into(), source_in: 0.5, speed: 1.0, fit: Fit::Fill },
+        transform: Default::default(),
+        volume: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+        transition: tr,
+        motion: Motion::None,
+        color: ColorAdjust::default(),
+        effects: Vec::new(),
+        behind: false,
+        duck: 0.0,
+    };
+    v1.clips.push(mk("c1", "a_snd", 0, 30, None));
+    v1.clips.push(mk("c2", "b_snd", 30, 10, Some(Transition { kind: TransitionKind::Crossfade, frames: 20 })));
+    v1.clips.push(mk("c3", "c_snd", 40, 30, Some(Transition { kind: TransitionKind::Crossfade, frames: 20 })));
+    let segs = super::sound::segments(&p);
+    assert_eq!(segs.len(), 3);
+    // Clip c2 is 10 frames (1/3s) at 30 fps. Both cuts reach 5 frames (1/6s) into c2,
+    // so c2 starts at 25/30 and ends at 45/30, and fade_in + fade_out = 10/30 + 10/30 = 20/30.
+    let c2 = &segs[1];
+    assert!((c2.start - 25.0 / 30.0).abs() < 1e-6, "c2 start {}", c2.start);
+    assert!((c2.end - 45.0 / 30.0).abs() < 1e-6, "c2 end {}", c2.end);
+}
+
 fn title(style: TextStyle, text: &str) -> Project {
     let mut p = project();
     let mut h = History::new(p.clone());
@@ -515,9 +562,10 @@ fn levelled_sound_is_as_loud_as_asked_and_ducks_for_speech() {
     // Done once, there is nothing left to do.
     assert!(crate::loudness::level(h.project(), want).unwrap().0.is_empty());
 
+    // Too quiet to hear, but not off: a voice that is off doesn't turn the music down.
     let only = |clip: &str| {
         let mut p = (**h.project()).clone();
-        p.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.id != clip && [&talk, &song].contains(&&c.id)).for_each(|c| c.volume = 0.0);
+        p.tracks.iter_mut().flat_map(|t| &mut t.clips).filter(|c| c.id != clip && [&talk, &song].contains(&&c.id)).for_each(|c| c.volume = 1e-5);
         p
     };
     for sound in exported(&only(&talk), "voice.mp4") {

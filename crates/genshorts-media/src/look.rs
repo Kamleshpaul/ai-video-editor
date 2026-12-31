@@ -31,7 +31,7 @@ pub(crate) fn motion(motion: Motion, age: Frame, duration: Frame, fps: f64, w: f
         Motion::ZoomOut => Pose { scale: 1.12 - 0.12 * smooth, ..still },
         Motion::PanLeft => Pose { scale: 1.08, dx: (0.035 - 0.070 * smooth) * w, ..still },
         Motion::PanRight => Pose { scale: 1.08, dx: (-0.035 + 0.070 * smooth) * w, ..still },
-        Motion::PunchIn => Pose { scale: 1.0 + 0.14 * ease_out_cubic(age / 6.0_f64.min(denom)), ..still },
+        Motion::PunchIn => Pose { scale: 1.0 + 0.14 * ease_out_cubic(age / (fps * 0.2).max(1.0).min(denom)), ..still },
         Motion::PopIn => {
             let t = (age / (fps * 0.4).min(denom * 0.5).max(1.0)).clamp(0.0, 1.0);
             let spring = if t < 1.0 { 1.0 - (-6.0 * t).exp() * (t * 9.0).cos() } else { 1.0 };
@@ -134,18 +134,19 @@ pub(crate) fn text_entry(
     let mut dy = 0.0_f64;
 
     let age_f = age.max(0) as f64;
+    let fps = fps.max(1.0);
     match anim {
         TextAnimation::None | TextAnimation::Typewriter => {}
         TextAnimation::Fade => {
-            let len = (fps * 0.22).round().max(4.0);
+            let len = (fps * 0.22).round().max(1.0);
             let t = (age_f / len).clamp(0.0, 1.0);
             alpha *= ease_out_cubic(t);
         }
         TextAnimation::Pop => {
-            // Quick spring overshoot completed in ~7 frames (< 8 frames at 30fps).
-            let len = (fps * 0.23).round().clamp(5.0, 7.0);
+            // Quick spring overshoot completed in ~0.23s (~7 frames at 30fps).
+            let len = (fps * 0.23).round().max(1.0);
             let t = (age_f / len).clamp(0.0, 1.0);
-            alpha *= (age_f / 2.5).clamp(0.0, 1.0);
+            alpha *= (age_f / (fps / 12.0)).clamp(0.0, 1.0);
             // Damped spring overshoot: starts ~0.72, peaks ~1.07 around t=0.55, settles at 1.0.
             if t < 1.0 {
                 let s = 1.0 - (-6.5 * t).exp() * (t * 7.2).cos();
@@ -153,20 +154,20 @@ pub(crate) fn text_entry(
             }
         }
         TextAnimation::SlideUp => {
-            let len = (fps * 0.27).round().clamp(6.0, 10.0);
+            let len = (fps * 0.27).round().max(1.0);
             let t = (age_f / len).clamp(0.0, 1.0);
             let e = ease_out_cubic(t);
             alpha *= (age_f / (len * 0.65)).clamp(0.0, 1.0);
             dy = -34.0 * scale_ref * (1.0 - e);
         }
         TextAnimation::Bounce => {
-            let len = (fps * 0.6).max(8.0);
+            let len = (fps * 0.6).max(1.0);
             let t = (age_f / len).clamp(0.0, 1.0);
-            alpha *= (age_f / 2.0).clamp(0.0, 1.0);
+            alpha *= (age_f / (fps / 15.0)).clamp(0.0, 1.0);
             dy = 260.0 * scale_ref * (1.0 - bounce(t));
         }
         TextAnimation::Zoom => {
-            let len = (fps * 0.24).max(5.0);
+            let len = (fps * 0.24).max(1.0);
             let t = (age_f / len).clamp(0.0, 1.0);
             alpha *= t.sqrt();
             scale = 1.0 + 1.6 * (1.0 - ease_out_cubic(t));
@@ -181,8 +182,8 @@ pub(crate) fn text_entry(
     // Brief end fade for titles (or explicit fade_out on any text).
     let out_len = if fade_out > 0 {
         fade_out as f64
-    } else if is_title && duration > 10 {
-        (fps * 0.16).round().clamp(4.0, 6.0)
+    } else if is_title && duration as f64 > fps / 3.0 {
+        (fps * 0.16).round().max(1.0)
     } else {
         0.0
     };
@@ -199,4 +200,53 @@ pub(crate) fn text_entry(
 fn ease_out_cubic(t: f64) -> f64 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punch_in_is_time_based_and_matches_30fps() {
+        for f30 in 0..=6 {
+            let p30 = motion(Motion::PunchIn, f30, 30, 30.0, 1080.0, 1920.0);
+            let p60 = motion(Motion::PunchIn, f30 * 2, 60, 60.0, 1080.0, 1920.0);
+            assert!((p30.scale - p60.scale).abs() < 1e-3, "f30={f30}: {p30:?} vs {p60:?}");
+        }
+        // Exactly matches old `age / 6.0` at 30 fps.
+        let p30_3 = motion(Motion::PunchIn, 3, 30, 30.0, 1080.0, 1920.0);
+        assert!((p30_3.scale - (1.0 + 0.14 * ease_out_cubic(0.5))).abs() < 1e-9);
+    }
+
+    #[test]
+    fn text_entry_is_time_based_and_matches_30fps() {
+        for anim in [TextAnimation::Fade, TextAnimation::Pop, TextAnimation::SlideUp, TextAnimation::Bounce, TextAnimation::Zoom] {
+            for f30 in [0, 1, 2, 4, 6, 10] {
+                let a30 = text_entry(anim, f30, 30, 0, 0, 30.0, 1080.0, 1920.0, true);
+                let a60 = text_entry(anim, f30 * 2, 60, 0, 0, 60.0, 1080.0, 1920.0, true);
+                assert!((a30.0 - a60.0).abs() < 0.08, "{anim:?} f30={f30} alpha: {} vs {}", a30.0, a60.0);
+                assert!((a30.1 - a60.1).abs() < 0.08, "{anim:?} f30={f30} scale: {} vs {}", a30.1, a60.1);
+                assert!((a30.2 - a60.2).abs() < 18.0, "{anim:?} f30={f30} dy: {} vs {}", a30.2, a60.2);
+            }
+            for rem30 in [0, 2, 4] {
+                let a30 = text_entry(anim, 30 - 1 - rem30, 30, 0, 0, 30.0, 1080.0, 1920.0, true);
+                let a60 = text_entry(anim, 60 - 1 - rem30 * 2, 60, 0, 0, 60.0, 1080.0, 1920.0, true);
+                assert!((a30.0 - a60.0).abs() < 1e-9, "{anim:?} rem30={rem30} alpha: {} vs {}", a30.0, a60.0);
+            }
+        }
+        // Pop is not clamped to 7 frames at 60 fps: at frame 7 (0.117s) it must not yet have settled.
+        let pop_mid_60 = text_entry(TextAnimation::Pop, 7, 60, 0, 0, 60.0, 1080.0, 1920.0, false);
+        assert!((pop_mid_60.1 - 1.0).abs() > 1e-6, "Pop settled too early at 60fps: {pop_mid_60:?}");
+        // Pop takes 14 frames at 60 fps, matching 7 frames at 30 fps.
+        assert_eq!(text_entry(TextAnimation::Pop, 14, 60, 0, 0, 60.0, 1080.0, 1920.0, false).1, 1.0);
+        // SlideUp is not clamped to 10 frames at 60 fps: at frame 10 (0.167s) it must still be moving.
+        let slide_mid_60 = text_entry(TextAnimation::SlideUp, 10, 60, 0, 0, 60.0, 1080.0, 1920.0, false);
+        assert!(slide_mid_60.2.abs() > 1.0, "SlideUp finished too early at 60fps: {slide_mid_60:?}");
+        // Title end fade is not clamped to 6 frames at 60 fps: at 7 frames remaining it should still be fading.
+        let end_60 = text_entry(TextAnimation::None, 52, 60, 0, 0, 60.0, 1080.0, 1920.0, true);
+        assert!(end_60.0 < 0.99, "title end fade clamped at 60fps: {end_60:?}");
+        // Exact 30 fps check for Pop alpha (`age / 2.5`) and Bounce alpha (`age / 2.0`).
+        assert!((text_entry(TextAnimation::Pop, 1, 30, 0, 0, 30.0, 1080.0, 1920.0, false).0 - 0.4).abs() < 1e-9);
+        assert!((text_entry(TextAnimation::Bounce, 1, 30, 0, 0, 30.0, 1080.0, 1920.0, false).0 - 0.5).abs() < 1e-9);
+    }
 }

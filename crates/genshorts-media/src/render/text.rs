@@ -172,7 +172,7 @@ impl TextRasterCache {
             return None;
         }
         let total_chars = text.chars().count();
-        let typing = ((clip_duration as f64) * 0.65).min((total_chars as f64 * 1.5).max(8.0));
+        let typing = ((clip_duration as f64) * 0.65).min((total_chars as f64 * fps / 20.0).max(fps * 8.0 / 30.0));
         let visible_chars = typed_chars(style, total_chars, clip_frame, typing);
 
         let words: Vec<String> = if style.uppercase {
@@ -225,7 +225,7 @@ impl TextRasterCache {
             .collect();
 
         let total: usize = word_texts.iter().map(|w| w.chars().count() + 1).sum();
-        let visible_chars = typed_chars(style, total, age, (duration as f64 * 0.7).max(6.0));
+        let visible_chars = typed_chars(style, total, age, (duration as f64 * 0.7).max(fps / 5.0));
 
         let key = TextCacheKey {
             text_parts: word_texts.clone(),

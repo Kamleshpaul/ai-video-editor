@@ -113,9 +113,15 @@ fn draw<B: Brush>(b: &mut B, project: &Project, frame: Frame, size: (usize, usiz
             TrackKind::Audio => {}
             TrackKind::Video => {
                 let layer = if let Some(tr) = find_active_transition(&track.clips, frame)
-                    .filter(|tr| !is_behind(at, &track.clips[tr.outgoing_idx]) && !is_behind(at, &track.clips[tr.incoming_idx]))
+                    .filter(|tr| {
+                        !tr.outgoing_idx.is_some_and(|o| is_behind(at, &track.clips[o]))
+                            && !is_behind(at, &track.clips[tr.incoming_idx])
+                    })
                 {
-                    let from = media(b, project, &track.clips[tr.outgoing_idx], frame, size, pictures);
+                    let from = match tr.outgoing_idx {
+                        Some(o) => media(b, project, &track.clips[o], frame, size, pictures),
+                        None => Some(b.filled([0.0, 0.0, 0.0, 0.0])),
+                    };
                     let to = media(b, project, &track.clips[tr.incoming_idx], frame, size, pictures);
                     match (from, to) {
                         (Some(from), Some(to)) => Some(transition(b, tr.kind, tr.progress, from, to, size)),

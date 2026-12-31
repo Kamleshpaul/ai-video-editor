@@ -18,7 +18,7 @@ use objc2_core_media::CMTime;
 use objc2_foundation::NSString;
 use genshorts_core::{Frame, Project};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -64,10 +64,27 @@ struct SendVideoReaderOut(Retained<objc2_av_foundation::AVAssetReaderVideoCompos
 // SAFETY: Owned and used strictly by the single polling thread while active.
 unsafe impl Send for SendVideoReaderOut {}
 
+struct BuiltEntry {
+    built: BuiltComposition,
+    state: Arc<SharedCompositorState>,
+    timing_sig: TimingSignature,
+    audio_sig: AudioMixSignature,
+}
+
+struct ActiveCompositor {
+    timing_sig: TimingSignature,
+    state: Arc<SharedCompositorState>,
+}
+
 struct PlayerInner {
     queue: QueueHolder,
     on_frame: Arc<dyn Fn(PlayerFrame) + Send + Sync>,
-    state: Arc<SharedCompositorState>,
+    /// Latest project passed to `set_project`. Used for pending/size rebuilds without mutating
+    /// an active composition whose timing no longer matches.
+    desired_project: RwLock<Arc<Project>>,
+    /// State belonging to the composition currently loaded in AVPlayer. Look-only edits update
+    /// this synchronously only when its `timing_sig` matches the new project.
+    active: RwLock<Option<ActiveCompositor>>,
 
     // Atomic state read from any thread without blocking.
     playing: AtomicBool,
@@ -79,6 +96,9 @@ struct PlayerInner {
     rebuild_gen: AtomicU64,
     seek_in_flight: AtomicBool,
     pending_seek: AtomicI64,
+    /// Where a seek asked to go while a rebuild was due, or -1. It may lie past the end of what
+    /// is loaded now, so it is kept as asked until the new composition is in.
+    wanted: AtomicI64,
     /// The rebuild last done; behind `rebuild_gen` while one is due.
     built_gen: AtomicU64,
     /// A still is to be drawn, of the project and the frame as they are when its turn comes.
@@ -92,7 +112,7 @@ struct PlayerInner {
     player: Mutex<SendPlayer>,
     item: Mutex<SendPlayerItem>,
     output: Mutex<SendVideoOutput>,
-    built: Mutex<Option<BuiltComposition>>,
+    built: Mutex<Option<BuiltEntry>>,
 
     wake_mu: Mutex<WakeState>,
     wake_cv: Condvar,
@@ -145,32 +165,131 @@ impl PlayerInner {
         )
     }
 
-    fn rebuild_on_queue(self: &Arc<Self>, project: Arc<Project>, build_gen: u64) {
+    fn desired_project(&self) -> Arc<Project> {
+        self.desired_project.read().map(|g| g.clone()).unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    fn set_desired_project(&self, project: Arc<Project>) {
+        if let Ok(mut g) = self.desired_project.write() {
+            *g = project;
+        }
+    }
+
+    fn update_active_if_timing_matches(&self, timing: &TimingSignature, project: &Arc<Project>) -> bool {
+        if let Ok(guard) = self.active.read()
+            && let Some(active) = guard.as_ref()
+            && active.timing_sig == *timing
+        {
+            active.state.set_project(project.clone());
+            return true;
+        }
+        false
+    }
+
+    fn rebuild_due(&self) -> bool {
+        self.built_gen.load(Ordering::SeqCst) != self.rebuild_gen.load(Ordering::SeqCst)
+    }
+
+    /// Takes over a seek made while the rebuild was due.
+    fn settle_wanted(&self) -> bool {
+        let wanted = self.wanted.swap(-1, Ordering::SeqCst);
+        if wanted >= 0 {
+            self.position.store(wanted, Ordering::SeqCst);
+        }
+        wanted >= 0
+    }
+
+    fn let_go_active(&self) {
+        if let Ok(guard) = self.active.read()
+            && let Some(active) = guard.as_ref()
+        {
+            active.state.let_go();
+        }
+    }
+
+    fn rebuild_on_queue(self: &Arc<Self>, build_gen: u64, force_rebuild: bool) {
         // Skip superseded rebuilds.
         if self.rebuild_gen.load(Ordering::SeqCst) != build_gen {
             return;
         }
-        self.built_gen.store(build_gen, Ordering::SeqCst);
-        self.state.let_go();
-        autoreleasepool(|_| {
-            self.stop_fallback();
-            let (out_w, out_h) = self.current_out_size(&project);
-            let dur = project.duration();
-            let fps = project.canvas.fps.max(1);
-            self.duration_frames.store(dur, Ordering::SeqCst);
-            self.fps.store(fps, Ordering::SeqCst);
-            self.state.clear_edge_cache();
-            self.state.set_project(project.clone());
+        let project = self.desired_project();
+        let built_timing = TimingSignature::from_project(&project);
+        let built_audio = AudioMixSignature::from_project(&project);
 
-            let built = match build_composition(&project, &self.state, out_w, out_h) {
+        // If a timing change reverted back to the already-active composition before the debounce
+        // fired (e.g. split then undo), keep the existing composition and just apply the latest
+        // look/audio state.
+        if !force_rebuild {
+            let refreshed = {
+                let mut bg = self.built.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = bg.as_mut()
+                    && entry.timing_sig == built_timing
+                {
+                    entry.state.set_project(project.clone());
+                    let audio_changed = entry.audio_sig != built_audio;
+                    let mix = if audio_changed {
+                        entry.audio_sig = built_audio.clone();
+                        entry.built.rebuild_audio_mix(&project)
+                    } else {
+                        None
+                    };
+                    Some((audio_changed, mix))
+                } else {
+                    None
+                }
+            };
+            if let Some((audio_changed, mix)) = refreshed {
+                self.built_gen.store(build_gen, Ordering::SeqCst);
+                let moved = self.settle_wanted();
+                if audio_changed
+                    && let Ok(ig) = self.item.lock()
+                    && let Some(ref item) = ig.0
+                {
+                    // SAFETY: a live item, only touched on this queue, and a mix made for it.
+                    unsafe { item.setAudioMix(mix.as_deref().map(|m| m.as_ref())) };
+                }
+                if moved {
+                    self.execute_coalesced_seek();
+                } else if !self.playing.load(Ordering::SeqCst) {
+                    self.render_exact_frame_fallback(self.position.load(Ordering::SeqCst));
+                } else {
+                    self.wake_poller();
+                }
+                return;
+            }
+        }
+
+        autoreleasepool(|_| {
+            let (out_w, out_h) = self.current_out_size(&project);
+            // Each composition gets its own SharedCompositorState so the old composition keeps
+            // drawing the old project until the new composition is swapped in atomically.
+            let new_state = SharedCompositorState::new(project.clone(), out_w, out_h);
+
+            let built = match build_composition(&project, &new_state, out_w, out_h) {
                 Ok(b) => b,
                 Err(e) => {
+                    self.built_gen.store(build_gen, Ordering::SeqCst);
+                    self.settle_wanted();
                     self.set_error(Some(e.to_string()));
                     return;
                 }
             };
 
+            if self.rebuild_gen.load(Ordering::SeqCst) != build_gen {
+                return;
+            }
+
+            self.built_gen.store(build_gen, Ordering::SeqCst);
+            self.let_go_active();
+            self.stop_fallback();
+
+            let dur = project.duration();
+            let fps = project.canvas.fps.max(1);
+            self.duration_frames.store(dur, Ordering::SeqCst);
+            self.fps.store(fps, Ordering::SeqCst);
+            self.settle_wanted();
             let target_frame = self.position.load(Ordering::SeqCst).clamp(0, dur.saturating_sub(1).max(0));
+            self.position.store(target_frame, Ordering::SeqCst);
             let was_playing = self.playing.load(Ordering::SeqCst);
 
             let attrs = iosurface_bgra_attributes();
@@ -223,12 +342,45 @@ impl PlayerInner {
 
             item_guard.0 = Some(new_item.clone());
             out_guard.0 = Some(new_output);
-            *built_guard = Some(built);
+            *built_guard = Some(BuiltEntry {
+                built,
+                state: new_state.clone(),
+                timing_sig: built_timing.clone(),
+                audio_sig: built_audio.clone(),
+            });
+            if let Ok(mut active_guard) = self.active.write() {
+                *active_guard = Some(ActiveCompositor {
+                    timing_sig: built_timing.clone(),
+                    state: new_state.clone(),
+                });
+            }
+
+            // Catch any look-only or audio edit that arrived while build_composition was running.
+            let latest = self.desired_project();
+            let late_audio_mix = if TimingSignature::from_project(&latest) == built_timing {
+                new_state.set_project(latest.clone());
+                let latest_audio = AudioMixSignature::from_project(&latest);
+                if latest_audio != built_audio
+                    && let Some(entry) = built_guard.as_mut()
+                {
+                    entry.audio_sig = latest_audio;
+                    entry.built.rebuild_audio_mix(&latest)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
             drop(built_guard);
             drop(out_guard);
             drop(item_guard);
             drop(player_guard);
+
+            if let Some(mix) = late_audio_mix {
+                // SAFETY: the item just made on this queue, and a mix made for its composition.
+                unsafe { new_item.setAudioMix(Some(&mix)) };
+            }
 
             self.set_error(None);
             self.last_delivered_frame.store(-1, Ordering::SeqCst);
@@ -282,8 +434,7 @@ impl PlayerInner {
         self.queue.0.exec_async(move || {
             inner.still_due.store(false, Ordering::SeqCst);
             // A rebuild draws it when it's done, and a seek when it lands.
-            let rebuilding = inner.built_gen.load(Ordering::SeqCst) != inner.rebuild_gen.load(Ordering::SeqCst);
-            if !rebuilding && !inner.playing.load(Ordering::SeqCst) {
+            if !inner.rebuild_due() && !inner.playing.load(Ordering::SeqCst) {
                 inner.render_exact_frame_fallback(inner.position.load(Ordering::SeqCst));
             }
         });
@@ -321,7 +472,8 @@ impl PlayerInner {
             if !inner.playing.load(Ordering::SeqCst) {
                 let ic = inner.clone();
                 inner.queue.0.exec_async(move || {
-                    ic.pull_frame_or_fallback(clamped);
+                    // Where it is by now: a rebuild may have moved it since.
+                    ic.pull_frame_or_fallback(ic.position.load(Ordering::SeqCst));
                 });
             } else {
                 inner.wake_poller();
@@ -363,10 +515,10 @@ impl PlayerInner {
         let clamped = start_frame.clamp(0, dur.saturating_sub(1));
         let (comp, vc) = {
             let bg = self.built.lock().ok();
-            let Some(Some(b)) = bg.as_deref() else {
+            let Some(Some(entry)) = bg.as_deref() else {
                 return;
             };
-            (b.composition.clone(), b.video_composition.clone())
+            (entry.built.composition.clone(), entry.built.video_composition.clone())
         };
         let created = autoreleasepool(|_| unsafe {
             let video_media = objc2_av_foundation::AVMediaTypeVideo?;
@@ -686,32 +838,36 @@ impl PlayerInner {
     /// hasn't flushed a new buffer yet).
     #[allow(deprecated)]
     fn render_exact_frame_fallback(&self, target_frame: Frame) {
-        let project = self.state.current_project();
+        // Reuse the player's already-built composition and its matching state so we never render
+        // a project with a different timing/clip-id layout against an old composition.
+        let (asset, vc, state) = {
+            let bg = self.built.lock().ok();
+            if let Some(Some(entry)) = bg.as_deref() {
+                (entry.built.composition.clone(), entry.built.video_composition.clone(), entry.state.clone())
+            } else {
+                drop(bg);
+                let project = self.desired_project();
+                let (out_w, out_h) = self.current_out_size(&project);
+                let state = SharedCompositorState::new(project.clone(), out_w, out_h);
+                let Ok(b) = build_composition(&project, &state, out_w, out_h) else {
+                    return;
+                };
+                (b.composition, b.video_composition, state)
+            }
+        };
+
+        let project = state.current_project();
         let (out_w, out_h) = self.current_out_size(&project);
         let dur = project.duration();
         let fps = project.canvas.fps.max(1);
         let f = target_frame.clamp(0, dur.saturating_sub(1).max(0));
 
-        if let Some(pb) = autoreleasepool(|_| self.state.draw_held(f, out_w, out_h)) {
+        if let Some(pb) = autoreleasepool(|_| state.draw_held(f, out_w, out_h)) {
             self.last_delivered_frame.store(f, Ordering::SeqCst);
             (self.on_frame)(PlayerFrame { buffer: SharedPixelBuffer(pb), frame: f });
             return;
         }
-        self.state.hold(f);
-
-        // Reuse the player's already-built composition when available (zero rebuild overhead).
-        let (asset, vc) = {
-            let bg = self.built.lock().ok();
-            if let Some(Some(b)) = bg.as_deref() {
-                (b.composition.clone(), b.video_composition.clone())
-            } else {
-                drop(bg);
-                let Ok(b) = build_composition(&project, &self.state, out_w, out_h) else {
-                    return;
-                };
-                (b.composition, b.video_composition)
-            }
-        };
+        state.hold(f);
 
         let pb = autoreleasepool(|_| unsafe {
             let img_gen = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
@@ -757,12 +913,12 @@ impl PreviewPlayer {
     pub fn new(on_frame: Arc<dyn Fn(PlayerFrame) + Send + Sync>) -> Self {
         let queue = DispatchQueue::new("app.genshorts.preview-player", DispatchQueueAttr::SERIAL);
         let initial = Arc::new(Project::default());
-        let state = SharedCompositorState::new(initial, 540, 960);
 
         let inner = Arc::new(PlayerInner {
             queue: QueueHolder(queue),
             on_frame,
-            state,
+            desired_project: RwLock::new(initial),
+            active: RwLock::new(None),
             playing: AtomicBool::new(false),
             position: AtomicI64::new(0),
             duration_frames: AtomicI64::new(0),
@@ -772,6 +928,7 @@ impl PreviewPlayer {
             rebuild_gen: AtomicU64::new(0),
             seek_in_flight: AtomicBool::new(false),
             pending_seek: AtomicI64::new(0),
+            wanted: AtomicI64::new(-1),
             built_gen: AtomicU64::new(0),
             still_due: AtomicBool::new(false),
             last_error: Mutex::new(None),
@@ -875,36 +1032,40 @@ impl PreviewPlayer {
         };
 
         if let Ok(mut g) = self.inner.timing_sig.lock() {
-            *g = Some(new_timing);
+            *g = Some(new_timing.clone());
         }
         if let Ok(mut g) = self.inner.audio_sig.lock() {
-            *g = Some(new_audio);
+            *g = Some(new_audio.clone());
         }
 
-        // Always update shared project immediately so look-only edits apply on the very next frame.
-        self.inner.state.set_project(project.clone());
-        let dur = project.duration();
-        let fps = project.canvas.fps.max(1);
-        self.inner.duration_frames.store(dur, Ordering::SeqCst);
-        self.inner.fps.store(fps, Ordering::SeqCst);
-        let cur_pos = self.inner.position.load(Ordering::SeqCst).clamp(0, dur.saturating_sub(1).max(0));
-        self.inner.position.store(cur_pos, Ordering::SeqCst);
+        self.inner.set_desired_project(project.clone());
 
         if same_timing {
-            // Fast path: NO composition rebuild.
+            // Fast path: NO composition rebuild. Only push into the active composition's state
+            // when its timing matches; if a timing rebuild is still pending, it will pick up
+            // `desired_project` when it builds.
+            if !self.inner.update_active_if_timing_matches(&new_timing, &project) {
+                return;
+            }
             let ic = self.inner.clone();
             let proj_clone = project.clone();
             self.inner.queue.0.exec_async(move || {
                 if audio_changed {
-                    let mix = ic
-                        .built
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.as_ref().and_then(|b| b.rebuild_audio_mix(&proj_clone)));
-                    if let Ok(ig) = ic.item.lock()
+                    let mix = ic.built.lock().ok().and_then(|mut g| {
+                        let entry = g.as_mut()?;
+                        if entry.timing_sig == new_timing {
+                            entry.audio_sig = new_audio;
+                            entry.built.rebuild_audio_mix(&proj_clone)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(mix) = mix
+                        && let Ok(ig) = ic.item.lock()
                         && let Some(ref item) = ig.0
                     {
-                        unsafe { item.setAudioMix(mix.as_deref().map(|m| m.as_ref())) };
+                        // SAFETY: a live item, only touched on this queue, and a mix made for it.
+                        unsafe { item.setAudioMix(Some(mix.as_ref())) };
                     }
                 }
                 if !ic.playing.load(Ordering::SeqCst) {
@@ -916,15 +1077,24 @@ impl PreviewPlayer {
             return;
         }
 
-        // Timing changed: debounce slightly (~45 ms) so rapid timeline drags only rebuild once.
+        // Timing changed: keep the active composition, its project, duration, and position until
+        // the new composition swaps in (except on first load, where callers may seek right away).
         let build_gen = self.inner.rebuild_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let is_first = self.inner.player.lock().map(|g| g.0.is_none()).unwrap_or(true);
+        if is_first {
+            let dur = project.duration();
+            let fps = project.canvas.fps.max(1);
+            self.inner.duration_frames.store(dur, Ordering::SeqCst);
+            self.inner.fps.store(fps, Ordering::SeqCst);
+            let cur_pos = self.inner.position.load(Ordering::SeqCst).clamp(0, dur.saturating_sub(1).max(0));
+            self.inner.position.store(cur_pos, Ordering::SeqCst);
+        }
         let ic = self.inner.clone();
         if is_first {
             // First load happens immediately with zero debounce delay.
             let ic2 = ic.clone();
             ic.queue.0.exec_async(move || {
-                ic2.rebuild_on_queue(project, build_gen);
+                ic2.rebuild_on_queue(build_gen, true);
             });
         } else {
             std::thread::spawn(move || {
@@ -934,7 +1104,7 @@ impl PreviewPlayer {
                 }
                 let ic2 = ic.clone();
                 ic.queue.0.exec_async(move || {
-                    ic2.rebuild_on_queue(project, build_gen);
+                    ic2.rebuild_on_queue(build_gen, false);
                 });
             });
         }
@@ -945,24 +1115,27 @@ impl PreviewPlayer {
         let clamped = max_side.clamp(64, 3840);
         let prev = self.inner.max_side.swap(clamped, Ordering::SeqCst);
         if prev != clamped {
-            let proj = self.inner.state.current_project();
             let build_gen = self.inner.rebuild_gen.fetch_add(1, Ordering::SeqCst) + 1;
             let ic = self.inner.clone();
             self.inner.queue.0.exec_async(move || {
                 if ic.player.lock().map(|g| g.0.is_some()).unwrap_or(false) {
-                    ic.rebuild_on_queue(proj, build_gen);
+                    ic.rebuild_on_queue(build_gen, true);
                 }
             });
         }
     }
 
     pub fn play(&self) {
-        let dur = self.inner.duration_frames.load(Ordering::SeqCst);
-        let pos = self.inner.position.load(Ordering::SeqCst);
+        let dur = if self.inner.rebuild_due() {
+            self.inner.desired_project().duration()
+        } else {
+            self.inner.duration_frames.load(Ordering::SeqCst)
+        };
+        let pos = self.position();
         let restart_from_zero = dur > 0 && pos >= dur.saturating_sub(1);
         self.inner.stop_fallback();
         self.inner.rewinding.store(restart_from_zero, Ordering::SeqCst);
-        self.inner.state.let_go();
+        self.inner.let_go_active();
         self.inner.set_playing_wake(true);
 
         let ic = self.inner.clone();
@@ -1023,20 +1196,30 @@ impl PreviewPlayer {
     /// Exact. Rapid calls while scrubbing coalesce to the latest.
     pub fn seek(&self, frame: Frame) {
         let dur = self.inner.duration_frames.load(Ordering::SeqCst);
-        let clamped = frame.clamp(0, dur.saturating_sub(1).max(0));
-        self.inner.pending_seek.store(clamped, Ordering::SeqCst);
-        self.inner.position.store(clamped, Ordering::SeqCst);
+        self.inner.pending_seek.store(frame.max(0), Ordering::SeqCst);
+        if self.inner.rebuild_due() {
+            self.inner.wanted.store(frame.max(0), Ordering::SeqCst);
+        }
+        self.inner.position.store(frame.clamp(0, dur.saturating_sub(1).max(0)), Ordering::SeqCst);
         self.inner.seek_gen.fetch_add(1, Ordering::SeqCst);
         self.inner.stop_fallback();
 
         let ic = self.inner.clone();
         self.inner.queue.0.exec_async(move || {
+            if !ic.rebuild_due() {
+                // The rebuild finished first, and `pending_seek` has the latest place.
+                ic.wanted.store(-1, Ordering::SeqCst);
+            }
             ic.execute_coalesced_seek();
         });
     }
 
     /// Current playhead; clamped to the project. Playback stops by itself at the end.
     pub fn position(&self) -> Frame {
+        let wanted = self.inner.wanted.load(Ordering::SeqCst);
+        if wanted >= 0 {
+            return wanted.min(self.inner.desired_project().duration().saturating_sub(1).max(0));
+        }
         let dur = self.inner.duration_frames.load(Ordering::SeqCst);
         self.inner.position.load(Ordering::SeqCst).clamp(0, dur.saturating_sub(1).max(0))
     }
@@ -1077,6 +1260,9 @@ impl Drop for PreviewPlayer {
                     ig.0 = None;
                     og.0 = None;
                 }
+                if let Ok(mut ag) = ic_bg.active.write() {
+                    *ag = None;
+                }
                 if let Ok(mut bg) = ic_bg.built.lock() {
                     *bg = None;
                 }
@@ -1090,3 +1276,239 @@ impl Drop for PreviewPlayer {
 // Keep `NSString` imported for future diagnostics; silence unused warning cleanly.
 #[allow(dead_code)]
 fn _unused(_: &NSString) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genshorts_core::{Asset, AssetKind, Canvas, Clip, ClipContent, ColorAdjust, Fit, Motion, Rgba, Transform};
+    use std::path::PathBuf;
+
+    fn broll_path() -> Option<PathBuf> {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/broll.mp4");
+        p.exists().then_some(p)
+    }
+
+    fn test_project(clip_dur: Frame, split_at: Option<Frame>) -> Option<Project> {
+        let path = broll_path()?;
+        let info = crate::probe(&path).ok()?;
+        let mut p = Project {
+            canvas: Canvas { width: 180, height: 320, fps: 30, background: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } },
+            ..Default::default()
+        };
+        p.assets.push(Asset {
+            id: "a1".into(),
+            path,
+            name: "broll".into(),
+            kind: AssetKind::Video,
+            duration: info.duration,
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            has_audio: info.has_audio,
+            transcript: None,
+            credit: None,
+        });
+        let make_clip = |id: &str, start: Frame, duration: Frame, source_in: f64| Clip {
+            id: id.into(),
+            start,
+            duration,
+            content: ClipContent::Media { asset: "a1".into(), source_in, speed: 1.0, fit: Fit::Fill },
+            transform: Transform::default(),
+            volume: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+            transition: None,
+            motion: Motion::None,
+            color: ColorAdjust::default(),
+            effects: Vec::new(),
+            behind: false,
+            duck: 0.0,
+        };
+        if let Some(at) = split_at {
+            p.tracks[0].clips.push(make_clip("c1", 0, at, 0.0));
+            p.tracks[0].clips.push(make_clip("c2", at, clip_dur - at, at as f64 / 30.0));
+        } else {
+            p.tracks[0].clips.push(make_clip("c1", 0, clip_dur, 0.0));
+        }
+        Some(p)
+    }
+
+    #[allow(deprecated)]
+    fn render_comp_frame_rgb(built: &BuiltComposition, frame: Frame, fps: u32, w: usize, h: usize) -> Vec<u8> {
+        let img_gen = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&built.composition) };
+        unsafe {
+            img_gen.setVideoComposition(Some(&built.video_composition));
+            img_gen.setAppliesPreferredTrackTransform(true);
+            img_gen.setRequestedTimeToleranceBefore(CMTime::new(0, 600));
+            img_gen.setRequestedTimeToleranceAfter(CMTime::new(0, 600));
+        }
+        let t = unsafe { CMTime::new(frame, fps as i32) };
+        let cg = unsafe { img_gen.copyCGImageAtTime_actualTime_error(t, std::ptr::null_mut()) }.expect("frame");
+        let ci = crate::render::ci_util::image_from_cg_image(&cg);
+        let pb = crate::render::ci_util::create_bgra_pixel_buffer(w, h).expect("pb");
+        let bounds = objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(0.0, 0.0),
+            objc2_core_foundation::CGSize::new(w as f64, h as f64),
+        );
+        crate::render::ci_util::render_ci_to_pixel_buffer(
+            crate::render::ci_util::shared_ci_context(),
+            &ci,
+            &pb,
+            bounds,
+            crate::render::ci_util::rec709_color_space(),
+        );
+        crate::render::ci_util::pixel_buffer_to_thumb(&pb).expect("thumb").rgba
+    }
+
+    fn mean_rgb_diff(a: &[u8], b: &[u8]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        let sum: f64 = a
+            .iter()
+            .zip(b)
+            .enumerate()
+            .filter(|(i, _)| i % 4 != 3)
+            .map(|(_, (x, y))| (*x as f64 - *y as f64).abs())
+            .sum();
+        sum / ((a.len() / 4 * 3) as f64)
+    }
+
+    #[test]
+    fn split_on_shared_state_flashes_missing_but_separate_state_keeps_picture() {
+        let Some(p1) = test_project(60, None) else {
+            eprintln!("skipped: no samples/broll.mp4");
+            return;
+        };
+        let p2 = test_project(60, Some(30)).unwrap();
+        let p1 = Arc::new(p1);
+        let p2 = Arc::new(p2);
+
+        let state1 = SharedCompositorState::new(p1.clone(), 180, 320);
+        let comp1 = build_composition(&p1, &state1, 180, 320).unwrap();
+        let baseline = render_comp_frame_rgb(&comp1, 45, 30, 180, 320);
+
+        let state2 = SharedCompositorState::new(p2.clone(), 180, 320);
+        let comp2 = build_composition(&p2, &state2, 180, 320).unwrap();
+        let after_swap = render_comp_frame_rgb(&comp2, 45, 30, 180, 320);
+        let swap_diff = mean_rgb_diff(&baseline, &after_swap);
+        assert!(swap_diff < 5.0, "same video after split should match (diff={swap_diff:.2})");
+
+        // Reproduce the old bug: mutating comp1's state to p2 while comp1 still holds only c1's
+        // track slot leaves c2 with no decoded source frame and draws the missing placeholder.
+        state1.set_project(p2);
+        let flashed = render_comp_frame_rgb(&comp1, 45, 30, 180, 320);
+        let flash_diff = mean_rgb_diff(&baseline, &flashed);
+        assert!(flash_diff > 15.0, "expected missing-clip flash when old comp sees new clip id (diff={flash_diff:.2})");
+    }
+
+    #[test]
+    fn a_seek_into_a_part_just_added_lands_there() {
+        let (Some(short), Some(long)) = (test_project(60, None), test_project(120, Some(60))) else {
+            eprintln!("skipped: no samples/broll.mp4");
+            return;
+        };
+        let player = PreviewPlayer::new(Arc::new(|_| {}));
+        let settled = |duration: Frame| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while player.inner.rebuild_due() || player.inner.duration_frames.load(Ordering::SeqCst) != duration {
+                assert!(Instant::now() < deadline, "the preview never loaded");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // What was queued before now is done after this.
+            player.inner.queue.0.exec_sync(|| {});
+        };
+        player.set_project(Arc::new(short.clone()));
+        settled(60);
+
+        player.set_project(Arc::new(long.clone()));
+        player.seek(100);
+        assert_eq!(player.position(), 100, "at once");
+        settled(120);
+        assert_eq!(player.position(), 100, "and once it is loaded");
+
+        // Changed and changed back before anything was rebuilt.
+        player.set_project(Arc::new(short));
+        player.set_project(Arc::new(long));
+        player.seek(80);
+        settled(120);
+        assert_eq!(player.position(), 80);
+        player.seek(500);
+        player.inner.queue.0.exec_sync(|| {});
+        assert_eq!(player.position(), 119, "never past the end");
+    }
+
+    #[test]
+    fn set_project_keeps_old_state_duration_and_position_until_rebuild_swaps() {
+        let Some(p1) = test_project(90, None) else {
+            eprintln!("skipped: no samples/broll.mp4");
+            return;
+        };
+        let bg1 = Rgba { r: 0.1, g: 0.2, b: 0.3, a: 1.0 };
+        let bg2 = Rgba { r: 0.8, g: 0.4, b: 0.2, a: 1.0 };
+        let mut p1_look = p1.clone();
+        p1_look.canvas.background = bg1;
+        let p2 = test_project(60, Some(30)).unwrap();
+        let mut p2_look = p2.clone();
+        p2_look.canvas.background = bg2;
+
+        let p1 = Arc::new(p1);
+        let p1_look = Arc::new(p1_look);
+        let p2 = Arc::new(p2);
+        let p2_look = Arc::new(p2_look);
+        let sig1 = TimingSignature::from_project(&p1);
+        let sig2 = TimingSignature::from_project(&p2);
+
+        let player = PreviewPlayer::new(Arc::new(|_| {}));
+        player.set_project(p1.clone());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if player.inner.active.read().ok().and_then(|g| g.as_ref().map(|a| a.timing_sig.clone())) == Some(sig1.clone()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            player.inner.active.read().unwrap().as_ref().unwrap().timing_sig,
+            sig1,
+            "initial composition should load"
+        );
+
+        player.seek(75);
+        assert_eq!(player.position(), 75);
+
+        // Look-only edit matching active composition applies immediately (synchronously).
+        player.set_project(p1_look.clone());
+        let active_proj = player.inner.active.read().unwrap().as_ref().unwrap().state.current_project();
+        assert_eq!(active_proj.canvas.background, bg1);
+
+        // Timing edit (split + shorten to 60 frames): active state, duration, and position stay on p1.
+        player.set_project(p2.clone());
+        let active_proj = player.inner.active.read().unwrap().as_ref().unwrap().state.current_project();
+        assert_eq!(active_proj.canvas.background, bg1);
+        assert!(active_proj.clip("c2").is_none(), "old composition must not see new clip id c2 before swap");
+        assert_eq!(player.inner.duration_frames.load(Ordering::SeqCst), 90);
+        assert_eq!(player.position(), 75);
+
+        // Look-only edit relative to pending p2 must NOT leak into the active p1 composition.
+        player.set_project(p2_look.clone());
+        let active_proj = player.inner.active.read().unwrap().as_ref().unwrap().state.current_project();
+        assert_eq!(active_proj.canvas.background, bg1);
+        assert!(active_proj.clip("c2").is_none());
+
+        // Once the debounced rebuild swaps in, p2_look, its duration, and clamped position take effect.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if player.inner.active.read().ok().and_then(|g| g.as_ref().map(|a| a.timing_sig.clone())) == Some(sig2.clone()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let active = player.inner.active.read().unwrap();
+        let active = active.as_ref().expect("active composition after rebuild");
+        assert_eq!(active.timing_sig, sig2);
+        assert_eq!(active.state.current_project().canvas.background, bg2);
+        assert!(active.state.current_project().clip("c2").is_some());
+        assert_eq!(player.inner.duration_frames.load(Ordering::SeqCst), 60);
+        assert_eq!(player.position(), 59);
+    }
+}

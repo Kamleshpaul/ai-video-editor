@@ -294,7 +294,7 @@ impl Words {
         }
         let age = frame - clip.start;
         let total = text.chars().count();
-        let shown = typed_chars(style, total, age, (clip.duration as f64 * 0.65).min((total as f64 * 1.5).max(8.0)));
+        let shown = typed_chars(style, total, age, (clip.duration as f64 * 0.65).min((total as f64 * fps / 20.0).max(fps * 8.0 / 30.0)));
         let text = if style.uppercase { text.to_uppercase() } else { text.to_string() };
         let look = Look { words: vec![text], caption: false, style: plain(style), size, active: None, pop: 100, shown };
         let (alpha, scale, up) =
@@ -311,7 +311,7 @@ impl Words {
         let words: Vec<String> =
             cue.words.iter().map(|w| if style.uppercase { w.text.trim().to_uppercase() } else { w.text.trim().to_string() }).collect();
         let total = words.iter().map(|w| w.chars().count() + 1).sum();
-        let shown = typed_chars(style, total, age, (duration as f64 * 0.7).max(6.0));
+        let shown = typed_chars(style, total, age, (duration as f64 * 0.7).max(fps / 5.0));
         let pop = (pop * 20.0).round() as i32 * 5;
         let look = Look { words, caption: true, style: plain(style), size, active, pop, shown };
         let (alpha, scale, up) = look::text_entry(style.animation, age, duration, 0, 0, fps, size.0 as f64, size.1 as f64, false);

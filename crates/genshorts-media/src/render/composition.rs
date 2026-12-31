@@ -5,7 +5,6 @@ use crate::render::ci_util::{
     image_from_pixel_buffer, kCVPixelBufferPixelFormatTypeKey, rec709_color_space,
     render_ci_to_pixel_buffer, shared_ci_context, tag_pixel_buffer_rec709, tx_translation,
 };
-use crate::common::transition_halves;
 use crate::loudness::ducked;
 use crate::render::compositor::draw_frame_with_cues;
 use crate::render::text::TextRasterCache;
@@ -39,7 +38,8 @@ use objc2_foundation::{
 use genshorts_core::{AssetKind, CaptionCue, ClipContent, Frame, Project, TrackKind, curve_at, speech_curve};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type CuesOf = (Arc<Project>, Arc<Vec<CaptionCue>>);
 
@@ -146,12 +146,6 @@ impl SharedCompositorState {
 
     pub fn out_size(&self) -> (u32, u32) {
         self.out_size.lock().map(|g| *g).unwrap_or((1080, 1920))
-    }
-
-    pub fn clear_edge_cache(&self) {
-        if let Ok(mut guard) = self.edge_cache.lock() {
-            guard.clear();
-        }
     }
 }
 
@@ -302,8 +296,6 @@ struct AudioSegmentMeta {
     is_music_track: bool,
     tl_start: f64,
     tl_end: f64,
-    fade_in_sec: f64,
-    fade_out_sec: f64,
     ext_in_fade: f64,
     ext_out_fade: f64,
 }
@@ -653,18 +645,54 @@ fn fetch_edge_frame(
     Some(ci)
 }
 
+const BLANK_BASE_FILENAME: &str = "genshorts_blank_base_v1.mp4";
+const MIN_BLANK_BASE_BYTES: u64 = 128;
+
+fn blank_base_is_valid(path: &Path) -> bool {
+    std::fs::metadata(path).map(|m| m.is_file() && m.len() >= MIN_BLANK_BASE_BYTES).unwrap_or(false)
+}
+
+/// Ensures `path` exists and looks valid, serializing creation through `lock` and writing to a
+/// unique sibling temp file before atomically renaming it into place.
+fn ensure_blank_base_file<F>(path: &Path, lock: &Mutex<()>, make: F) -> Result<()>
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
+    if blank_base_is_valid(path) {
+        return Ok(());
+    }
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if blank_base_is_valid(path) {
+        return Ok(());
+    }
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("genshorts_blank_base");
+    let tmp_path = parent.join(format!("{stem}.{}.{seq}.tmp.mp4", std::process::id()));
+    if let Err(err) = make(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if !blank_base_is_valid(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(MediaError::Message("blank base video file was unexpectedly empty".into()));
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        if !blank_base_is_valid(path) {
+            return Err(MediaError::Message(format!("blank base rename failed: {err}")));
+        }
+    }
+    Ok(())
+}
+
 /// Ensures a tiny 16×16 1-frame black `.mp4` exists in the temp directory so `AVMutableComposition`
 /// can always represent exact durations for image-only, text-only, or gapped timelines.
 fn blank_base_video_asset() -> Result<Retained<AVURLAsset>> {
-    static BLANK_PATH: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
-    let res = BLANK_PATH.get_or_init(|| {
-        let path = std::env::temp_dir().join("genshorts_blank_base_v1.mp4");
-        if !path.exists() || std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) < 128 {
-            create_blank_base_mp4(&path).map_err(|e| e.to_string())?;
-        }
-        Ok(path)
-    });
-    let path = res.as_ref().map_err(|e| MediaError::Message(e.clone()))?;
+    static BUILD_LOCK: Mutex<()> = Mutex::new(());
+    let path = std::env::temp_dir().join(BLANK_BASE_FILENAME);
+    ensure_blank_base_file(&path, &BUILD_LOCK, create_blank_base_mp4)?;
     let path_str = path.to_str().ok_or_else(|| MediaError::Message("invalid temp path".into()))?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
     // SAFETY: Valid file NSURL pointing to the generated 1-frame MP4.
@@ -822,38 +850,16 @@ pub(crate) fn build_composition(
                     };
                     let speed_f = (*speed as f64).clamp(0.05, 16.0);
 
-                    // Compute transition overlap handles (before clip start & after clip end).
-                    let (in_handle_frames, in_tr_frames) = if ci > 0 {
-                        let prev = &clips[ci - 1];
-                        if let Some(tr) = clip.transition
-                            && tr.frames > 0
-                            && (clip.start - prev.end()).abs() <= 1
-                        {
-                            let max_len = (prev.duration * 2).min(clip.duration * 2).min(tr.frames);
-                            let (before, _) = transition_halves(max_len);
-                            (before, max_len)
-                        } else {
-                            (0, 0)
-                        }
+                    // Compute transition overlap handles (before clip start & after clip end) using the
+                    // core rule so neighbouring handles on a short clip never share a lane.
+                    let in_handles = clip_transition_handles(clip, (ci > 0).then(|| &clips[ci - 1]));
+                    let (in_handle_frames, in_tr_frames) = (in_handles.0, in_handles.2);
+                    let out_handles = if ci + 1 < clips.len() {
+                        clip_transition_handles(&clips[ci + 1], Some(clip))
                     } else {
-                        (0, 0)
+                        (0, 0, 0)
                     };
-
-                    let (out_handle_frames, out_tr_frames) = if ci + 1 < clips.len() {
-                        let next = &clips[ci + 1];
-                        if let Some(tr) = next.transition
-                            && tr.frames > 0
-                            && (next.start - clip.end()).abs() <= 1
-                        {
-                            let max_len = (clip.duration * 2).min(next.duration * 2).min(tr.frames);
-                            let (_, after) = transition_halves(max_len);
-                            (after, max_len)
-                        } else {
-                            (0, 0)
-                        }
-                    } else {
-                        (0, 0)
-                    };
+                    let (out_handle_frames, out_tr_frames) = (out_handles.1, out_handles.2);
 
                     let lane = ci % 2;
 
@@ -929,8 +935,6 @@ pub(crate) fn build_composition(
                                     is_music_track: false,
                                     tl_start: seg_start,
                                     tl_end: seg_end,
-                                    fade_in_sec: clip.fade_in.max(0) as f64 / fps as f64,
-                                    fade_out_sec: clip.fade_out.max(0) as f64 / fps as f64,
                                     ext_in_fade: if in_tr_frames > 0 { in_tr_frames as f64 / fps as f64 } else { 0.0 },
                                     ext_out_fade: if out_tr_frames > 0 { out_tr_frames as f64 / fps as f64 } else { 0.0 },
                                 });
@@ -990,8 +994,6 @@ pub(crate) fn build_composition(
                                 is_music_track: true,
                                 tl_start,
                                 tl_end: tl_start + tl_dur,
-                                fade_in_sec: clip.fade_in.max(0) as f64 / fps as f64,
-                                fade_out_sec: clip.fade_out.max(0) as f64 / fps as f64,
                                 ext_in_fade: 0.0,
                                 ext_out_fade: 0.0,
                             });
@@ -1083,6 +1085,177 @@ fn build_instructions(
     NSArray::from_slice(&refs)
 }
 
+/// Returns `(before_handle, after_handle, total_frames)` for the transition into `clip`.
+/// A transition with no adjacent clip before it needs no overlap handle and no audio crossfade.
+fn clip_transition_handles(clip: &genshorts_core::Clip, prev: Option<&genshorts_core::Clip>) -> (Frame, Frame, Frame) {
+    let adjacent = prev.is_some_and(|p| (clip.start - p.end()).abs() <= 1);
+    if !adjacent {
+        return (0, 0, 0);
+    }
+    match clip.transition_reach(prev) {
+        Some((before, after)) => (before, after, before + after),
+        None => (0, 0, 0),
+    }
+}
+
+const AUDIO_TIMESCALE: i32 = 48_000;
+
+#[inline]
+fn to_ticks(seconds: f64) -> i64 {
+    (seconds.max(0.0) * AUDIO_TIMESCALE as f64).round() as i64
+}
+
+#[inline]
+fn from_ticks(ticks: i64) -> f64 {
+    ticks as f64 / AUDIO_TIMESCALE as f64
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AudioMixEvent {
+    Ramp { start_tick: i64, dur_ticks: i64, start_vol: f32, end_vol: f32 },
+    Volume { tick: i64, vol: f32 },
+}
+
+/// Plans volume automation for one composition audio track in whole `1/48000 s` ticks so ramp
+/// ranges can never overlap. Fade lengths are always read from the live `project` clip.
+fn plan_track_audio_events(
+    project: &Project,
+    segs: &[&AudioSegmentMeta],
+    speech: &[(f64, f64)],
+) -> Vec<AudioMixEvent> {
+    let fps = project.canvas.fps.max(1) as f64;
+    let min_seg_ticks = to_ticks(0.001);
+    let min_ramp_ticks = to_ticks(0.0005);
+    let mut events = Vec::new();
+    let mut cursor_tick = 0_i64;
+
+    for seg in segs {
+        let Some((_, clip)) = project.clip(&seg.clip_id) else {
+            continue;
+        };
+        let music_scale = if seg.is_music_track {
+            project.style.music_volume.clamp(0.0, 4.0)
+        } else {
+            1.0
+        };
+        let gain = (clip.volume.clamp(0.0, 4.0) * music_scale).clamp(0.0, 4.0);
+
+        let raw_start_tick = to_ticks(seg.tl_start);
+        let end_tick = to_ticks(seg.tl_end);
+        if end_tick - raw_start_tick <= min_seg_ticks {
+            continue;
+        }
+        let start_tick = raw_start_tick.max(cursor_tick);
+        let dur_ticks = end_tick - start_tick;
+        if dur_ticks <= min_seg_ticks {
+            continue;
+        }
+
+        // Anti-click ~5 ms ramp on every cut edge, or longer for explicit fades/crossfades.
+        let dur = from_ticks(dur_ticks);
+        let min_edge = (dur * 0.25).min(0.005);
+        let clip_fade_in = clip.fade_in.max(0) as f64 / fps;
+        let clip_fade_out = clip.fade_out.max(0) as f64 / fps;
+        let mut fade_in_sec = clip_fade_in.max(seg.ext_in_fade).max(min_edge);
+        let mut fade_out_sec = clip_fade_out.max(seg.ext_out_fade).max(min_edge);
+        if fade_in_sec + fade_out_sec > dur {
+            let scale = dur / (fade_in_sec + fade_out_sec);
+            fade_in_sec *= scale;
+            fade_out_sec *= scale;
+        }
+        let mut fade_in_ticks = to_ticks(fade_in_sec).clamp(0, dur_ticks);
+        let mut fade_out_ticks = to_ticks(fade_out_sec).clamp(0, dur_ticks);
+        if fade_in_ticks + fade_out_ticks > dur_ticks {
+            let excess = fade_in_ticks + fade_out_ticks - dur_ticks;
+            if fade_in_ticks >= fade_out_ticks {
+                fade_in_ticks = (fade_in_ticks - excess).max(0);
+            } else {
+                fade_out_ticks = (fade_out_ticks - excess).max(0);
+            }
+        }
+        let sustain_start_tick = start_tick + fade_in_ticks;
+        let sustain_end_tick = end_tick - fade_out_ticks;
+
+        if clip.duck > 0.0 && !speech.is_empty() {
+            // Straight lines from one point to the next, wherever a fade or speech changes.
+            let start_f = from_ticks(start_tick);
+            let end_f = from_ticks(end_tick);
+            let fade_in_f = from_ticks(fade_in_ticks).max(1e-6);
+            let fade_out_f = from_ticks(fade_out_ticks).max(1e-6);
+            let level = |tick: i64| {
+                let t = from_ticks(tick);
+                let fade = ((t - start_f) / fade_in_f).min((end_f - t) / fade_out_f).clamp(0.0, 1.0);
+                gain * fade as f32 * ducked(clip.duck, curve_at(speech, t))
+            };
+            let mut points = vec![
+                start_tick,
+                start_tick + fade_in_ticks / 2,
+                sustain_start_tick,
+                sustain_end_tick,
+                end_tick - fade_out_ticks / 2,
+                end_tick,
+            ];
+            for &(t, _) in speech {
+                let tk = to_ticks(t);
+                if tk > start_tick && tk < end_tick {
+                    points.push(tk);
+                }
+            }
+            points.sort_unstable();
+            points.dedup_by(|a, b| *a - *b < min_seg_ticks);
+            let len = points.len();
+            if let Some(last) = points.last_mut()
+                && *last < end_tick
+            {
+                if len >= 2 {
+                    *last = end_tick;
+                } else {
+                    points.push(end_tick);
+                }
+            }
+            for pair in points.windows(2) {
+                let d = pair[1] - pair[0];
+                if d > 0 {
+                    events.push(AudioMixEvent::Ramp {
+                        start_tick: pair[0],
+                        dur_ticks: d,
+                        start_vol: level(pair[0]),
+                        end_vol: level(pair[1]),
+                    });
+                }
+            }
+            cursor_tick = end_tick;
+            continue;
+        }
+
+        // Fade in ramp.
+        if fade_in_ticks > min_ramp_ticks {
+            events.push(AudioMixEvent::Ramp {
+                start_tick,
+                dur_ticks: fade_in_ticks,
+                start_vol: 0.0,
+                end_vol: gain,
+            });
+        }
+        // Sustain segment (implicit via last volume, set explicitly for clarity).
+        if sustain_end_tick - sustain_start_tick > min_seg_ticks {
+            events.push(AudioMixEvent::Volume { tick: sustain_start_tick, vol: gain });
+        }
+        // Fade out ramp.
+        if fade_out_ticks > min_ramp_ticks {
+            events.push(AudioMixEvent::Ramp {
+                start_tick: sustain_end_tick,
+                dur_ticks: fade_out_ticks,
+                start_vol: gain,
+                end_vol: 0.0,
+            });
+        }
+        cursor_tick = end_tick;
+    }
+
+    events
+}
+
 fn build_audio_mix(
     project: &Project,
     segments: &[AudioSegmentMeta],
@@ -1110,89 +1283,28 @@ fn build_audio_mix(
             }
         }
 
-        let mut cursor = 0.0_f64;
-        for seg in segs {
-            let Some((_, clip)) = project.clip(&seg.clip_id) else {
-                continue;
-            };
-            let music_scale = if seg.is_music_track {
-                project.style.music_volume.clamp(0.0, 4.0)
-            } else {
-                1.0
-            };
-            let gain = (clip.volume.clamp(0.0, 4.0) * music_scale).clamp(0.0, 4.0);
-
-            let seg_dur = seg.tl_end - seg.tl_start;
-            if seg_dur <= 0.001 {
-                continue;
-            }
-            let start = seg.tl_start.max(cursor);
-            let dur = seg.tl_end - start;
-            if dur <= 0.001 {
-                continue;
-            }
-
-            // Anti-click ~5 ms ramp on every cut edge, or longer for explicit fades/crossfades.
-            let min_edge = (dur * 0.25).min(0.005);
-            let mut fade_in = seg.fade_in_sec.max(seg.ext_in_fade).max(min_edge);
-            let mut fade_out = seg.fade_out_sec.max(seg.ext_out_fade).max(min_edge);
-            if fade_in + fade_out > dur {
-                let scale = dur / (fade_in + fade_out);
-                fade_in *= scale;
-                fade_out *= scale;
-            }
-
-            if clip.duck > 0.0 && !speech.is_empty() {
-                // Straight lines from one point to the next, wherever a fade or speech changes.
-                let end = seg.tl_end;
-                let level = |t: f64| {
-                    let fade = ((t - start) / fade_in.max(1e-6)).min((end - t) / fade_out.max(1e-6)).clamp(0.0, 1.0);
-                    gain * fade as f32 * ducked(clip.duck, curve_at(&speech, t))
-                };
-                let inside = |t: &f64| *t > start && *t < end;
-                let mut points = vec![start, start + fade_in * 0.5, start + fade_in, end - fade_out, end - fade_out * 0.5, end];
-                points.extend(speech.iter().map(|p| p.0).filter(inside));
-                points.sort_by(f64::total_cmp);
-                points.dedup_by(|a, b| *a - *b < 0.001);
-                for pair in points.windows(2) {
-                    // SAFETY: Finite volumes, and ranges in order that don't overlap.
+        for event in plan_track_audio_events(project, &segs, &speech) {
+            match event {
+                AudioMixEvent::Ramp { start_tick, dur_ticks, start_vol, end_vol } => {
+                    // SAFETY: Whole non-overlapping 1/48000 s ticks and finite volumes.
                     unsafe {
                         p.setVolumeRampFromStartVolume_toEndVolume_timeRange(
-                            level(pair[0]),
-                            level(pair[1]),
-                            CMTimeRange::new(cm_time(pair[0]), cm_time(pair[1] - pair[0])),
+                            start_vol,
+                            end_vol,
+                            CMTimeRange::new(
+                                CMTime::new(start_tick, AUDIO_TIMESCALE),
+                                CMTime::new(dur_ticks, AUDIO_TIMESCALE),
+                            ),
                         );
                     }
                 }
-                cursor = end;
-                continue;
-            }
-
-            unsafe {
-                // Fade in ramp.
-                if fade_in > 0.0005 {
-                    p.setVolumeRampFromStartVolume_toEndVolume_timeRange(
-                        0.0,
-                        gain,
-                        CMTimeRange::new(cm_time(start), cm_time(fade_in)),
-                    );
-                }
-                // Sustain segment (implicit via last volume, set explicitly for clarity).
-                let sustain_start = start + fade_in;
-                let sustain_end = seg.tl_end - fade_out;
-                if sustain_end - sustain_start > 0.001 {
-                    p.setVolume_atTime(gain, cm_time(sustain_start));
-                }
-                // Fade out ramp.
-                if fade_out > 0.0005 {
-                    p.setVolumeRampFromStartVolume_toEndVolume_timeRange(
-                        gain,
-                        0.0,
-                        CMTimeRange::new(cm_time(sustain_end.max(start + fade_in)), cm_time(fade_out)),
-                    );
+                AudioMixEvent::Volume { tick, vol } => {
+                    // SAFETY: Valid non-negative CMTime and finite volume.
+                    unsafe {
+                        p.setVolume_atTime(vol, CMTime::new(tick, AUDIO_TIMESCALE));
+                    }
                 }
             }
-            cursor = seg.tl_end;
         }
         params_list.push(p);
     }
@@ -1214,42 +1326,61 @@ fn build_audio_mix(
 
 #[inline]
 pub(crate) fn cm_time(seconds: f64) -> CMTime {
-    let timescale = 48_000_i32;
-    let value = (seconds.max(0.0) * timescale as f64).round() as i64;
+    let value = to_ticks(seconds);
     // SAFETY: Valid finite value and positive timescale.
-    unsafe { CMTime::new(value, timescale) }
+    unsafe { CMTime::new(value, AUDIO_TIMESCALE) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use genshorts_core::{Transition, TransitionKind};
 
-    #[test]
-    fn fades_may_fill_a_whole_clip() {
-        // AVFoundation ends the app over two volume ramps that overlap, even by a tick.
-        let mut project = Project::default();
-        project.canvas.fps = 30;
-        let clip = |start: Frame, duration: Frame| genshorts_core::Clip {
-            id: format!("c{start}"),
+    fn test_clip(id: &str, start: Frame, duration: Frame, fade_in: Frame, fade_out: Frame) -> genshorts_core::Clip {
+        genshorts_core::Clip {
+            id: id.into(),
             start,
             duration,
             content: ClipContent::Media { asset: "a".into(), source_in: 0.0, speed: 1.0, fit: Default::default() },
             transform: Default::default(),
             volume: 1.0,
-            fade_in: duration * 2 / 3,
-            fade_out: duration / 2,
+            fade_in,
+            fade_out,
             transition: None,
             motion: Default::default(),
             color: Default::default(),
             effects: Vec::new(),
             behind: false,
             duck: 0.0,
-        };
+        }
+    }
+
+    fn assert_non_overlapping(events: &[AudioMixEvent]) {
+        let mut last_end = 0_i64;
+        for ev in events {
+            match *ev {
+                AudioMixEvent::Ramp { start_tick, dur_ticks, .. } => {
+                    assert!(dur_ticks > 0, "ramp duration must be positive: {ev:?}");
+                    assert!(start_tick >= last_end, "ramp starts at {start_tick} before previous end {last_end}: {ev:?}");
+                    last_end = start_tick + dur_ticks;
+                }
+                AudioMixEvent::Volume { tick, .. } => {
+                    assert!(tick >= last_end, "volume at {tick} before previous ramp end {last_end}: {ev:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fades_may_fill_a_whole_clip() {
+        // AVFoundation ends the app over two volume ramps that overlap, even by a tick.
+        let mut project = Project::default();
+        project.canvas.fps = 30;
         let mut segments = Vec::new();
         let mut at = 0;
         for n in 1..600 {
             let length = n % 41 + 1;
-            let c = clip(at, length);
+            let c = test_clip(&format!("c{at}"), at, length, length * 2 / 3, length / 2);
             // As when the footage begins or ends inside a transition.
             let (start, end) = (at as f64 / 30.0 + 0.000_013 * n as f64, (at + length) as f64 / 30.0 - 0.000_007 * n as f64);
             segments.push(AudioSegmentMeta {
@@ -1258,14 +1389,229 @@ mod tests {
                 is_music_track: false,
                 tl_start: start,
                 tl_end: end,
-                fade_in_sec: c.fade_in as f64 / 30.0,
-                fade_out_sec: c.fade_out as f64 / 30.0,
                 ext_in_fade: 0.0,
                 ext_out_fade: 0.0,
             });
             project.tracks[0].clips.push(c);
             at += length;
         }
+        let seg_refs: Vec<&AudioSegmentMeta> = segments.iter().collect();
+        assert_non_overlapping(&plan_track_audio_events(&project, &seg_refs, &[]));
         assert!(build_audio_mix(&project, &segments).is_some());
+    }
+
+    #[test]
+    fn audio_mix_events_never_overlap_with_ducking_or_rounding_edges() {
+        let mut project = Project::default();
+        project.canvas.fps = 30;
+        let mut c1 = test_clip("c1", 0, 30, 15, 15);
+        c1.duck = 0.6;
+        let mut c2 = test_clip("c2", 30, 10, 5, 5);
+        c2.duck = 0.6;
+        let c3 = test_clip("c3", 40, 2, 1, 1);
+        project.tracks[0].clips.extend([c1, c2, c3]);
+
+        // Pick timestamps whose half-tick rounding previously caused 1-tick overlaps.
+        let s1 = AudioSegmentMeta {
+            comp_track_id: 1,
+            clip_id: "c1".into(),
+            is_music_track: true,
+            tl_start: 0.0,
+            tl_end: 1.0 + 0.5 / AUDIO_TIMESCALE as f64,
+            ext_in_fade: 0.0,
+            ext_out_fade: 0.0,
+        };
+        let s2 = AudioSegmentMeta {
+            comp_track_id: 1,
+            clip_id: "c2".into(),
+            is_music_track: true,
+            tl_start: 1.0 + 0.4 / AUDIO_TIMESCALE as f64,
+            tl_end: 1.0 + 10.0 / 30.0,
+            ext_in_fade: 0.0,
+            ext_out_fade: 0.0,
+        };
+        let s3 = AudioSegmentMeta {
+            comp_track_id: 1,
+            clip_id: "c3".into(),
+            is_music_track: true,
+            tl_start: 1.0 + 10.0 / 30.0,
+            tl_end: 1.0 + 12.0 / 30.0,
+            ext_in_fade: 0.0,
+            ext_out_fade: 0.0,
+        };
+        let speech = vec![
+            (0.0, 0.0),
+            (0.25 + 0.5 / AUDIO_TIMESCALE as f64, 1.0),
+            (0.75 - 0.5 / AUDIO_TIMESCALE as f64, 0.0),
+            (1.1, 1.0),
+            (1.333, 0.0),
+        ];
+        let segs = [&s1, &s2, &s3];
+        let events = plan_track_audio_events(&project, &segs, &speech);
+        assert!(!events.is_empty());
+        assert_non_overlapping(&events);
+        assert!(build_audio_mix(&project, &[s1, s2, s3]).is_some());
+    }
+
+    #[test]
+    fn audio_mix_reads_live_fades_from_project_clip() {
+        let mut project = Project::default();
+        project.canvas.fps = 30;
+        let c = test_clip("c1", 0, 90, 0, 0);
+        project.tracks[0].clips.push(c);
+        let seg = AudioSegmentMeta {
+            comp_track_id: 1,
+            clip_id: "c1".into(),
+            is_music_track: false,
+            tl_start: 0.0,
+            tl_end: 3.0,
+            ext_in_fade: 0.0,
+            ext_out_fade: 0.0,
+        };
+        let before = plan_track_audio_events(&project, &[&seg], &[]);
+        let before_in = match before[0] {
+            AudioMixEvent::Ramp { dur_ticks, .. } => dur_ticks,
+            other => panic!("expected fade-in ramp, got {other:?}"),
+        };
+
+        // Update only fade_in and fade_out on the project clip, keeping the same AudioSegmentMeta.
+        project.tracks[0].clips[0].fade_in = 30;
+        project.tracks[0].clips[0].fade_out = 15;
+        let after = plan_track_audio_events(&project, &[&seg], &[]);
+        assert_non_overlapping(&after);
+        let (after_in, after_out) = match (after.first(), after.last()) {
+            (
+                Some(AudioMixEvent::Ramp { dur_ticks: d_in, .. }),
+                Some(AudioMixEvent::Ramp { dur_ticks: d_out, .. }),
+            ) => (*d_in, *d_out),
+            other => panic!("expected fade-in and fade-out ramps, got {other:?}"),
+        };
+        assert!(after_in > before_in, "fade-in should grow from {before_in} to 1s");
+        assert_eq!(after_in, AUDIO_TIMESCALE as i64);
+        assert_eq!(after_out, AUDIO_TIMESCALE as i64 / 2);
+    }
+
+    #[test]
+    fn transition_handles_follow_core_rule_and_never_overlap_on_short_clip() {
+        let mut a = test_clip("a", 0, 30, 0, 0);
+        let mut b = test_clip("b", 30, 3, 0, 0);
+        let mut c = test_clip("c", 33, 30, 0, 0);
+        a.transition = Some(Transition { kind: TransitionKind::DipToBlack, frames: 12 });
+        b.transition = Some(Transition { kind: TransitionKind::Crossfade, frames: 30 });
+        c.transition = Some(Transition { kind: TransitionKind::Crossfade, frames: 30 });
+
+        // No adjacent clip before `a`: standalone transition gets no handle and no audio crossfade.
+        assert_eq!(clip_transition_handles(&a, None), (0, 0, 0));
+
+        // Gap > 1 before `b`: treated as non-adjacent.
+        let mut gapped = b.clone();
+        gapped.start = 35;
+        assert_eq!(clip_transition_handles(&gapped, Some(&a)), (0, 0, 0));
+
+        // On alternating lanes, `a` (lane 0) and `c` (lane 0) must not overlap across short clip `b`.
+        for short_dur in 1..=10 {
+            let b_short = test_clip("b", 30, short_dur, 0, 0);
+            let mut b_tr = b_short.clone();
+            b_tr.transition = Some(Transition { kind: TransitionKind::Crossfade, frames: 30 });
+            let mut c_next = test_clip("c", 30 + short_dur, 30, 0, 0);
+            c_next.transition = Some(Transition { kind: TransitionKind::Crossfade, frames: 30 });
+
+            let a_out = clip_transition_handles(&b_tr, Some(&a));
+            let c_in = clip_transition_handles(&c_next, Some(&b_tr));
+            assert_eq!(Some((a_out.0, a_out.1)), b_tr.transition_reach(Some(&a)));
+            assert_eq!(Some((c_in.0, c_in.1)), c_next.transition_reach(Some(&b_tr)));
+            assert_eq!(a_out.2, a_out.0 + a_out.1);
+            assert_eq!(c_in.2, c_in.0 + c_in.1);
+
+            let a_ext_end = a.end() + a_out.1;
+            let c_ext_start = c_next.start - c_in.0;
+            assert!(
+                a_ext_end <= c_ext_start,
+                "lane overlap for short_dur={short_dur}: a_ext_end={a_ext_end} > c_ext_start={c_ext_start}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_base_recreates_when_missing_or_corrupt_and_serializes_creation() {
+        let dir = std::env::temp_dir().join(format!("genshorts_blank_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("blank.mp4");
+        let lock = Mutex::new(());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+
+        let write_valid = |p: &Path| {
+            assert_ne!(p, target.as_path(), "must write to a unique temp path before rename");
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::fs::write(p, vec![7u8; 256]).map_err(|e| MediaError::Message(e.to_string()))
+        };
+
+        // Missing -> creates once.
+        ensure_blank_base_file(&target, &lock, write_valid).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(blank_base_is_valid(&target));
+
+        // Present and valid -> does not recreate.
+        ensure_blank_base_file(&target, &lock, write_valid).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Deleted -> recreates.
+        std::fs::remove_file(&target).unwrap();
+        ensure_blank_base_file(&target, &lock, write_valid).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Truncated/corrupt -> recreates.
+        std::fs::write(&target, vec![1u8; 10]).unwrap();
+        ensure_blank_base_file(&target, &lock, write_valid).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // Failure leaves no temp files and next call retries.
+        std::fs::remove_file(&target).unwrap();
+        let err = ensure_blank_base_file(&target, &lock, |_| Err(MediaError::Message("boom".into())));
+        assert!(err.is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(leftovers.is_empty(), "temp file leaked on error: {leftovers:?}");
+
+        // Concurrent callers invoke creator exactly once.
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let target = std::sync::Arc::new(target);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let c = calls.clone();
+                let l = lock.clone();
+                let b = barrier.clone();
+                let t = target.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    ensure_blank_base_file(&t, &l, |p| {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        std::fs::write(p, vec![9u8; 256]).map_err(|e| MediaError::Message(e.to_string()))
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(blank_base_is_valid(&target));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blank_base_video_asset_recovers_after_temp_deletion() {
+        let _ = blank_base_video_asset().unwrap();
+        let path = std::env::temp_dir().join(BLANK_BASE_FILENAME);
+        assert!(blank_base_is_valid(&path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists());
+        let _ = blank_base_video_asset().unwrap();
+        assert!(blank_base_is_valid(&path));
     }
 }

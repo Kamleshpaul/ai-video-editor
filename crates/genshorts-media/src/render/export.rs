@@ -7,7 +7,7 @@ use crate::render::ci_util::{
 use crate::render::composition::{
     SharedCompositorState, build_composition, cm_time,
 };
-use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side};
+use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side, project_at_fps};
 use crate::loudness::Limiter;
 use crate::{CancelToken, ExportCodec, ExportSettings};
 use crate::{MediaError, Result, ThumbImage};
@@ -62,9 +62,12 @@ pub fn export(
         project.canvas.height,
         settings.short_side.max(64),
     );
-    let export_fps = settings.fps.max(1);
-    let total_sec = dur_frames as f64 / project.canvas.fps.max(1) as f64;
-    let expected_frames = (total_sec * export_fps as f64).round().max(1.0) as i64;
+    // Build a project copy adjusted to the requested export fps using core's SetCanvas rule so
+    // touching clips stay touching; on error, fall back to the project's own fps.
+    let export_project = project_at_fps(project, settings.fps.max(1));
+    let export_fps = export_project.canvas.fps.max(1);
+    let expected_frames = export_project.duration().max(1);
+    let total_sec = expected_frames as f64 / export_fps as f64;
 
     // Make sure parent directory exists.
     if let Some(parent) = out.parent()
@@ -73,27 +76,6 @@ pub fn export(
         std::fs::create_dir_all(parent)
             .map_err(|e| MediaError::Message(format!("create output dir: {e}")))?;
     }
-
-    // Build a project copy adjusted to the requested export fps ONLY for frame timing if different.
-    let export_project = if export_fps != project.canvas.fps {
-        let mut p = (**project).clone();
-        let ratio = export_fps as f64 / project.canvas.fps.max(1) as f64;
-        p.canvas.fps = export_fps;
-        for track in &mut p.tracks {
-            for clip in &mut track.clips {
-                clip.start = (clip.start as f64 * ratio).round() as i64;
-                clip.duration = ((clip.duration as f64 * ratio).round() as i64).max(1);
-                clip.fade_in = (clip.fade_in as f64 * ratio).round() as i64;
-                clip.fade_out = (clip.fade_out as f64 * ratio).round() as i64;
-                if let Some(ref mut tr) = clip.transition {
-                    tr.frames = (tr.frames as f64 * ratio).round() as i64;
-                }
-            }
-        }
-        Arc::new(p)
-    } else {
-        project.clone()
-    };
 
     // In a temporary folder next to the result, so the finished file only needs a new name.
     let file_stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
@@ -329,7 +311,18 @@ pub fn export(
             let _ = tx.send(());
         });
         writer.finishWritingWithCompletionHandler(&blk);
-        let _ = rx.recv_timeout(Duration::from_secs(60));
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if cancel.is_cancelled() {
+                        writer.cancelWriting();
+                        return Err(MediaError::Cancelled);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
 
         if writer.status() != AVAssetWriterStatus::Completed {
             let msg = writer

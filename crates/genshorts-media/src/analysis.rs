@@ -407,13 +407,24 @@ fn thumbnails_av(
         generator.setRequestedTimeToleranceAfter(tol);
     }
 
+    let mut made = 0usize;
+    let mut first_err: Option<MediaError> = None;
     for (i, &t) in times.iter().enumerate() {
+        if !t.is_finite() {
+            first_err.get_or_insert_with(|| {
+                MediaError::Message(format!(
+                    "Invalid thumbnail time {t} for {}",
+                    path.display()
+                ))
+            });
+            continue;
+        }
         let clamped = if duration > 0.0 {
             t.clamp(0.0, (duration - 0.001).max(0.0))
         } else {
             t.max(0.0)
         };
-        let keep_going = autoreleasepool(|_| -> Result<bool> {
+        let result = autoreleasepool(|_| -> Result<bool> {
             // SAFETY: `clamped` is finite and non-negative.
             let cm = unsafe { CMTime::with_seconds(clamped, 600) };
             // SAFETY: `generator` is valid; passing null for `actual_time` is permitted.
@@ -428,10 +439,24 @@ fn thumbnails_av(
                 })?;
             let thumb = cgimage_to_rgba8(&cg_img)?;
             Ok(on_image(i, thumb))
-        })?;
-        if !keep_going {
-            break;
+        });
+        match result {
+            Ok(keep_going) => {
+                made += 1;
+                if !keep_going {
+                    return Ok(());
+                }
+            }
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
         }
+    }
+
+    if made == 0
+        && let Some(err) = first_err
+    {
+        return Err(err);
     }
 
     Ok(())
@@ -879,4 +904,28 @@ fn read_small_frames(path: &Path, side: u32, seconds: f64, on_frame: &mut dyn Fn
         return Err(fail("Couldn't read all of"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_skips_bad_time_and_continues() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/talk.mp4");
+        if !sample.is_file() {
+            return;
+        }
+        let mut seen = Vec::new();
+        thumbnails(&sample, &[f64::NAN, 1.0, f64::INFINITY, 2.0], 90, &mut |idx, img| {
+            assert!(img.height > 0 && img.height <= 90);
+            seen.push(idx);
+            true
+        })
+        .expect("should skip invalid times and keep decoding later ones");
+        assert_eq!(seen, vec![1, 3]);
+
+        // All invalid times still report an error.
+        assert!(thumbnails(&sample, &[f64::NAN, f64::INFINITY], 90, &mut |_, _| true).is_err());
+    }
 }

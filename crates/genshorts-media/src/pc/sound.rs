@@ -1,6 +1,5 @@
 //! Sound: decoding files, changing speed without changing pitch, and mixing a project.
 use super::platform;
-use crate::common::{find_active_transition, transition_halves};
 use crate::loudness::ducked;
 use crate::{MediaError, Result};
 use genshorts_core::{AssetKind, ClipContent, Project, TrackKind, curve_at, speech_curve};
@@ -277,11 +276,12 @@ pub(super) fn segments(project: &Project) -> Vec<Segment> {
             if track.kind == TrackKind::Video {
                 // A transition plays both shots' sound at once, one fading into the other.
                 let window = |cut: usize| {
-                    let clips = &track.clips;
-                    let at = clips.get(cut)?.start;
-                    find_active_transition(&clips[cut.checked_sub(1)?..=cut], at)?;
-                    let len = clips[cut].transition?.frames.min(clips[cut].duration * 2).min(clips[cut - 1].duration * 2);
-                    let (before, after) = transition_halves(len);
+                    let prev = cut.checked_sub(1).and_then(|p| track.clips.get(p))?;
+                    let curr = track.clips.get(cut)?;
+                    if (curr.start - prev.end()).abs() > 1 {
+                        return None;
+                    }
+                    let (before, after) = curr.transition_reach(Some(prev))?;
                     Some((before as f64 / fps, after as f64 / fps))
                 };
                 if let Some((before, after)) = window(i) {

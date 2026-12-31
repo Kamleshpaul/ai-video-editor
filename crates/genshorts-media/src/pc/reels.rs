@@ -99,8 +99,12 @@ impl Reels {
         self.turn += 1;
         let soon = frame + i64::from(project.canvas.fps.max(1));
         for track in project.tracks.iter().filter(|t| !t.hidden) {
-            for clip in track.clips.iter().filter(|c| c.start > frame && c.start <= soon) {
-                let early = clip.transition.map_or(0, |t| (t.frames / 2).min(clip.duration));
+            for (i, clip) in track.clips.iter().enumerate() {
+                if !(clip.start > frame && clip.start <= soon) {
+                    continue;
+                }
+                let prev = i.checked_sub(1).map(|p| &track.clips[p]);
+                let early = clip.transition_reach(prev).map_or(0, |(before, _)| before);
                 if let ClipContent::Media { asset, fit, .. } = &clip.content
                     && let Some(asset) = project.asset(asset).filter(|a| a.kind == AssetKind::Video)
                     && let Some(at) = shown_at(project, asset, clip, clip.start - early)

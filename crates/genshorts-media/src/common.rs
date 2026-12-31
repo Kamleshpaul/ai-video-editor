@@ -1,7 +1,7 @@
 //! What every platform's media engine shares: the public types, and the rules for sizes,
 //! transitions and wrapping.
 
-use genshorts_core::{Asset, AssetKind, CaptionCue, Clip, ClipContent, Frame, Highlight, Project, Rgba, TextAnimation, TextStyle, TrackKind, TransitionKind};
+use genshorts_core::{Asset, AssetKind, CaptionCue, Clip, ClipContent, EditCommand, Frame, Highlight, Project, Rgba, TextAnimation, TextStyle, TrackKind, TransitionKind};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,22 +130,30 @@ pub(crate) fn round_even(v: u32) -> u32 {
     if v.is_multiple_of(2) { v } else { v + 1 }
 }
 
+/// Returns `project` timed at `fps`, using `EditCommand::SetCanvas` so touching clips stay
+/// touching. On error, returns the original project so the whole export uses its own fps.
+pub(crate) fn project_at_fps(project: &Arc<Project>, fps: u32) -> Arc<Project> {
+    let target = fps.max(1);
+    if target == project.canvas.fps {
+        return project.clone();
+    }
+    let mut converted = (**project).clone();
+    let cmd = EditCommand::SetCanvas { width: None, height: None, fps: Some(target), background: None };
+    match genshorts_core::apply(&mut converted, &cmd) {
+        Ok(_) => Arc::new(converted),
+        Err(_) => project.clone(),
+    }
+}
+
 /// Info about a transition window active on a video track at `frame`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ActiveTransition {
-    pub outgoing_idx: usize,
+    /// `None` for solo transitions (`Flash`, `DipToBlack`, `Zoom`) with nothing right before the clip.
+    pub outgoing_idx: Option<usize>,
     pub incoming_idx: usize,
     pub kind: TransitionKind,
     /// Progress `0.0..=1.0` across the transition window.
     pub progress: f64,
-}
-
-/// Computes the exact half-window `(before_cut, after_cut)` for a transition of length `frames`.
-pub(crate) fn transition_halves(frames: Frame) -> (Frame, Frame) {
-    let f = frames.max(0);
-    let before = f / 2;
-    let after = f - before;
-    (before, after)
 }
 
 /// What goes behind the people in the main video at `frame`: the main track's index, and the
@@ -167,33 +175,37 @@ pub(crate) fn behind_people(project: &Project, frame: Frame) -> Option<(usize, V
 }
 
 /// Finds whether a video track is inside a transition window at `frame`.
-/// Transitions live on the incoming clip and are centered on `incoming.start`.
+/// Transitions live on the incoming clip and follow [`Clip::transition_reach`].
 pub(crate) fn find_active_transition(clips: &[Clip], frame: Frame) -> Option<ActiveTransition> {
-    for i in 1..clips.len() {
-        let prev = &clips[i - 1];
-        let curr = &clips[i];
+    for (i, curr) in clips.iter().enumerate() {
         let Some(tr) = curr.transition else {
             continue;
         };
-        if tr.frames <= 0 || curr.duration <= 0 || prev.duration <= 0 {
+        let prev = i.checked_sub(1).map(|p| &clips[p]);
+        let Some((before, after)) = curr.transition_reach(prev) else {
+            continue;
+        };
+        let total = before + after;
+        if total <= 0 {
             continue;
         }
-        // Only treat adjacent clips (or tiny 1-frame rounding) as a transition cut.
-        if (curr.start - prev.end()).abs() > 1 {
-            continue;
-        }
-        let max_len = (prev.duration * 2).min(curr.duration * 2).min(tr.frames);
-        if max_len <= 0 {
-            continue;
-        }
-        let (before, after) = transition_halves(max_len);
         let cut = curr.start;
         let win_start = cut - before;
         let win_end = cut + after;
         if frame >= win_start && frame < win_end {
-            let progress = ((frame - win_start) as f64 + 0.5) / (max_len as f64);
+            let outgoing_idx = prev
+                .filter(|b| (curr.start - b.end()).abs() <= 1)
+                .map(|_| i - 1);
+            let raw = ((frame - win_start) as f64 + 0.5) / (total as f64);
+            let progress = if outgoing_idx.is_none()
+                && matches!(tr.kind, TransitionKind::Flash | TransitionKind::DipToBlack)
+            {
+                0.5 + 0.5 * raw
+            } else {
+                raw
+            };
             return Some(ActiveTransition {
-                outgoing_idx: i - 1,
+                outgoing_idx,
                 incoming_idx: i,
                 kind: tr.kind,
                 progress: progress.clamp(0.0, 1.0),
@@ -306,7 +318,7 @@ pub(crate) fn spoken_word(cue: &CaptionCue, highlight: Highlight, frame: Frame, 
     };
     let word = active.filter(|_| highlight == Highlight::Pop).and_then(|i| cue.words.get(i));
     let pop = word.map_or(1.0, |word| {
-        let t = ((frame - word.start).max(0) as f64 / 5.0).clamp(0.0, 1.0);
+        let t = ((frame - word.start).max(0) as f64 / (fps.max(1.0) / 6.0)).clamp(0.0, 1.0);
         // Quick overshoot 1.0 -> 1.16 -> 1.09
         if t < 0.5 {
             let u = t / 0.5;
@@ -348,5 +360,119 @@ mod tests {
         let yellow = Rgba { r: 1.0, g: 0.84, b: 0.2, a: 1.0 };
         assert!(readable_on(yellow, Rgba::WHITE).r < 0.2);
         assert_eq!(readable_on(Rgba { r: 0.8, g: 0.0, b: 0.1, a: 1.0 }, Rgba::WHITE), Rgba::WHITE);
+    }
+
+    fn test_clip(id: &str, start: Frame, duration: Frame, kind: Option<(TransitionKind, Frame)>) -> Clip {
+        Clip {
+            id: id.into(),
+            start,
+            duration,
+            content: ClipContent::Media { asset: "a".into(), source_in: 0.0, speed: 1.0, fit: genshorts_core::Fit::Fill },
+            transform: genshorts_core::Transform::default(),
+            volume: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+            transition: kind.map(|(kind, frames)| genshorts_core::Transition { kind, frames }),
+            motion: genshorts_core::Motion::None,
+            color: genshorts_core::ColorAdjust::default(),
+            effects: Vec::new(),
+            behind: false,
+            duck: 0.0,
+        }
+    }
+
+    #[test]
+    fn short_clip_transitions_never_overlap() {
+        let clips = vec![
+            test_clip("a", 0, 30, None),
+            test_clip("b", 30, 11, Some((TransitionKind::Crossfade, 20))),
+            test_clip("c", 41, 30, Some((TransitionKind::Crossfade, 20))),
+        ];
+        // Cut 1 reaches (5, 6) -> frames 25..36. Cut 2 reaches (5, 6) -> frames 36..47.
+        for f in 25..36 {
+            let tr = find_active_transition(&clips, f).expect("first cut active");
+            assert_eq!((tr.outgoing_idx, tr.incoming_idx), (Some(0), 1), "frame {f}");
+        }
+        for f in 36..47 {
+            let tr = find_active_transition(&clips, f).expect("second cut active");
+            assert_eq!((tr.outgoing_idx, tr.incoming_idx), (Some(1), 2), "frame {f}");
+        }
+        assert!(find_active_transition(&clips, 24).is_none());
+        assert!(find_active_transition(&clips, 47).is_none());
+    }
+
+    #[test]
+    fn solo_transitions_play_on_first_clip_and_after_gap() {
+        // First clip: Flash (0.5..=1.0), after gap: DipToBlack (0.5..=1.0) and Zoom (0.0..=1.0).
+        let clips = vec![
+            test_clip("a", 0, 20, Some((TransitionKind::Flash, 12))),
+            test_clip("b", 30, 20, Some((TransitionKind::DipToBlack, 12))),
+            test_clip("c", 60, 20, Some((TransitionKind::Zoom, 12))),
+            test_clip("d", 90, 20, Some((TransitionKind::Crossfade, 12))),
+        ];
+        // Flash on clip a: longest_transition(None) = (20+1)/2 = 10, reach = (0, 10).
+        assert!(find_active_transition(&clips, 0).is_some());
+        let first = find_active_transition(&clips, 0).unwrap();
+        let last = find_active_transition(&clips, 9).unwrap();
+        assert_eq!((first.outgoing_idx, first.incoming_idx, first.kind), (None, 0, TransitionKind::Flash));
+        assert!((first.progress - 0.525).abs() < 1e-9);
+        assert!((last.progress - 0.975).abs() < 1e-9);
+        assert!(find_active_transition(&clips, 10).is_none());
+
+        // DipToBlack after a gap: 0.5..=1.0.
+        let dip = find_active_transition(&clips, 30).unwrap();
+        assert_eq!((dip.outgoing_idx, dip.incoming_idx, dip.kind), (None, 1, TransitionKind::DipToBlack));
+        assert!(dip.progress > 0.5 && dip.progress < 0.6);
+
+        // Zoom after a gap: 0.0..=1.0.
+        let zoom0 = find_active_transition(&clips, 60).unwrap();
+        let zoom9 = find_active_transition(&clips, 69).unwrap();
+        assert_eq!((zoom0.outgoing_idx, zoom0.incoming_idx, zoom0.kind), (None, 2, TransitionKind::Zoom));
+        assert!((zoom0.progress - 0.05).abs() < 1e-9);
+        assert!((zoom9.progress - 0.95).abs() < 1e-9);
+
+        // Non-solo transition after a gap does not play.
+        assert!(find_active_transition(&clips, 90).is_none());
+    }
+
+    #[test]
+    fn project_at_fps_keeps_touching_clips_touching_and_falls_back_on_error() {
+        let mut p = Project::default();
+        p.canvas.fps = 24;
+        // 3 clips of 1 frame, 1 frame, 2 frames -> naive rounding at 30 fps can drift; SetCanvas keeps them touching.
+        let v1 = p.tracks.iter_mut().find(|t| t.id == "v1").unwrap();
+        v1.clips.push(test_clip("c1", 0, 11, None));
+        v1.clips.push(test_clip("c2", 11, 11, None));
+        v1.clips.push(test_clip("c3", 22, 11, None));
+        let p = Arc::new(p);
+
+        let converted = project_at_fps(&p, 30);
+        assert_eq!(converted.canvas.fps, 30);
+        let clips = &converted.tracks.iter().find(|t| t.id == "v1").unwrap().clips;
+        assert_eq!(clips[0].end(), clips[1].start);
+        assert_eq!(clips[1].end(), clips[2].start);
+
+        // Out-of-range fps (> 240) triggers an error in SetCanvas and falls back cleanly.
+        let fallback = project_at_fps(&p, 999);
+        assert_eq!(fallback.canvas.fps, 24);
+        assert_eq!(fallback.duration(), p.duration());
+    }
+
+    #[test]
+    fn spoken_word_pop_is_time_based_and_matches_30fps() {
+        use genshorts_core::CaptionWord;
+        let word = |start, end| CaptionWord { text: "hi".into(), start, end, asset: String::new(), index: 0, clip: String::new() };
+        let cue30 = CaptionCue { start: 0, end: 30, words: vec![word(0, 30)] };
+        let cue60 = CaptionCue { start: 0, end: 60, words: vec![word(0, 60)] };
+
+        // Same elapsed time (0.0667s, 0.1s, 0.1667s) yields identical pop scale.
+        for f30 in [0, 1, 2, 3, 4, 5, 10] {
+            let (_, p30) = spoken_word(&cue30, Highlight::Pop, f30, 30.0);
+            let (_, p60) = spoken_word(&cue60, Highlight::Pop, f30 * 2, 60.0);
+            assert!((p30 - p60).abs() < 1e-9, "f30={f30}: p30={p30} vs p60={p60}");
+        }
+        // Check exact 30 fps value at frame 2 (t = 2/5 = 0.4, u = 0.8 -> 1.0 + 0.16 * (1 - 0.04) = 1.1536).
+        let (_, p30_2) = spoken_word(&cue30, Highlight::Pop, 2, 30.0);
+        assert!((p30_2 - 1.1536).abs() < 1e-9, "got {p30_2}");
     }
 }

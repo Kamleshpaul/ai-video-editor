@@ -26,6 +26,9 @@ const SEARCH_WINDOW_BEFORE_TARGET_SECS: f64 = 10.0;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(3600);
 static AWAITING_PERMISSION: AtomicBool = AtomicBool::new(false);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
+const CHUNK_ATTEMPTS: usize = 3;
+const CHUNK_RETRY_PAUSE: Duration = Duration::from_millis(500);
+const CANCEL_POLL_STEP: Duration = Duration::from_millis(25);
 const RECOGNITION_SAMPLE_RATE: u32 = 16_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,20 +244,14 @@ pub fn transcribe(
     let mut first_real_error: Option<MediaError> = None;
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err(MediaError::Cancelled);
-        }
-        match recognize_chunk(&recognizer, path, *chunk, cancel) {
+        match recognize_chunk_with_retries(CHUNK_ATTEMPTS, CHUNK_RETRY_PAUSE, cancel, || {
+            recognize_chunk(&recognizer, path, *chunk, cancel)
+        }) {
             Ok(words) => chunk_results.push((chunk.start, words)),
             Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
             Err(err) => {
-                // Keep going if a single silent chunk fails with "no speech", otherwise record error.
-                if is_no_speech_message(&err) {
-                    chunk_results.push((chunk.start, Vec::new()));
-                } else {
-                    first_real_error = Some(err);
-                    break;
-                }
+                first_real_error = Some(err);
+                break;
             }
         }
         progress((idx + 1) as f32 / total_chunks as f32);
@@ -279,6 +276,47 @@ pub fn transcribe(
         locale: resolved_locale,
         words,
     })
+}
+
+fn sleep_unless_cancelled(duration: Duration, cancel: &CancelToken) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        std::thread::sleep(remaining.min(CANCEL_POLL_STEP));
+    }
+}
+
+fn recognize_chunk_with_retries(
+    attempts: usize,
+    retry_pause: Duration,
+    cancel: &CancelToken,
+    mut run: impl FnMut() -> Result<Vec<Word>>,
+) -> Result<Vec<Word>> {
+    let max_attempts = attempts.max(1);
+    let mut attempt = 0;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        attempt += 1;
+        match run() {
+            Ok(words) => return Ok(words),
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Err(err) if is_no_speech_message(&err) => return Ok(Vec::new()),
+            Err(err) if attempt >= max_attempts => return Err(err),
+            Err(_) => {
+                if !sleep_unless_cancelled(retry_pause, cancel) {
+                    return Err(MediaError::Cancelled);
+                }
+            }
+        }
+    }
 }
 
 fn is_no_speech_message(err: &MediaError) -> bool {
@@ -991,5 +1029,85 @@ mod tests {
         let gap = |i: usize| words[i + 1].start - words[i].end;
         assert!(gap(0) > 0.2 && gap(1) > 0.2 && gap(5) > 0.2, "{words:?}");
         assert!(gap(3) > 0.6, "the um after \"hook\" is outside both words: {words:?}");
+    }
+
+    #[test]
+    fn recognize_chunk_with_retries_recovers_from_transient_failure() {
+        let cancel = CancelToken::default();
+        let mut calls = 0;
+        let words = recognize_chunk_with_retries(3, Duration::from_millis(5), &cancel, || {
+            calls += 1;
+            if calls < 3 {
+                Err(MediaError::Message(format!("transient failure {calls}")))
+            } else {
+                Ok(vec![w("ok", 0.0, 0.5)])
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 3);
+        assert_eq!(words, vec![w("ok", 0.0, 0.5)]);
+    }
+
+    #[test]
+    fn recognize_chunk_with_retries_fails_after_three_attempts_without_hole() {
+        let cancel = CancelToken::default();
+        let mut calls = 0;
+        let err = recognize_chunk_with_retries(3, Duration::from_millis(5), &cancel, || {
+            calls += 1;
+            Err(MediaError::Message(format!("boom {calls}")))
+        })
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        match err {
+            MediaError::Message(msg) => assert_eq!(msg, "boom 3"),
+            MediaError::Cancelled => panic!("unexpected cancel"),
+        }
+    }
+
+    #[test]
+    fn recognize_chunk_with_retries_treats_no_speech_as_empty_without_retry() {
+        let cancel = CancelToken::default();
+        let mut calls = 0;
+        let words = recognize_chunk_with_retries(3, Duration::from_millis(50), &cancel, || {
+            calls += 1;
+            Err(MediaError::Message("Speech recognition failed (code 1110): No speech detected".into()))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(words.is_empty());
+    }
+
+    #[test]
+    fn recognize_chunk_with_retries_cancels_during_pause() {
+        let cancel = CancelToken::default();
+        let cancel_bg = cancel.clone();
+        let mut calls = 0;
+        let started = Instant::now();
+        let err = recognize_chunk_with_retries(3, Duration::from_secs(5), &cancel, || {
+            calls += 1;
+            let c = cancel_bg.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                c.cancel();
+            });
+            Err(MediaError::Message("transient".into()))
+        })
+        .unwrap_err();
+        assert!(matches!(err, MediaError::Cancelled));
+        assert_eq!(calls, 1);
+        assert!(started.elapsed() < Duration::from_secs(1), "cancel should interrupt retry pause promptly");
+    }
+
+    #[test]
+    fn recognize_chunk_with_retries_does_not_retry_cancelled_attempt() {
+        let cancel = CancelToken::default();
+        let mut calls = 0;
+        let err = recognize_chunk_with_retries(3, Duration::from_secs(5), &cancel, || {
+            calls += 1;
+            Err(MediaError::Cancelled)
+        })
+        .unwrap_err();
+        assert!(matches!(err, MediaError::Cancelled));
+        assert_eq!(calls, 1);
     }
 }

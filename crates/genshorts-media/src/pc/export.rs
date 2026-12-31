@@ -6,7 +6,7 @@ use super::reels::Reels;
 use super::sound::{Mixer, Stereo};
 use crate::loudness::Limiter;
 use super::words::ensure_fonts;
-use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side};
+use crate::common::{default_bitrate, find_missing_media, output_dimensions_from_max_side, output_dimensions_from_short_side, project_at_fps};
 use crate::{CancelToken, ExportCodec, ExportSettings, MediaError, Result, ThumbImage};
 use genshorts_core::{CaptionCue, Frame, Project};
 use std::path::Path;
@@ -48,15 +48,16 @@ pub fn export(project: &Arc<Project>, out: &Path, settings: &ExportSettings, pro
     if let Some(missing) = find_missing_media(project) {
         return Err(MediaError::Message(missing));
     }
-    let (width, height) = output_dimensions_from_short_side(project.canvas.width, project.canvas.height, settings.short_side);
-    let fps = settings.fps.clamp(1, 120);
+    let export_project = project_at_fps(project, settings.fps.clamp(1, 120));
+    let (width, height) = output_dimensions_from_short_side(export_project.canvas.width, export_project.canvas.height, settings.short_side);
+    let fps = export_project.canvas.fps.max(1);
     let format = Format {
         width,
         height,
         fps,
         hevc: settings.codec == ExportCodec::Hevc,
         bitrate: settings.bitrate.unwrap_or_else(|| default_bitrate(width, height, fps, settings.codec)),
-        sound: !Mixer::new(project, RATE).is_silent(),
+        sound: !Mixer::new(&export_project, RATE).is_silent(),
     };
     // Media Foundation goes by the extension, so it stays .mp4.
     let name = out.file_stem().unwrap_or_default().to_string_lossy();
@@ -64,7 +65,7 @@ pub fn export(project: &Arc<Project>, out: &Path, settings: &ExportSettings, pro
     if let Some(folder) = out.parent() {
         std::fs::create_dir_all(folder).map_err(|e| MediaError::Message(format!("{}: {e}", folder.display())))?;
     }
-    let done = write(project, format, &|| VideoWriter::create(&part, format), &|w| w.finish(), progress, cancel)
+    let done = write(&export_project, format, &|| VideoWriter::create(&part, format), &|w| w.finish(), progress, cancel)
         .and_then(|()| std::fs::rename(&part, out).map_err(|e| MediaError::Message(format!("{}: {e}", out.display()))));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -81,38 +82,41 @@ pub(super) fn write<S: Sink>(
     progress: &dyn Fn(f32),
     cancel: &CancelToken,
 ) -> Result<()> {
+    let project = project_at_fps(project, format.fps);
     ensure_fonts(&project.style.font_files);
     let size = (format.width, format.height);
-    let own = f64::from(project.canvas.fps.max(1));
-    let fps = f64::from(format.fps);
-    let total = (project.duration() as f64 / own * fps).round().max(1.0) as i64;
-    let cues = cues(project);
+    let fps = f64::from(project.canvas.fps.max(1));
+    let total = project.duration().max(1);
+    let cues = cues(&project);
     let mut reels = Reels::new(size);
-    reels.running = (own - fps).abs() < 0.01;
+    reels.running = true;
     let mut painter = Painter::new();
     std::thread::scope(|s| {
         let (send, frames) = sync_channel::<ThumbImage>(3);
-        let encoder = s.spawn(move || -> Result<()> {
-            let mut sink = open()?;
-            let mut mixer = Mixer::new(project, RATE);
-            let mut limiter = Limiter::new(RATE);
-            let mut heard = 0i64;
-            let mut sound: Vec<Stereo> = Vec::new();
-            let mut n = 0i64;
-            while let Ok(frame) = frames.recv() {
-                sink.picture(&to_nv12(&frame))?;
-                n += 1;
-                if format.sound {
-                    let until = (n as f64 / fps * f64::from(RATE)).round() as i64;
-                    sound.resize((until - heard) as usize, [0.0; 2]);
-                    mixer.fill(heard, &mut sound);
-                    sound.iter_mut().for_each(|s| *s = limiter.next(*s));
-                    sink.sound(&sound)?;
-                    heard = until;
+        let encoder = s.spawn({
+            let project = project.clone();
+            move || -> Result<()> {
+                let mut sink = open()?;
+                let mut mixer = Mixer::new(&project, RATE);
+                let mut limiter = Limiter::new(RATE);
+                let mut heard = 0i64;
+                let mut sound: Vec<Stereo> = Vec::new();
+                let mut n = 0i64;
+                while let Ok(frame) = frames.recv() {
+                    sink.picture(&to_nv12(&frame))?;
+                    n += 1;
+                    if format.sound {
+                        let until = (n as f64 / fps * f64::from(RATE)).round() as i64;
+                        sound.resize((until - heard) as usize, [0.0; 2]);
+                        mixer.fill(heard, &mut sound);
+                        sound.iter_mut().for_each(|s| *s = limiter.next(*s));
+                        sink.sound(&sound)?;
+                        heard = until;
+                    }
                 }
+                // Fewer than all means it was cancelled or failed: the file is thrown away.
+                if n == total { finish(sink) } else { Ok(()) }
             }
-            // Fewer than all means it was cancelled or failed: the file is thrown away.
-            if n == total { finish(sink) } else { Ok(()) }
         });
         let mut stopped = Ok(());
         for n in 0..total {
@@ -120,9 +124,9 @@ pub(super) fn write<S: Sink>(
                 stopped = Err(MediaError::Cancelled);
                 break;
             }
-            let frame = ((n as f64 / fps * own + 1e-6) as Frame).min(project.duration() - 1);
-            reels.look_ahead(project, frame);
-            let picture = painter.frame(project, frame, size, &cues, &mut reels);
+            let frame = n;
+            reels.look_ahead(&project, frame);
+            let picture = painter.frame(&project, frame, size, &cues, &mut reels);
             if send.send(picture).is_err() {
                 break;
             }

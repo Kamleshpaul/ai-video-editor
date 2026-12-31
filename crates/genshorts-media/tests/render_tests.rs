@@ -736,3 +736,16 @@ fn every_transition_begins_with_one_shot_and_ends_with_the_next() {
         assert!(early > late + 15.0, "{kind:?} goes from {early} to {late}");
     }
 }
+
+#[test]
+fn solo_flash_on_first_clip_starts_bright_white_and_settles() {
+    let mut p = effect_project(Vec::new(), Motion::None, false);
+    p.tracks[1].clips[0].transition = Some(Transition { kind: TransitionKind::Flash, frames: 16 });
+    let first = shot(&p, 0, 360);
+    let settled = shot(&p, 30, 360);
+    let luma = |img: &genshorts_media::ThumbImage| {
+        let (r, g, b) = avg_rgb(img, 0, 0, img.width, img.height);
+        (r + g + b) / 3.0
+    };
+    assert!(luma(&first) > luma(&settled) + 100.0, "solo flash frame 0 should be much brighter: {} vs {}", luma(&first), luma(&settled));
+}

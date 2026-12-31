@@ -70,19 +70,24 @@ pub(crate) fn draw_frame_with_cues(
             TrackKind::Audio => {}
             TrackKind::Video => {
                 if let Some(tr) = find_active_transition(&track.clips, frame)
-                    .filter(|tr| !is_behind(at, &track.clips[tr.outgoing_idx]) && !is_behind(at, &track.clips[tr.incoming_idx]))
+                    .filter(|tr| {
+                        !tr.outgoing_idx.is_some_and(|o| is_behind(at, &track.clips[o]))
+                            && !is_behind(at, &track.clips[tr.incoming_idx])
+                    })
                 {
-                    let from_clip = &track.clips[tr.outgoing_idx];
                     let to_clip = &track.clips[tr.incoming_idx];
-                    let from_img = render_media_clip(
-                        project,
-                        from_clip,
-                        frame,
-                        wf,
-                        hf,
-                        video_source,
-                        image_cache,
-                    );
+                    let from_img = match tr.outgoing_idx {
+                        Some(o) => render_media_clip(
+                            project,
+                            &track.clips[o],
+                            frame,
+                            wf,
+                            hf,
+                            video_source,
+                            image_cache,
+                        ),
+                        None => Some(transparent_image(wf, hf)),
+                    };
                     let to_img = render_media_clip(
                         project,
                         to_clip,
