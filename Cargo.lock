@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "genshorts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "genshorts-agent",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "genshorts-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "genshorts-core",
  "getrandom",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "genshorts-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "genshorts-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "cosmic-text",
