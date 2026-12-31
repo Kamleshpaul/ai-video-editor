@@ -429,3 +429,24 @@ pub(super) fn to_nv12(pic: &ThumbImage) -> Vec<u8> {
     });
     out
 }
+
+/// The same picture `w` pixels wide, for video whose own pixels aren't square.
+pub(super) fn widened(p: &ThumbImage, w: usize) -> ThumbImage {
+    let (from, w) = ((p.width as usize).max(1), w.max(1));
+    // For each pixel of a row: the two it lies between, and how near it is to the second.
+    let between: Vec<_> = (0..w)
+        .map(|x| {
+            let at = ((x as f32 + 0.5) * from as f32 / w as f32 - 0.5).clamp(0.0, (from - 1) as f32);
+            (at as usize, (at as usize + 1).min(from - 1), (at.fract() * 256.0) as u32)
+        })
+        .collect();
+    let mut rgba = vec![0u8; w * p.height as usize * 4];
+    rgba.par_chunks_mut(w * 4).zip(p.rgba.par_chunks(from * 4)).for_each(|(line, row)| {
+        let row = row.as_chunks::<4>().0;
+        for (to, &(a, b, near)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&between) {
+            let (Some(a), Some(b)) = (row.get(a), row.get(b)) else { continue };
+            *to = std::array::from_fn(|c| ((u32::from(a[c]) * (256 - near) + u32::from(b[c]) * near + 128) >> 8) as u8);
+        }
+    });
+    ThumbImage { width: w as u32, height: p.height, rgba }
+}

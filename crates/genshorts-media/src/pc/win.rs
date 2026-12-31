@@ -1,7 +1,7 @@
 //! Video files on Windows, through Media Foundation: read and written by the graphics card where
 //! it can, otherwise by Windows' own software. Pictures the `image` crate can't open go through WIC.
 use super::export::{Format, RATE, Sink};
-use super::picture::{Nv12, Raw};
+use super::picture::{Nv12, Raw, widened};
 use super::sound::{Pieces, Stereo, to_stereo};
 use crate::{MediaError, MediaInfo, Result, ThumbImage};
 use genshorts_core::AssetKind;
@@ -159,6 +159,8 @@ struct Shape {
     y: usize,
     show_w: usize,
     show_h: usize,
+    /// How wide that part is to be shown: old cameras make pixels that aren't square.
+    wide: usize,
     turns: u8,
     bt601: bool,
     full_range: bool,
@@ -188,6 +190,13 @@ impl Shape {
             }
             // Degrees counter-clockwise that stand it upright.
             let turn = now.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0);
+            // Two pixels share a colour: a last one without a partner is left out.
+            let (show_w, show_h) = ((show_w & !1).max(2), (show_h & !1).max(2));
+            let pixel = now.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).or_else(|_| own.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO)).unwrap_or(0);
+            let pixel = (pixel >> 32) as f64 / (pixel & 0xffff_ffff) as f64;
+            // Nearly square ones are a mistake of rounding. None that lies on its side is known.
+            let odd = turn % 180 == 0 && (0.4..2.5).contains(&pixel) && (pixel - 1.0).abs() > 0.01;
+            let wide = if odd { (show_w as f64 * pixel).round() as usize & !1 } else { show_w };
             let rate = own.GetUINT64(&MF_MT_FRAME_RATE).or_else(|_| now.GetUINT64(&MF_MT_FRAME_RATE)).unwrap_or(0);
             let (n, d) = ((rate >> 32) as f64, (rate & 0xffff_ffff) as f64);
             let bt601 = match either(&MF_MT_YUV_MATRIX) {
@@ -200,9 +209,9 @@ impl Shape {
                 h,
                 x,
                 y,
-                // Two pixels share a colour: a last one without a partner is left out.
-                show_w: (show_w & !1).max(2),
-                show_h: (show_h & !1).max(2),
+                show_w,
+                show_h,
+                wide,
                 turns: ((360 - turn % 360) / 90 % 4) as u8,
                 bt601,
                 full_range: either(&MF_MT_VIDEO_NOMINAL_RANGE) == Some(MFNominalRange_0_255.0 as u32),
@@ -212,7 +221,7 @@ impl Shape {
     }
 
     fn upright(&self) -> (u32, u32) {
-        let (w, h) = (self.show_w as u32, self.show_h as u32);
+        let (w, h) = (self.wide as u32, self.show_h as u32);
         if self.turns % 2 == 1 { (h, w) } else { (w, h) }
     }
 }
@@ -359,7 +368,8 @@ fn picture(sample: &IMFSample, s: &Shape, shrink: usize) -> Result<ThumbImage> {
             (first..first + n).for_each(|r| rows.extend_from_slice(&bytes[r * pitch + s.x..][..s.show_w]));
             rows
         };
-        Ok(nv12.to_picture(&cut(s.y, s.show_h), &cut(rows + s.y / 2, s.show_h / 2), shrink))
+        let made = nv12.to_picture(&cut(s.y, s.show_h), &cut(rows + s.y / 2, s.show_h / 2), shrink);
+        Ok(if s.wide == s.show_w { made } else { widened(&made, s.wide / shrink.max(1)) })
     };
     // SAFETY: The pointers are used only between Lock and Unlock, within the length Lock gave.
     unsafe {

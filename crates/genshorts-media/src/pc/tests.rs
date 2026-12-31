@@ -483,6 +483,19 @@ fn video_colours_survive_both_ways() {
 }
 
 #[test]
+fn a_camcorders_picture_is_stretched_to_its_shape() {
+    // Four columns, dark to light, and a second row the other way around.
+    let grey = |v: u8| [v, v, v, 255];
+    let rgba = [0, 80, 160, 240, 240, 160, 80, 0].map(grey).concat();
+    let wide = super::picture::widened(&ThumbImage { width: 4, height: 2, rgba }, 8);
+    assert_eq!((wide.width, wide.height, wide.rgba.len()), (8, 2, 64));
+    let row = |y: usize| wide.rgba[y * 32..][..32].iter().step_by(4).copied().collect::<Vec<_>>();
+    assert_eq!(row(0), [0, 20, 60, 100, 140, 180, 220, 240]);
+    assert_eq!(row(1), row(0).into_iter().rev().collect::<Vec<_>>());
+    assert!(wide.rgba.iter().skip(3).step_by(4).all(|a| *a == 255));
+}
+
+#[test]
 fn a_video_has_the_same_colours_whichever_way_it_lies_and_however_small() {
     // 76 by 40: made smaller, its rows don't fill whole groups of 16.
     let (w, h) = (76usize, 40usize);
