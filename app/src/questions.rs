@@ -106,10 +106,12 @@ impl AppState {
     /// The AI may still be finishing the turn it asked in; then the answer goes out right after.
     fn reply_to_questions(&mut self, reply: String) {
         self.questions.clear();
-        if self.agent_busy {
-            self.answer_waiting = Some(reply);
-        } else if self.agent_ready() {
-            self.send_message(&reply, "");
+        if !self.agent_busy && self.agent_ready() {
+            return self.send_message(&reply, "");
+        }
+        self.answer_waiting = Some(reply);
+        if !self.agent_busy {
+            self.keep_answer();
         }
     }
 }

@@ -1378,6 +1378,7 @@ impl AppState {
     }
 
     pub fn stop_agent(&mut self) {
+        self.keep_answer();
         if let Some(session) = &self.session {
             // Still busy until its `Finished` arrives: it can't take a message before that.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.stop()));
@@ -1386,9 +1387,17 @@ impl AppState {
         }
     }
 
+    /// An answer that was to go out when this turn is over goes where it can be sent, or changed.
+    pub(crate) fn keep_answer(&mut self) {
+        let Some(answer) = self.answer_waiting.take() else { return };
+        let typed = self.composer.text.trim();
+        self.composer = TextEdit::new(&if typed.is_empty() { answer } else { format!("{answer}\n\n{typed}") });
+    }
+
     /// Ends the turn and says why in the thread, where it stays readable.
     fn agent_failed(&mut self, why: String) {
         self.turn_over();
+        self.keep_answer();
         let id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}"), sent_to: None });

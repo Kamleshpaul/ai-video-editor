@@ -1149,6 +1149,41 @@ fn an_answer_given_early_waits_for_the_turn_to_end() {
 }
 
 #[test]
+fn an_answer_is_not_lost_when_the_turn_fails_or_is_stopped() {
+    for stopped in [false, true] {
+        let mut rt = test_runtime(scenes::populate_rich_project);
+        rt.state.agent_busy = true;
+        rt.state.ask(&one_question(false)).unwrap();
+        rt.state.pick_option(0, 0);
+        rt.state.composer = rune::TextEdit::new("and make it fun");
+        let sent = |rt: &Runtime<AppState>| rt.state.messages.iter().filter(|m| matches!(m.role, ChatRole::User)).count();
+        let before = sent(&rt);
+        if stopped {
+            rt.state.stop_agent();
+        } else {
+            rt.state.handle_agent_event(AgentEvent::Failed("no connection".into()));
+        }
+        assert_eq!(rt.state.composer.text, "How long?\n15 s\n\nand make it fun");
+        // Nor does it go out by itself after some later turn.
+        rt.state.handle_agent_event(AgentEvent::Finished);
+        assert_eq!(sent(&rt), before);
+    }
+}
+
+#[test]
+fn an_answer_is_kept_when_the_ai_is_gone() {
+    let mut s = AppState::new(Vec::new());
+    scenes::populate_rich_project(&mut s);
+    (s.agent_busy, s.session) = (false, None);
+    s.detected_agents.clear();
+    s.composer = rune::TextEdit::new("");
+    s.ask(&one_question(false)).unwrap();
+    s.pick_option(0, 0);
+    assert_eq!(s.composer.text, "How long?\n15 s");
+    assert!(s.answer_waiting.is_none() && !s.agent_busy);
+}
+
+#[test]
 fn questions_that_cannot_be_shown_are_refused() {
     let mut s = AppState::new(Vec::new());
     for bad in [serde_json::json!([]), serde_json::json!("hi"), serde_json::json!([{"question": " "}]), serde_json::Value::Null] {
