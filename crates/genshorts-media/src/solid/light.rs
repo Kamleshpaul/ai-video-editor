@@ -83,7 +83,7 @@ impl Skin {
         let (x, y) = ((uv[0] * *w as f32 - 0.5).clamp(0.0, *w as f32 - 1.0), (uv[1] * *h as f32 - 0.5).clamp(0.0, *h as f32 - 1.0));
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (x.fract(), y.fract());
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
         let light = &tables().light;
         let p = |x: usize, y: usize| {
             let p = all[y * w + x];
@@ -457,7 +457,7 @@ impl Ground {
         }
         let (x0, y0) = (x as usize, y as usize);
         let v = |x: usize, y: usize| self.dark[y * side + x];
-        let (fx, fy) = (x.fract(), y.fract());
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
         (v(x0, y0) * (1.0 - fx) + v(x0 + 1, y0) * fx) * (1.0 - fy) + (v(x0, y0 + 1) * (1.0 - fx) + v(x0 + 1, y0 + 1) * fx) * fy
     }
 }

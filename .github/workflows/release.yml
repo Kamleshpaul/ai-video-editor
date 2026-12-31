@@ -82,15 +82,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         env:
-          # Nothing else to install: the C runtime is inside the program.
-          RUSTFLAGS: -C target-feature=+crt-static
+          # Nothing else to install: the C runtime is inside the program. Drawing is quicker with what
+          # every processor since 2013 can do (SSE4.2), which Windows 11 asks for too.
+          RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=x86-64-v2
         run: cargo build --release -p genshorts
       - name: Add Windows' media features, which its server edition leaves out
         shell: pwsh
         run: Install-WindowsFeature Server-Media-Foundation
       - name: Make a video and read it back
         env:
-          RUSTFLAGS: -C target-feature=+crt-static
+          RUSTFLAGS: -C target-feature=+crt-static -C target-cpu=x86-64-v2
         run: |
           app=target/release/genshorts.exe
           "$app" new check.genshorts assets/icon.png | cat

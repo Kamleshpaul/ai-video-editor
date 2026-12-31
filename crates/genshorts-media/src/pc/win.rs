@@ -190,8 +190,9 @@ impl Shape {
                 h,
                 x,
                 y,
-                show_w: show_w.max(2),
-                show_h: show_h.max(2),
+                // Two pixels share a colour: a last one without a partner is left out.
+                show_w: (show_w & !1).max(2),
+                show_h: (show_h & !1).max(2),
                 turns: ((360 - turn % 360) / 90 % 4) as u8,
                 bt601,
                 full_range: either(&MF_MT_VIDEO_NOMINAL_RANGE) == Some(MFNominalRange_0_255.0 as u32),
@@ -347,7 +348,11 @@ fn picture(sample: &IMFSample, s: &Shape, shrink: usize) -> Result<ThumbImage> {
         if pitch < s.w || bytes.len() < rows * pitch + (s.y / 2 + s.show_h / 2) * pitch {
             return Err(MediaError::Message("The video's frames are smaller than they should be.".into()));
         }
-        let cut = |first: usize, n: usize| -> Vec<u8> { (first..first + n).flat_map(|r| &bytes[r * pitch + s.x..r * pitch + s.x + s.show_w]).copied().collect() };
+        let cut = |first: usize, n: usize| -> Vec<u8> {
+            let mut rows = Vec::with_capacity(n * s.show_w);
+            (first..first + n).for_each(|r| rows.extend_from_slice(&bytes[r * pitch + s.x..][..s.show_w]));
+            rows
+        };
         Ok(nv12.to_picture(&cut(s.y, s.show_h), &cut(rows + s.y / 2, s.show_h / 2), shrink))
     };
     // SAFETY: The pointers are used only between Lock and Unlock, within the length Lock gave.

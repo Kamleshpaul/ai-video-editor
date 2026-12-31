@@ -318,41 +318,91 @@ pub(super) struct Nv12 {
     pub turns: u8,
 }
 
+/// Brightness and the two colours of a video as red, green and blue, in 65536ths: whole numbers are
+/// what processors turn many of at once.
+struct Sums {
+    shrink: usize,
+    light: i32,
+    red: i32,
+    green: [i32; 2],
+    blue: i32,
+    less: [i32; 3],
+}
+
 impl Nv12 {
+    fn sums(self, shrink: usize) -> Sums {
+        let (kr, kb) = if self.bt601 { (0.299, 0.114) } else { (0.2126, 0.0722) };
+        let kg = 1.0 - kr - kb;
+        let (black, light, colour) = if self.full_range { (0.0, 1.0, 1.0) } else { (16.0, 255.0 / 219.0, 255.0 / 224.0) };
+        let (rv, bu) = (2.0 * (1.0 - kr) * colour, 2.0 * (1.0 - kb) * colour);
+        let whole = |v: f64| (v * 65536.0).round() as i32;
+        let (red, green, blue) = (whole(rv), [whole(-kb / kg * bu), whole(-kr / kg * rv)], whole(bu));
+        // No colour is written as 128. The half makes cutting off the rest round.
+        let less = [red, green[0] + green[1], blue].map(|c| whole(0.5 - black * light) - 128 * c);
+        Sums { shrink, light: whole(light / (shrink * shrink) as f64), red, green, blue, less }
+    }
+
+    /// The pixels from `(x, y)` on along a row of the video, all counted in the smaller picture.
+    fn line(self, s: &Sums, luma: &[u8], chroma: &[u8], (x, y): (usize, usize), out: &mut [[u8; 4]]) {
+        let n = s.shrink;
+        let len = out.len() * n;
+        let row = |r: usize| &luma[(y * n + r) * self.w + x * n..][..len];
+        let pairs = chroma[y * n / 2 * self.w + x * n / 2 * 2..].as_chunks::<2>().0;
+        let px = |light: i32, pair: &[u8; 2]| {
+            let (l, u, v) = (light * s.light, i32::from(pair[0]), i32::from(pair[1]));
+            let byte = |v: i32| (v >> 16).clamp(0, 255) as u8;
+            [byte(l + s.red * v + s.less[0]), byte(l + s.green[0] * u + s.green[1] * v + s.less[1]), byte(l + s.blue * u + s.less[2]), 255]
+        };
+        match n {
+            1 => {
+                for ((two, l), pair) in out.chunks_mut(2).zip(row(0).chunks(2)).zip(pairs) {
+                    two.iter_mut().zip(l).for_each(|(o, l)| *o = px(i32::from(*l), pair));
+                }
+            }
+            2 => {
+                for (((o, a), b), pair) in out.iter_mut().zip(row(0).as_chunks::<2>().0).zip(row(1).as_chunks::<2>().0).zip(pairs) {
+                    *o = px(i32::from(a[0]) + i32::from(a[1]) + i32::from(b[0]) + i32::from(b[1]), pair);
+                }
+            }
+            _ => {
+                let rows: [&[[u8; 4]]; 4] = std::array::from_fn(|r| row(r).as_chunks::<4>().0);
+                for (i, (o, pair)) in out.iter_mut().zip(pairs.iter().step_by(2)).enumerate() {
+                    *o = px(rows.iter().map(|r| r[i].iter().map(|v| i32::from(*v)).sum::<i32>()).sum(), pair);
+                }
+            }
+        }
+    }
+
     /// `luma` is `w * h` bytes, `chroma` half as many, both without padding.
     pub fn to_picture(self, luma: &[u8], chroma: &[u8], shrink: usize) -> ThumbImage {
         let (sw, sh) = ((self.w / shrink).max(1), (self.h / shrink).max(1));
-        let (kr, kb) = if self.bt601 { (0.299, 0.114) } else { (0.2126, 0.0722) };
-        let kg = 1.0 - kr - kb;
-        let (y0, ys, cs) = if self.full_range { (0.0, 1.0, 1.0) } else { (16.0, 255.0 / 219.0, 255.0 / 224.0) };
-        let (rv, bu) = (2.0 * (1.0 - kr) * cs, 2.0 * (1.0 - kb) * cs);
-        let (gu, gv) = (-kb / kg * bu, -kr / kg * rv);
-        let n = (shrink * shrink) as f32;
-        let turned = self.turns % 2 == 1;
-        let (w, h) = if turned { (sh, sw) } else { (sw, sh) };
-        let mut rgba = vec![255u8; w * h * 4];
-        rgba.par_chunks_mut(w * 4).enumerate().for_each(|(y, line)| {
-            for (x, out) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (bx, by) = match self.turns % 4 {
-                    0 => (x, y),
-                    1 => (y, sh - 1 - x),
-                    2 => (sw - 1 - x, sh - 1 - y),
-                    _ => (sw - 1 - y, x),
-                };
-                let (px, py) = (bx * shrink, by * shrink);
-                let mut lum = 0u32;
-                for row in py..py + shrink {
-                    let at = row * self.w + px;
-                    lum += luma[at..at + shrink].iter().map(|v| u32::from(*v)).sum::<u32>();
-                }
-                let c = (py / 2) * self.w + (px / 2) * 2;
-                let (u, v) = (f32::from(chroma[c]) - 128.0, f32::from(chroma[c + 1]) - 128.0);
-                let l = (lum as f32 / n - y0) * ys;
-                out[0] = (l + rv * v).round().clamp(0.0, 255.0) as u8;
-                out[1] = (l + gu * u + gv * v).round().clamp(0.0, 255.0) as u8;
-                out[2] = (l + bu * u).round().clamp(0.0, 255.0) as u8;
+        let sums = self.sums(shrink);
+        let (w, h) = if self.turns % 2 == 1 { (sh, sw) } else { (sw, sh) };
+        let mut rgba = vec![0u8; w * h * 4];
+        match self.turns % 4 {
+            0 => rgba.par_chunks_mut(w * 4).enumerate().for_each(|(y, line)| self.line(&sums, luma, chroma, (0, y), line.as_chunks_mut::<4>().0)),
+            2 => rgba.par_chunks_mut(w * 4).enumerate().for_each(|(y, line)| {
+                let line = line.as_chunks_mut::<4>().0;
+                self.line(&sums, luma, chroma, (0, sh - 1 - y), line);
+                line.reverse();
+            }),
+            turns => {
+                // A few rows at a time: they lie side by side in every row of the video.
+                const ROWS: usize = 16;
+                rgba.par_chunks_mut(w * 4 * ROWS).enumerate().for_each(|(part, lines)| {
+                    let lines = lines.as_chunks_mut::<4>().0;
+                    let (first, count) = (part * ROWS, lines.len() / w);
+                    let mut few = [[0; 4]; ROWS];
+                    for y in 0..sh {
+                        let (x, to) = if turns == 1 { (first, sh - 1 - y) } else { (sw - first - count, y) };
+                        self.line(&sums, luma, chroma, (x, y), &mut few[..count]);
+                        for (i, p) in few[..count].iter().enumerate() {
+                            lines[if turns == 1 { i } else { count - 1 - i } * w + to] = *p;
+                        }
+                    }
+                });
             }
-        });
+        }
         ThumbImage { width: w as u32, height: h as u32, rgba }
     }
 }
@@ -362,23 +412,19 @@ pub(super) fn to_nv12(pic: &ThumbImage) -> Vec<u8> {
     let (w, h) = (pic.width as usize, pic.height as usize);
     let mut out = vec![0u8; w * h * 3 / 2];
     let (luma, chroma) = out.split_at_mut(w * h);
-    let px = |x: usize, y: usize| {
-        let at = (y * w + x) * 4;
-        [0, 1, 2].map(|c| f32::from(pic.rgba[at + c]))
-    };
-    luma.par_chunks_mut(w).enumerate().for_each(|(y, line)| {
-        for (x, v) in line.iter_mut().enumerate() {
-            let [r, g, b] = px(x, y);
-            *v = (16.0 + (0.2126 * r + 0.7152 * g + 0.0722 * b) * 219.0 / 255.0).round() as u8;
+    // Whole numbers again: 65536ths, and for the colours of four pixels 262144ths.
+    luma.par_chunks_mut(w).zip(pic.rgba.par_chunks(w * 4)).for_each(|(line, row)| {
+        for (l, p) in line.iter_mut().zip(row.as_chunks::<4>().0) {
+            let [r, g, b, _] = p.map(i32::from);
+            *l = ((11966 * r + 40254 * g + 4064 * b + (16 << 16) + (1 << 15)) >> 16) as u8;
         }
     });
-    chroma.par_chunks_mut(w).enumerate().for_each(|(y, line)| {
-        for (x, uv) in line.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| px(x * 2 + dx, y * 2 + dy));
-            let [r, g, b] = [0, 1, 2].map(|c| four.iter().map(|p| p[c]).sum::<f32>() / 4.0);
-            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            uv[0] = (128.0 + (b - l) / 1.8556 * 224.0 / 255.0).round().clamp(0.0, 255.0) as u8;
-            uv[1] = (128.0 + (r - l) / 1.5748 * 224.0 / 255.0).round().clamp(0.0, 255.0) as u8;
+    chroma.par_chunks_mut(w).zip(pic.rgba.par_chunks(w * 8)).for_each(|(line, rows)| {
+        let (a, b) = rows.split_at(w * 4);
+        for ((uv, a), b) in line.as_chunks_mut::<2>().0.iter_mut().zip(a.as_chunks::<8>().0).zip(b.as_chunks::<8>().0) {
+            let [r, g, bl] = [0, 1, 2].map(|c| i32::from(a[c]) + i32::from(a[c + 4]) + i32::from(b[c]) + i32::from(b[c + 4]));
+            let byte = |v: i32| ((v + (128 << 18) + (1 << 17)) >> 18).clamp(0, 255) as u8;
+            *uv = [byte(28784 * bl - 6596 * r - 22189 * g), byte(28784 * r - 26145 * g - 2639 * bl)];
         }
     });
     out

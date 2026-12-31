@@ -483,6 +483,58 @@ fn video_colours_survive_both_ways() {
 }
 
 #[test]
+fn a_video_has_the_same_colours_whichever_way_it_lies_and_however_small() {
+    // 76 by 40: made smaller, its rows don't fill whole groups of 16.
+    let (w, h) = (76usize, 40usize);
+    let some = |i: usize, k: usize| (((i * k + i / w * 31) * 2_654_435_761) >> 9) as u8;
+    let luma: Vec<u8> = (0..w * h).map(|i| some(i, 7)).collect();
+    let chroma: Vec<u8> = (0..w * h / 2).map(|i| some(i, 3)).collect();
+    for (bt601, full_range) in [(false, false), (true, true)] {
+        let (kr, kb) = if bt601 { (0.299, 0.114) } else { (0.2126, 0.0722) };
+        // One pixel worked out from what the standard says.
+        let px = |x: usize, y: usize, n: usize| -> [f64; 3] {
+            let l = (0..n * n).map(|i| f64::from(luma[(y * n + i / n) * w + x * n + i % n])).sum::<f64>() / (n * n) as f64;
+            let c = y * n / 2 * w + x * n / 2 * 2;
+            let (u, v) = (f64::from(chroma[c]) - 128.0, f64::from(chroma[c + 1]) - 128.0);
+            let (l, u, v) = if full_range { (l / 255.0, u / 255.0, v / 255.0) } else { ((l - 16.0) / 219.0, u / 224.0, v / 224.0) };
+            let (r, b) = (l + 2.0 * (1.0 - kr) * v, l + 2.0 * (1.0 - kb) * u);
+            [r, (l - kr * r - kb * b) / (1.0 - kr - kb), b].map(|v| v.clamp(0.0, 1.0) * 255.0)
+        };
+        for (turns, n) in (0..4u8).flat_map(|t| [1, 2, 4].map(|n| (t, n))) {
+            let got = super::picture::Nv12 { w, h, bt601, full_range, turns }.to_picture(&luma, &chroma, n);
+            let (sw, sh) = (w / n, h / n);
+            assert_eq!((got.width as usize, got.height as usize), if turns % 2 == 1 { (sh, sw) } else { (sw, sh) });
+            for (i, p) in got.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i % got.width as usize, i / got.width as usize);
+                let (x, y) = [(x, y), (y, sh - 1 - x.min(sh - 1)), (sw - 1 - x.min(sw - 1), sh - 1 - y.min(sh - 1)), (sw - 1 - y.min(sw - 1), x)][usize::from(turns)];
+                let wanted = px(x, y, n);
+                assert!((0..3).all(|c| (f64::from(p[c]) - wanted[c]).abs() < 1.01) && p[3] == 255, "turned {turns}, 1/{n}, at {x} {y}: {p:?} {wanted:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn drawing_several_things_at_once_stays_on_the_graphics_card() {
+    if !Painter::new().has_gpu() {
+        return;
+    }
+    // As when the preview plays during an export, and the AI looks at some frames too.
+    let project = project();
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let (mut painter, mut reels) = (Painter::new(), super::reels::Reels::new((90, 160)));
+                for n in 0..150 {
+                    painter.frame(&project, n % 30, (90, 160), &[], &mut reels);
+                    assert!(painter.has_gpu(), "given up at frame {n}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn the_player_plays_in_time_and_stops_at_the_end() {
     let mut p = project();
     // Without sound it keeps its own time, so this works on a machine without speakers.

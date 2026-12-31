@@ -66,8 +66,18 @@ impl Card {
         let (device, queue) = now(adapter.request_device(&wanted))?.ok()?;
         let broken = Arc::new(AtomicBool::new(false));
         let (on_error, on_loss) = (broken.clone(), broken.clone());
-        device.on_uncaptured_error(Arc::new(move |_| on_error.store(true, Ordering::SeqCst)));
-        device.set_device_lost_callback(move |_, _| on_loss.store(true, Ordering::SeqCst));
+        device.on_uncaptured_error(Arc::new(move |e| {
+            if cfg!(test) {
+                eprintln!("The graphics card: {e}");
+            }
+            on_error.store(true, Ordering::SeqCst);
+        }));
+        device.set_device_lost_callback(move |why, e| {
+            if cfg!(test) {
+                eprintln!("The graphics card is gone: {why:?} {e}");
+            }
+            on_loss.store(true, Ordering::SeqCst);
+        });
 
         let picture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -236,7 +246,9 @@ impl Gpu {
                 let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(raw.width * 4), rows_per_image: None };
                 card.queue.write_texture(tex.as_image_copy(), bytes, layout, tex.size());
             };
-            if raw.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+            // In blocks, which is quicker than looking at one pixel after the other.
+            let whole = |part: &[u8]| part.as_chunks::<4>().0.iter().fold(255, |a, p| a & p[3]) == 255;
+            if raw.rgba.chunks(4096).all(whole) {
                 put(&raw.rgba);
             } else {
                 // The card blends in linear light, so that is where the colours must be premultiplied.
@@ -355,7 +367,9 @@ impl Gpu {
             let _ = tell.send(r.is_ok());
         });
         self.card.device.poll(wgpu::PollType::Wait { submission_index: sent, timeout: Some(Duration::from_secs(10)) }).ok()?;
-        if !told.try_recv().unwrap_or(false) || self.card.broken.load(Ordering::SeqCst) {
+        // Another thread that draws may have been handed the word that this frame is ready, and is
+        // just about to pass it on.
+        if !told.recv_timeout(Duration::from_secs(10)).unwrap_or(false) || self.card.broken.load(Ordering::SeqCst) {
             return None;
         }
         let mut rgba = Vec::with_capacity(w * h * 4);
