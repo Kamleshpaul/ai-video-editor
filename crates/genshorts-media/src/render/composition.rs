@@ -1219,3 +1219,53 @@ pub(crate) fn cm_time(seconds: f64) -> CMTime {
     // SAFETY: Valid finite value and positive timescale.
     unsafe { CMTime::new(value, timescale) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fades_may_fill_a_whole_clip() {
+        // AVFoundation ends the app over two volume ramps that overlap, even by a tick.
+        let mut project = Project::default();
+        project.canvas.fps = 30;
+        let clip = |start: Frame, duration: Frame| genshorts_core::Clip {
+            id: format!("c{start}"),
+            start,
+            duration,
+            content: ClipContent::Media { asset: "a".into(), source_in: 0.0, speed: 1.0, fit: Default::default() },
+            transform: Default::default(),
+            volume: 1.0,
+            fade_in: duration * 2 / 3,
+            fade_out: duration / 2,
+            transition: None,
+            motion: Default::default(),
+            color: Default::default(),
+            effects: Vec::new(),
+            behind: false,
+            duck: 0.0,
+        };
+        let mut segments = Vec::new();
+        let mut at = 0;
+        for n in 1..600 {
+            let length = n % 41 + 1;
+            let c = clip(at, length);
+            // As when the footage begins or ends inside a transition.
+            let (start, end) = (at as f64 / 30.0 + 0.000_013 * n as f64, (at + length) as f64 / 30.0 - 0.000_007 * n as f64);
+            segments.push(AudioSegmentMeta {
+                comp_track_id: 1,
+                clip_id: c.id.clone(),
+                is_music_track: false,
+                tl_start: start,
+                tl_end: end,
+                fade_in_sec: c.fade_in as f64 / 30.0,
+                fade_out_sec: c.fade_out as f64 / 30.0,
+                ext_in_fade: 0.0,
+                ext_out_fade: 0.0,
+            });
+            project.tracks[0].clips.push(c);
+            at += length;
+        }
+        assert!(build_audio_mix(&project, &segments).is_some());
+    }
+}

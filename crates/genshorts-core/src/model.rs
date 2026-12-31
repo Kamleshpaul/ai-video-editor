@@ -424,6 +424,33 @@ impl Clip {
         (self.start..self.end()).contains(&frame)
     }
 
+    /// The most frames a transition into this clip can last; `before` is the clip ahead of it on
+    /// the track, if any. No clip gives more than half of itself, so the transitions at its two
+    /// ends never meet.
+    pub fn longest_transition(&self, before: Option<&Clip>) -> Frame {
+        match before.filter(|b| self.follows(b)) {
+            Some(before) => before.duration.min(self.duration),
+            None => (self.duration + 1) / 2,
+        }
+    }
+
+    /// How many frames the transition into this clip plays before and after its start. With nothing
+    /// right before it, all of it comes after. None when there is no transition to play.
+    pub fn transition_reach(&self, before: Option<&Clip>) -> Option<(Frame, Frame)> {
+        let transition = self.transition?;
+        let frames = transition.frames.min(self.longest_transition(before));
+        let reach = match before.filter(|b| self.follows(b)) {
+            Some(_) => (frames / 2, frames - frames / 2),
+            None if transition.kind.stands_alone() => (0, frames),
+            None => return None,
+        };
+        (frames > 0).then_some(reach)
+    }
+
+    fn follows(&self, before: &Clip) -> bool {
+        (self.start - before.end()).abs() <= 1
+    }
+
     pub fn asset_id(&self) -> Option<&str> {
         match &self.content {
             ClipContent::Media { asset, .. } => Some(asset),

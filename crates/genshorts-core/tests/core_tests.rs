@@ -1625,3 +1625,21 @@ fn a_damaged_file_opens_as_a_sound_project() {
     open(json!({}));
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn transitions_at_both_ends_of_a_clip_never_meet() {
+    let clip = |start: Frame, duration: Frame, kind: TransitionKind| -> Clip {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("c{start}"), "start": start, "duration": duration,
+            "content": { "type": "media", "asset": "a" },
+            "transition": { "kind": kind, "frames": 40 },
+        }))
+        .unwrap()
+    };
+    let (a, b, c) = (clip(0, 30, TransitionKind::Flash), clip(30, 11, TransitionKind::Whip), clip(41, 30, TransitionKind::Whip));
+    let (_, into_b) = b.transition_reach(Some(&a)).unwrap();
+    let (out_of_b, _) = c.transition_reach(Some(&b)).unwrap();
+    assert!(into_b + out_of_b <= b.duration, "{into_b} + {out_of_b}");
+    assert_eq!(a.transition_reach(None), Some((0, 15)));
+    assert_eq!(b.transition_reach(None), None, "a whip needs a shot to come from");
+}
