@@ -23,6 +23,10 @@ pub fn home() -> Option<PathBuf> {
 
 /// Where people keep videos: `~/Movies`, or `Videos` on Windows.
 pub fn videos_dir() -> PathBuf {
+    // Tests make projects too, and must not leave them among the person's own.
+    if cfg!(test) {
+        return support_dir().join("Movies");
+    }
     home().unwrap_or_else(|| PathBuf::from(".")).join(if cfg!(windows) { "Videos" } else { "Movies" })
 }
 

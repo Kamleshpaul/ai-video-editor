@@ -53,6 +53,10 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("mine", scene_mine),
     ("mine-start", scene_mine_start),
     ("mine-comments", scene_mine_comments),
+    ("mine-clip", scene_mine_clip),
+    ("mine-style", scene_mine_style),
+    ("mine-start-style", scene_mine_start_style),
+    ("mine-export", scene_mine_export),
 ];
 
 /// A real project instead of the drawn one, for pictures of the app: `GENSHORTS_SCENE` is its file,
@@ -93,6 +97,8 @@ fn scene_mine(s: &mut AppState) {
     s.scene_rendered = true;
     s.selected_clips.clear();
     s.history = genshorts_core::History::new((*project).clone());
+    // The model that edited the website's reels.
+    s.settings.model = Some("claude-sonnet-5-6".into());
     if let Some(chat) = std::env::var_os("GENSHORTS_SCENE_CHAT").and_then(|p| std::fs::read_to_string(p).ok()) {
         s.messages.clear();
         for (i, part) in chat.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
@@ -106,20 +112,65 @@ fn scene_mine(s: &mut AppState) {
     }
 }
 
+/// Before the first edit, with what the user said still in the box.
 fn scene_mine_start(s: &mut AppState) {
     scene_mine(s);
+    let said = s.messages.iter().find(|m| matches!(m.role, ChatRole::User)).map(|m| m.text.clone());
+    s.brief.about = rune::TextEdit::new(said.unwrap_or_default());
     s.messages.clear();
     s.brief.open = true;
     s.brief.length = Some(15);
 }
 
+/// Notes about moments, one of them about the title, and one being written about a part of the picture.
 fn scene_mine_comments(s: &mut AppState) {
     scene_mine(s);
     let fps = f64::from(s.history.project().canvas.fps);
-    for (at, text) in [(1.2, "Start a little closer"), (4.0, "This shot is too long"), (7.5, "Bigger title, in yellow")] {
-        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at: (at * fps) as i64, text: text.into(), area: None }]);
+    let title = crate::comments::thing_at(s.history.project(), s.playhead, (0.5, 0.12));
+    for (at, text, area) in [
+        (s.playhead, "Title in yellow", title),
+        ((4.0 * fps) as i64, "This shot is too long", None),
+        ((7.5 * fps) as i64, "Make this label bigger", None),
+    ] {
+        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at, text: text.into(), area }]);
     }
-    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here"), ..Default::default() });
+    s.comment_draft = Some(crate::comments::CommentDraft {
+        at: s.playhead,
+        text: rune::TextEdit::new("Too dark, make him brighter"),
+        area: Some(genshorts_core::Area { x: 0.24, y: 0.26, w: 0.6, h: 0.6 }),
+        pointing: None,
+    });
+}
+
+/// The panel of the lowest video clip at the playhead, where its layout is chosen.
+fn scene_mine_clip(s: &mut AppState) {
+    scene_mine(s);
+    let project = s.history.project();
+    let here = |c: &&Clip| c.start <= s.playhead && s.playhead < c.start + c.duration;
+    let video = |c: &&Clip| matches!(&c.content, ClipContent::Media { asset, .. } if project.asset(asset).is_some_and(|a| a.kind == AssetKind::Video));
+    let clip = project.tracks.iter().flat_map(|t| t.clips.iter()).filter(here).find(video).map(|c| c.id.clone());
+    s.selected_clips = clip.into_iter().collect();
+    s.inspector_tab = InspectorTab::Clip;
+    s.inspector_open = true;
+}
+
+fn scene_mine_style(s: &mut AppState) {
+    scene_mine(s);
+    s.my_styles.naming = Some(crate::captioning::all_selected("Travel reels"));
+}
+
+/// The start screen with that style saved and switched on.
+fn scene_mine_start_style(s: &mut AppState) {
+    scene_mine_start(s);
+    let name = "Travel reels";
+    s.my_styles.list = genshorts_core::MyStyle::of(name, s.history.project(), &[]).into_iter().collect();
+    s.my_styles.loaded = true;
+    s.settings.my_style = Some(name.into());
+}
+
+fn scene_mine_export(s: &mut AppState) {
+    scene_mine(s);
+    s.open_export();
 }
 
 fn scene_empty(s: &mut AppState) {
