@@ -68,7 +68,8 @@ pub enum JobEvent {
     AgentsDetected(Vec<AgentInfo>),
     /// A sound the AI asked for is in a file; it still has to join the project.
     SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
-    GraphicMade { path: PathBuf, size: (u32, u32), shown: Vec<u8>, reply_tx: Sender<ToolReply> },
+    /// `shown` are PNGs of it, and `about` what else to say of it.
+    GraphicMade { path: PathBuf, size: (u32, u32), shown: Vec<Vec<u8>>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
     SoundLevelled {
         result: Result<(Vec<genshorts_core::EditCommand>, Vec<genshorts_media::loudness::Measured>), String>,
         speech: bool,
@@ -95,6 +96,8 @@ pub enum JobEvent {
     },
     /// A project was moved to the Trash, or couldn't be.
     ProjectsChanged,
+    /// The person's own styles, read from their files.
+    MyStyles(Vec<genshorts_core::MyStyle>),
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -277,7 +280,7 @@ pub fn spawn_to_the_end(f: impl FnOnce() + Send + 'static) {
 
 /// Runs `write` for the file at `path`, unless something newer is in it by then: threads start in
 /// any order, but the last thing asked for is what stays.
-fn spawn_write(sender: JobSender, label: &'static str, path: PathBuf, write: impl FnOnce(&JobSender, &Path) + Send + 'static) {
+pub fn spawn_write(sender: JobSender, label: &'static str, path: PathBuf, write: impl FnOnce(&JobSender, &Path) + Send + 'static) {
     static ASKED: AtomicU64 = AtomicU64::new(0);
     /// The newest request each file holds.
     static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
@@ -295,7 +298,7 @@ fn spawn_write(sender: JobSender, label: &'static str, path: PathBuf, write: imp
 }
 
 /// Puts `bytes` in a file whole: whatever happens meanwhile, it holds either these or what it did.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -407,7 +410,7 @@ pub struct Sorted {
     pub unreadable: Vec<PathBuf>,
 }
 
-const PICTURES: [&str; 13] = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp"];
+const PICTURES: [&str; 15] = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp", "svg", "scene3d"];
 const SOUNDS: [&str; 7] = ["mp3", "m4a", "wav", "aiff", "aif", "flac", "aac"];
 
 /// The endings a file dialog lets through.
@@ -480,7 +483,7 @@ impl Sorted {
                 // A folder also holds notes and such, which nobody expects to see.
                 let media = matches!(
                     ext.as_str(),
-                    "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "mts" | "m2ts" | "3gp" | "ogg" | "opus" | "wma" | "avif" | "svg"
+                    "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "mts" | "m2ts" | "3gp" | "ogg" | "opus" | "wma" | "avif"
                 );
                 if media {
                     self.unreadable.push(path.to_path_buf());

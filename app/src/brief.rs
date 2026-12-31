@@ -134,6 +134,10 @@ impl AppState {
             1 => asked.push_str(", edited like my reference"),
             n => asked.push_str(&format!(", edited like my {n} references")),
         }
+        let own = self.my_style_note();
+        if own.is_some() {
+            asked.push_str(", in my style");
+        }
         asked.push('.');
         let about = self.brief.about.text.trim();
         if !about.is_empty() {
@@ -141,7 +145,7 @@ impl AppState {
         }
 
         let mut details = vec!["Footage given as the main story is on the timeline in the order it was added. Look at what each clip is with `view_asset` and its transcript, then choose, reorder and cut freely.".to_string()];
-        if p.references.is_empty() {
+        if p.references.is_empty() && own.is_none() {
             details.push("No style was chosen. Take the feeling from the person's words and from what the footage shows, decide how such a video is usually cut at its best, and set fonts, title colours and captions to match with `set_style`.".to_string());
         }
         if !p.references.is_empty() {
@@ -150,6 +154,12 @@ impl AppState {
                 "Style references: {}. Call `view_reference` on each before cutting. Match what they have in common: how long shots last, how captions and titles look and where they sit, colour, how often it cuts away. Copy the way they are edited, never their words or subject.",
                 ids.join(", ")
             ));
+        }
+        if let Some(own) = own {
+            details.push(own);
+            if !p.references.is_empty() {
+                details.push("Where the references and their own style differ, follow the references: they were chosen for this video.".to_string());
+            }
         }
         let broll: Vec<String> =
             p.assets.iter().filter(|a| self.is_broll(&a.path)).map(|a| format!("{} ({})", a.id, a.name)).collect();

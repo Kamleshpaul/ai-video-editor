@@ -416,6 +416,7 @@ pub struct AppState {
     pub context_menu: Option<ContextMenuState>,
     pub drop_hover: bool,
     pub brief: Brief,
+    pub my_styles: crate::my_style::MyStyles,
     pub comment_draft: Option<CommentDraft>,
     pub pending_file_drops: HashMap<PathBuf, (Id, Frame)>,
     pub file_drop_preview: Option<TimelineFileDropPreview>,
@@ -562,6 +563,7 @@ impl AppState {
             context_menu: None,
             drop_hover: false,
             brief: Brief::default(),
+            my_styles: Default::default(),
             comment_draft: None,
             pending_file_drops: HashMap::new(),
             file_drop_preview: None,
@@ -675,6 +677,7 @@ impl AppState {
         self.keep_settings = !self.open_empty_window;
         self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
+        crate::my_style::spawn_load(sender.clone(), self.my_styles.folder.clone());
 
         // Open CLI arguments or reopen last project.
         let pending = std::mem::take(&mut self.pending_open_paths);
@@ -845,6 +848,7 @@ impl AppState {
             style: None,
             behind: None,
             duck: None,
+            glide: None,
         };
         if self.title_revision == Some(self.history.revision()) {
             if self.history.apply_joined(&[edit]).is_ok() {
@@ -1252,7 +1256,8 @@ impl AppState {
         }
         self.composer = TextEdit::new("");
         self.questions.clear();
-        self.send_message(&prompt, "");
+        let details = self.first_message_note();
+        self.send_message(&prompt, &details);
     }
 
     /// Whether a message can go out. If not, says so or offers to connect an AI.
@@ -1699,7 +1704,7 @@ impl AppState {
             JobEvent::SoundMade { path, seconds, credit, about, reply_tx } => {
                 crate::toolhost::sound_made(self, &path, seconds, credit, about, &reply_tx);
             }
-            JobEvent::GraphicMade { path, size, shown, reply_tx } => toolhost::graphic_made(self, &path, size, shown, &reply_tx),
+            JobEvent::GraphicMade { path, size, shown, about, reply_tx } => toolhost::graphic_made(self, &path, size, shown, about, &reply_tx),
             JobEvent::SoundLevelled { result, speech, reply_tx } => toolhost::sound_levelled(self, result, speech, reply_tx),
             JobEvent::ProjectLoaded { path, result } => match result {
                 Ok(loaded) => {
@@ -1717,6 +1722,7 @@ impl AppState {
                     let _ = req.reply_tx.send(genshorts_agent::ToolReply::error("This edit was stopped."));
                 }
             }
+            JobEvent::MyStyles(list) => self.my_styles_loaded(list),
             JobEvent::Recent(paths) => self.recent_projects = paths,
             JobEvent::ProjectsListed(cards) => {
                 self.shelf.cards = cards;
@@ -1844,6 +1850,8 @@ fn humanize_tool_name(name: &str) -> String {
         "search_sounds" => "Searched for free sounds".into(),
         "download_sound" => "Downloaded a sound".into(),
         "make_graphic" => "Drew a graphic".into(),
+        "make_3d" => "Made a 3D graphic".into(),
+        "save_style" => "Remembered your style".into(),
         "level_sound" => "Balanced the sound".into(),
         "listen" => "Checked the sound".into(),
         "view_asset" => "Inspected clip".into(),

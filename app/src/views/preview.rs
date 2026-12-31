@@ -14,8 +14,11 @@ pub fn view(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
     let ratio = (proj.canvas.width.max(1) as f32) / (proj.canvas.height.max(1) as f32);
 
     let mut canvas_inner = picture(s)
-        .on_layout(|st: &mut AppState, [_, _, w, h]| st.preview_size = (w, h))
-        .on_double_press(|st: &mut AppState, tx: &mut Tx| st.toggle_watching(tx));
+        .on_layout(|st: &mut AppState, [_, _, w, h]| st.preview_size = (w, h));
+    let pointing = s.comment_draft.is_some();
+    if !pointing {
+        canvas_inner = canvas_inner.on_double_press(|st: &mut AppState, tx: &mut Tx| st.toggle_watching(tx));
+    }
 
     // Optional social safe-area guides (9:16 top/bottom/right platform chrome zones).
     if s.safe_areas {
@@ -44,7 +47,12 @@ pub fn view(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
         }
     }
 
-    canvas_inner = canvas_inner.child(handles(s, t));
+    // While a comment is written a press says what it is about, so nothing can be moved.
+    canvas_inner = if pointing {
+        canvas_inner.children(super::comments::pointer(s))
+    } else {
+        canvas_inner.children(super::comments::areas(s)).child(handles(s, t))
+    };
 
     let stage = col()
         .key("preview-stage")
@@ -83,7 +91,7 @@ pub fn view(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
         .fill(t.surface_stage)
         .child(stage)
         .child(super::h_rule("transport-rule", t));
-    if let Some(draft) = super::comments::draft_bar(s, k, t) {
+    if let Some(draft) = super::comments::draft_bar(s, room, k, t) {
         pane = pane.child(draft).child(super::h_rule("comment-rule", t));
     }
     pane.child(transport)
@@ -327,11 +335,12 @@ pub fn place(clip: &Clip, at: Placement) -> EditCommand {
         style,
         behind: None,
         duck: None,
+        glide: None,
     }
 }
 
 /// How much of the canvas a clip covers, as fractions of its width and height.
-fn extent(project: &Project, clip: &Clip, scale: f32) -> (f32, f32) {
+pub fn extent(project: &Project, clip: &Clip, scale: f32) -> (f32, f32) {
     let (cw, ch) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
     match &clip.content {
         ClipContent::Text { text, style } => {
@@ -358,10 +367,11 @@ fn extent(project: &Project, clip: &Clip, scale: f32) -> (f32, f32) {
                 && a.width > 0
                 && a.height > 0
             {
-                let wider = (a.width as f32 / a.height as f32) / (cw / ch);
+                let wider = (a.width as f32 / a.height as f32) / (cw * clip.transform.width / (ch * clip.transform.height));
                 if wider > 1.0 { h = 1.0 / wider } else { w = wider }
             }
-            (w * scale, h * scale)
+            let (across, down) = (clip.transform.width, clip.transform.height);
+            (w * scale * across, h * scale * down)
         }
     }
 }

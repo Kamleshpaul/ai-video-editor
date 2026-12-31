@@ -2,7 +2,7 @@
 //! the sliders. They sit beside the words, so a choice can be found by eye.
 
 use crate::state::AspectPreset;
-use genshorts_core::{EffectKind, Motion, TransitionKind};
+use genshorts_core::{EffectKind, Layout, Motion, TransitionKind};
 use rune::Icon;
 
 macro_rules! glyphs {
@@ -65,6 +65,20 @@ glyphs! {
     WIDE "wide" r#"<rect x="1.6" y="4.4" width="12.8" height="7.2" rx="1.4"/>"#
     BOXED "boxed" r#"<rect x="1.8" y="4.2" width="12.4" height="7.6" rx="1.6"/><path d="M5 8H11"/>"#
 
+    AT_TOP "at-top" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.2" y="3.4" width="5.6" height="4.2" rx="0.5" fill="currentColor" stroke="none"/>"#
+    AT_BOTTOM "at-bottom" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.2" y="8.4" width="5.6" height="4.2" rx="0.5" fill="currentColor" stroke="none"/>"#
+    AT_LEFT "at-left" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.2" y="3.4" width="2.5" height="9.2" rx="0.5" fill="currentColor" stroke="none"/>"#
+    AT_RIGHT "at-right" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="8.3" y="3.4" width="2.5" height="9.2" rx="0.5" fill="currentColor" stroke="none"/>"#
+    AT_TOP_LEFT "at-top-left" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.2" y="3.4" width="2.8" height="3.2" rx="0.7" fill="currentColor" stroke="none"/>"#
+    AT_TOP_RIGHT "at-top-right" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="8" y="3.4" width="2.8" height="3.2" rx="0.7" fill="currentColor" stroke="none"/>"#
+    AT_BOTTOM_LEFT "at-bottom-left" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.2" y="9.4" width="2.8" height="3.2" rx="0.7" fill="currentColor" stroke="none"/>"#
+    AT_BOTTOM_RIGHT "at-bottom-right" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="8" y="9.4" width="2.8" height="3.2" rx="0.7" fill="currentColor" stroke="none"/>"#
+    FRAMED "framed" r#"<rect x="3.6" y="1.8" width="8.8" height="12.4" rx="1.6"/><rect x="5.7" y="5" width="4.6" height="6" rx="1" fill="currentColor" stroke="none"/>"#
+    LOOK_ACROSS "look-across" r#"<path d="M4.6 5.4L2 8L4.6 10.6M11.4 5.4L14 8L11.4 10.6"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/>"#
+    LOOK_UP "look-up" r#"<path d="M5.4 4.6L8 2L10.6 4.6M5.4 11.4L8 14L10.6 11.4"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/>"#
+    SIZE "size" r#"<rect x="2.4" y="7.4" width="6.2" height="6.2" rx="1.2"/><path d="M8.6 2.4H13.6V7.4M13.4 2.6L10.2 5.8"/>"#
+    GLIDE "glide" r#"<path d="M2 12.4C6.4 12.4 6 4.4 11 4.4H14M11.6 2L14 4.4L11.6 6.8"/>"#
+
     TILT "tilt" r#"<path d="M2.3 6.7L11.8 3.6L13.7 9.3L4.2 12.4Z"/>"#
     BEHIND "behind" r#"<circle cx="8" cy="6.4" r="2.5" fill="currentColor" stroke="none"/><path d="M3.6 14.2A4.5 4.5 0 0 1 12.4 14.2Z" fill="currentColor" stroke="none"/><path d="M1.6 3V9M1.6 3H3.6M1.6 6H3M14.4 3V9M14.4 3H12.4M14.4 9H12.6"/>"#
     DUCK "duck" r#"<path d="M1.6 4.4C4.4 4.4 4 11 6.4 11H9.6C12 11 11.6 4.4 14.4 4.4"/><path d="M6.6 7.2H9.4" stroke-dasharray="0.8 1.6"/>"#
@@ -80,8 +94,10 @@ glyphs! {
     VIGNETTE "vignette" r#"<rect x="2" y="3" width="12" height="10" rx="1.6"/><ellipse cx="8" cy="8" rx="4.2" ry="3.1" stroke-dasharray="1.4 1.9"/>"#
     GRAIN "grain" r#"<g fill="currentColor" stroke="none"><circle cx="3.4" cy="3.8" r="0.9"/><circle cx="8.2" cy="2.8" r="0.9"/><circle cx="12.6" cy="4.6" r="0.9"/><circle cx="5.8" cy="6.8" r="0.9"/><circle cx="10.2" cy="7.8" r="0.9"/><circle cx="3" cy="10" r="0.9"/><circle cx="7.2" cy="11" r="0.9"/><circle cx="12.8" cy="10.8" r="0.9"/><circle cx="9.8" cy="13.4" r="0.9"/><circle cx="4.6" cy="13.4" r="0.9"/></g>"#
 
+    MY_STYLE "my-style" r#"<path d="M3.6 2.4H12.4V13.8L8 10.6L3.6 13.8Z"/><path d="M8 8.4L6.2 6.7A1.1 1.1 0 0 1 8 5.5A1.1 1.1 0 0 1 9.8 6.7Z" fill="currentColor" stroke-width="0.8"/>"#
     CLOCK "clock" r#"<circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8L10.2 9.4"/>"#
     CAMERA "camera" r#"<rect x="1.6" y="4.2" width="8.6" height="7.6" rx="1.6"/><path d="M10.2 7.2L14.2 5V11L10.2 8.8"/>"#
+    AREA "area" r#"<rect x="1.8" y="2.4" width="12.4" height="9.4" rx="1.4" stroke-dasharray="2 1.9"/><path d="M8 7L9.7 14L11 11.3L13.8 10.4Z" fill="currentColor"/>"#
     CROP "crop" r#"<path d="M4.4 1.6V11.6H14.4M1.6 4.4H11.6V14.4"/>"#
     GLOBE "globe" r#"<circle cx="8" cy="8" r="5.6"/><ellipse cx="8" cy="8" rx="2.5" ry="5.6"/><path d="M2.4 8H13.6"/>"#
     COMPUTER "computer" r#"<rect x="3" y="3.4" width="10" height="6.8" rx="1.2"/><path d="M1.6 12.6H14.4"/>"#
@@ -95,6 +111,21 @@ glyphs! {
     PASTE "paste" r#"<path d="M5.6 3.4H4.4A1.2 1.2 0 0 0 3.2 4.6V12.6A1.2 1.2 0 0 0 4.4 13.8H11.6A1.2 1.2 0 0 0 12.8 12.6V4.6A1.2 1.2 0 0 0 11.6 3.4H10.4"/><rect x="5.6" y="2" width="4.8" height="2.8" rx="0.9"/>"#
     KEEP_AFTER "keep-after" r#"<path d="M8 2.4V13.6M8 4.4H13.8V11.6H8"/><path d="M5.6 4.4H2.2V11.6H5.6" stroke-dasharray="1.4 2"/>"#
     KEEP_BEFORE "keep-before" r#"<path d="M8 2.4V13.6M8 4.4H2.2V11.6H8"/><path d="M10.4 4.4H13.8V11.6H10.4" stroke-dasharray="1.4 2"/>"#
+}
+
+pub fn layout(layout: Layout) -> &'static Icon {
+    match layout {
+        Layout::Full => &FILL,
+        Layout::Top => &AT_TOP,
+        Layout::Bottom => &AT_BOTTOM,
+        Layout::Left => &AT_LEFT,
+        Layout::Right => &AT_RIGHT,
+        Layout::TopLeft => &AT_TOP_LEFT,
+        Layout::TopRight => &AT_TOP_RIGHT,
+        Layout::BottomLeft => &AT_BOTTOM_LEFT,
+        Layout::BottomRight => &AT_BOTTOM_RIGHT,
+        Layout::Framed => &FRAMED,
+    }
 }
 
 pub fn motion(motion: Motion) -> &'static Icon {

@@ -271,9 +271,11 @@ fn details(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .on_press(move |st: &mut AppState| st.choose_language(language)),
         );
     }
+    let own = super::my_style::chips(s, k, t).map(|chips| col().key("start-my-style").w_full().gap(10.0).child(section(&glyphs::MY_STYLE, "Use my style", "Saved from your videos", t)).child(chips));
     col()
         .w_full()
         .gap(18.0)
+        .children(own)
         .child(
             row()
                 .w_full()

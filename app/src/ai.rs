@@ -23,6 +23,10 @@ pub struct Settings {
     pub favorites: Vec<(AgentKind, String)>,
     /// What people speak in their videos, one of [`LANGUAGES`]; None is the Mac's own language.
     pub spoken: Option<String>,
+    /// The person's own style that new videos start with.
+    pub my_style: Option<String>,
+    /// The name they last saved one under.
+    pub style_name: Option<String>,
 }
 
 /// An agent, its model and how hard it thinks.

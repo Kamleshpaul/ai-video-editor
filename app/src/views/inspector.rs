@@ -13,7 +13,7 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
 use genshorts_core::{
-    Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Frame, Highlight, Motion, Project, Rgba,
+    Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Frame, Highlight, Layout, Motion, Project, Rgba,
     TrackKind, Transform, TransitionKind, Word,
 };
 use std::ops::Range;
@@ -210,6 +210,7 @@ fn style_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .w_full()
         .padding(12.0)
         .gap(16.0)
+        .child(super::my_style::button(k, t))
         .child(
             section(&icons::FONT, "Font", t)
                 .child(
@@ -317,6 +318,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 style: Some(next),
                                 behind: None,
                                 duck: None,
+                                glide: None,
                             }]);
                         }))
                         .child(slider_row(&glyphs::OPACITY, "Opacity", clip.transform.opacity, 0.0, 1.0, format!("{:.0}%", clip.transform.opacity * 100.0), "title-opacity", k, t, move |st, v| {
@@ -335,6 +337,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 style: None,
                                 behind: None,
                                 duck: None,
+                                glide: None,
                             }]);
                         }))
                         .child(tilt(clip, k, t))
@@ -357,7 +360,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             let cid_op = cid.clone();
             let tr_copy = clip.transform;
             let on_audio = on.is_some_and(|tr| tr.kind == TrackKind::Audio);
-            let main = p.tracks.iter().find(|tr| tr.kind == TrackKind::Video);
+            let main = p.main_track().and_then(|i| p.tracks.get(i));
             let over_main = !on_audio && main.map(|tr| &tr.id) != on.map(|tr| &tr.id);
 
             col()
@@ -399,6 +402,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 transform: None, fit: None, motion: None, color: None, text: None, style: None,
                                 behind: None,
                                 duck: None,
+                                glide: None,
                             }]);
                         }))
                         .children(on_audio.then(|| {
@@ -436,6 +440,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                     transform: None, fit: Some(next), motion: None, color: None, text: None, style: None,
                                     behind: None,
                                     duck: None,
+                                    glide: None,
                                 }]);
                             },
                         ))
@@ -447,11 +452,13 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                 transform: Some(tr), fit: None, motion: None, color: None, text: None, style: None,
                                 behind: None,
                                 duck: None,
+                                glide: None,
                             }]);
                         }))
                         .child(tilt(clip, k, t))
                         .children(over_main.then(|| behind_switch(clip, k, t))),
                 )
+                .children((!on_audio).then(|| layout_section(p, clip, on.map(|tr| tr.id.clone()), k, t)))
                 .child(
                     section(&glyphs::CAMERA, "Camera move", t).child(chips(
                         "clip-motion",
@@ -468,6 +475,7 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                                     transform: None, fit: None, motion: Some(m), color: None, text: None, style: None,
                                     behind: None,
                                     duck: None,
+                                    glide: None,
                                 }]);
                             }
                         },
@@ -494,8 +502,69 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
 
 fn change(clip: String, transform: Option<Transform>, behind: Option<bool>, duck: Option<f32>) -> EditCommand {
     EditCommand::UpdateClip {
-        clip, volume: None, fade_in: None, fade_out: None, transform, fit: None, motion: None, color: None, text: None, style: None, behind, duck,
+        clip, volume: None, fade_in: None, fade_out: None, transform, fit: None, motion: None, color: None, text: None, style: None, behind, duck, glide: None,
     }
+}
+
+const LAYOUTS: [(&str, Layout); 10] = [
+    ("Full", Layout::Full),
+    ("Top", Layout::Top),
+    ("Bottom", Layout::Bottom),
+    ("Left", Layout::Left),
+    ("Right", Layout::Right),
+    ("Top left", Layout::TopLeft),
+    ("Top right", Layout::TopRight),
+    ("Low left", Layout::BottomLeft),
+    ("Low right", Layout::BottomRight),
+    ("Card", Layout::Framed),
+];
+
+/// Where the clip sits on the canvas, and which part of it is seen there.
+fn layout_section(p: &Project, clip: &Clip, track: Option<String>, k: &Kit, t: GenshortsTokens) -> El {
+    let (from, to, now) = (clip.start, clip.end(), clip.transform);
+    let place = move |st: &mut AppState, layout: Layout, size: Option<f32>, glide: Option<i64>| {
+        let edit = EditCommand::SetLayout { layout, from: Some(from), to: Some(to), track: track.clone(), size, focus_x: None, focus_y: None, glide };
+        if let Err(why) = st.apply_edit("Change layout", &[edit]) {
+            st.push_toast(why, true);
+        }
+    };
+    let here = Layout::of(&p.canvas, &now);
+    let pick = place.clone();
+    let mut part = section(&glyphs::FRAMED, "Layout", t).child(chips("clip-layout", &LAYOUTS, glyphs::layout, |l| here == Some(l), k, t, move |st, l| pick(st, l, None, None)));
+    if let Some(l) = here.filter(|l| *l != Layout::Full) {
+        let size = if matches!(l, Layout::Top | Layout::Bottom) { now.height } else { now.width };
+        let ((least, most), glide) = (l.sizes(), clip.glide);
+        part = part.child(slider_row(&glyphs::SIZE, "Size", size, least, most, format!("{:.0}%", size * 100.0), "clip-size", k, t, move |st, v| {
+            place(st, l, Some(v), Some(glide));
+        }));
+    }
+    for (mark, label, key, value, across) in [
+        (&glyphs::LOOK_ACROSS, "Look left or right", "clip-focus-x", now.focus_x, true),
+        (&glyphs::LOOK_UP, "Look up or down", "clip-focus-y", now.focus_y, false),
+    ] {
+        let id = clip.id.clone();
+        part = part.child(slider_row(mark, label, value, 0.0, 1.0, format!("{:.0}%", value * 100.0), key, k, t, move |st, v| {
+            let next = if across { Transform { focus_x: v, ..now } } else { Transform { focus_y: v, ..now } };
+            let _ = st.apply_edit("Move the view", &[change(id.clone(), Some(next), None, None)]);
+        }));
+    }
+    let touches = p.tracks.iter().any(|tr| tr.clips.iter().any(|c| c.end() == from) && tr.clips.iter().any(|c| c.id == clip.id));
+    part.children(touches.then(|| {
+        let (id, next) = (clip.id.clone(), if clip.glide > 0 { 0 } else { p.frames(0.35) });
+        row().w_full().gap(6.0).center_y().child(icon(&glyphs::GLIDE, 13.0).color(t.text_muted)).child(
+            Switch::new(clip.glide > 0)
+                .label("Glide here from the last clip")
+                .on_toggle(move |st: &mut AppState| {
+                    let mut edit = change(id.clone(), None, None, None);
+                    if let EditCommand::UpdateClip { glide, .. } = &mut edit {
+                        *glide = Some(next);
+                    }
+                    let _ = st.apply_edit("Glide", &[edit]);
+                })
+                .build(k)
+                .key("clip-glide"),
+        )
+    }))
 }
 
 fn tilt(clip: &Clip, k: &Kit, t: GenshortsTokens) -> El {

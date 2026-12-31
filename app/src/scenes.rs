@@ -32,6 +32,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("dragging", scene_dragging),
     ("start", scene_start),
     ("comments", scene_comments),
+    ("comment-area", scene_comment_area),
+    ("comment-area-saved", scene_comment_area_saved),
     ("questions", scene_questions),
     ("title-selected", scene_title_selected),
     ("watching", scene_watching),
@@ -43,6 +45,10 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("home", scene_home),
     ("delete-project", scene_delete_project),
     ("model-picker", scene_model_picker),
+    ("my-style", scene_my_style),
+    ("my-style-start", scene_my_style_start),
+    ("my-style-by-hand", scene_my_style_by_hand),
+    ("my-style-delete", scene_my_style_delete),
     ("mine", scene_mine),
     ("mine-start", scene_mine_start),
     ("mine-comments", scene_mine_comments),
@@ -110,9 +116,9 @@ fn scene_mine_comments(s: &mut AppState) {
     scene_mine(s);
     let fps = f64::from(s.history.project().canvas.fps);
     for (at, text) in [(1.2, "Start a little closer"), (4.0, "This shot is too long"), (7.5, "Bigger title, in yellow")] {
-        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at: (at * fps) as i64, text: text.into() }]);
+        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at: (at * fps) as i64, text: text.into(), area: None }]);
     }
-    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
+    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here"), ..Default::default() });
 }
 
 fn scene_empty(s: &mut AppState) {
@@ -139,9 +145,28 @@ fn scene_start(s: &mut AppState) {
 fn scene_comments(s: &mut AppState) {
     populate_rich_project(s);
     for (at, text) in [(45, "Start closer on my face"), (190, "This shot is too long"), (330, "Bigger title, and make it yellow")] {
-        let _ = s.history.apply("Comment", &[genshorts_core::EditCommand::AddComment { at, text: text.into() }]);
+        let _ = s.history.apply("Comment", &[genshorts_core::EditCommand::AddComment { at, text: text.into(), area: None }]);
     }
-    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
+    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here"), ..Default::default() });
+}
+
+/// A comment being written about the title, beside one already saved about a part of the picture.
+fn scene_comment_area(s: &mut AppState) {
+    scene_comment_area_saved(s);
+    s.comment_draft = Some(crate::comments::CommentDraft {
+        at: s.playhead,
+        text: rune::TextEdit::new("Bigger, and in yellow"),
+        area: crate::comments::thing_at(s.history.project(), s.playhead, (0.5, 0.22)),
+        pointing: None,
+    });
+}
+
+fn scene_comment_area_saved(s: &mut AppState) {
+    populate_rich_project(s);
+    let face = genshorts_core::Area { x: 0.32, y: 0.33, w: 0.36, h: 0.22 };
+    for (at, text, area) in [(30, "Start with the music", None), (s.playhead, "Move closer to my face", Some(face)), (190, "This shot is too long", None)] {
+        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at, text: text.into(), area }]);
+    }
 }
 
 fn scene_questions(s: &mut AppState) {
@@ -230,6 +255,34 @@ fn scene_style(s: &mut AppState) {
     populate_rich_project(s);
     s.inspector_tab = InspectorTab::Style;
     s.inspector_open = true;
+}
+
+fn scene_my_style(s: &mut AppState) {
+    scene_style(s);
+    s.my_styles.naming = Some(crate::captioning::all_selected("My style"));
+}
+
+/// Two saved ones, the first switched on.
+pub fn scene_my_style_start(s: &mut AppState) {
+    scene_start(s);
+    let of = |name: &str| genshorts_core::MyStyle::of(name, s.history.project(), &["Keep the music quieter".into(), "No emojis".into()]);
+    let saved: Vec<_> = ["My style", "Travel reels"].into_iter().filter_map(|name| of(name).ok()).collect();
+    s.my_styles.list = saved;
+    s.my_styles.loaded = true;
+    s.settings.my_style = Some("My style".into());
+}
+
+fn scene_my_style_by_hand(s: &mut AppState) {
+    scene_my_style_start(s);
+    let (styles, chosen) = (std::mem::take(&mut s.my_styles), s.settings.my_style.take());
+    scene_empty(s);
+    s.brief.open = false;
+    (s.my_styles, s.settings.my_style, s.settings.by_hand) = (styles, chosen, true);
+}
+
+fn scene_my_style_delete(s: &mut AppState) {
+    scene_my_style_start(s);
+    s.my_styles.deleting = Some("My style".into());
 }
 
 fn scene_transcript(s: &mut AppState) {
@@ -354,7 +407,7 @@ pub fn many_tracks(s: &mut AppState) {
         let name = format!("Audio {}", i + 3);
         let track = s
             .history
-            .apply("Add track", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: Some(name) }])
+            .apply("Add track", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: Some(name), below: false }])
             .ok()
             .and_then(|done| done.first()?.created.first().cloned());
         let _ = s.history.apply("Add sound", &[EditCommand::AddClip {
@@ -519,7 +572,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                     temperature: 0.12,
                     ..ColorAdjust::default()
                 },
-                effects: Vec::new(), behind: false, duck: 0.0,
+                effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
             },
             Clip {
                 id: "c2".into(),
@@ -541,7 +594,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::ZoomIn,
                 color: ColorAdjust::default(),
-                effects: Vec::new(), behind: false, duck: 0.0,
+                effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
             },
             Clip {
                 id: "c3".into(),
@@ -563,7 +616,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 }),
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(), behind: false, duck: 0.0,
+                effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
             },
         ],
     };
@@ -598,7 +651,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(), behind: false, duck: 0.0,
+            effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
         }],
     };
 
@@ -625,7 +678,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(), behind: false, duck: 0.0,
+                effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
             },
             Clip {
                 id: "c_t2".into(),
@@ -642,7 +695,7 @@ pub fn populate_rich_project(s: &mut AppState) {
                 transition: None,
                 motion: Motion::None,
                 color: ColorAdjust::default(),
-                effects: Vec::new(), behind: false, duck: 0.0,
+                effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
             },
         ],
     };
@@ -671,7 +724,7 @@ pub fn populate_rich_project(s: &mut AppState) {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(), behind: false, duck: 0.0,
+            effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
         }],
     };
 

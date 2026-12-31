@@ -177,6 +177,7 @@ impl AppState {
         self.file_drop_preview = None;
         self.attachments.clear();
         self.brief = Default::default();
+        (self.my_styles.naming, self.my_styles.deleting) = (None, None);
         self.comment_draft = None;
         self.active_tool_ids.clear();
         self.composer = TextEdit::new("");
@@ -213,6 +214,7 @@ impl AppState {
         if self.leave_project() {
             self.show_project(Project::default(), None);
             self.screen = Screen::Editor;
+            self.start_with_my_style();
         }
     }
 

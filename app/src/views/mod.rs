@@ -6,6 +6,7 @@ pub mod empty;
 pub mod export;
 pub mod home;
 pub mod inspector;
+pub mod my_style;
 pub mod picker;
 pub mod preview;
 pub mod questions;
@@ -86,6 +87,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         // Export sheet modal dialog.
         export::view(s, k, t, &mut overlays);
+        if s.screen == Screen::Editor {
+            my_style::dialogs(s, k, t, &mut overlays);
+        }
         if s.screen == Screen::Home {
             home::confirm_delete(s, k, t, &mut overlays);
         }

@@ -159,6 +159,10 @@ impl AppState {
                 clip.id.hash(&mut over);
             }
         }
+        for (_, id) in self.areas_here() {
+            id.hash(&mut over);
+        }
+        self.draft_area().is_some().hash(&mut over);
         let over = over.finish();
         let changed = std::mem::replace(&mut self.needle.over, over) != over;
         changed || self.watching || self.preview_composite.is_some()

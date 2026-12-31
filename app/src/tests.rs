@@ -915,6 +915,139 @@ fn comments_are_written_at_the_playhead_and_sent_together() {
     assert_eq!(rt.state.open_comments().len(), 2);
 }
 
+/// Opens a comment and waits for the picture to make room for it.
+fn write_comment(rt: &mut Runtime<AppState>) {
+    rt.click("comment-start");
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+}
+
+#[test]
+fn a_comment_points_at_a_part_of_the_picture() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.brief.open = false;
+    rt.frame(0.016);
+    let steps = rt.state.history.depth();
+    let selected = rt.state.selected_clips.clone();
+    write_comment(&mut rt);
+    let [x, y, w, h] = rect_of(&rt, "preview-frame");
+    let at = |fx: f32, fy: f32| (x + w * fx, y + h * fy);
+    let area = |rt: &Runtime<AppState>| rt.state.comment_draft.as_ref().unwrap().area;
+
+    // A drag over the title draws an area, whichever way it goes, and leaves the title alone.
+    let (from, to) = (at(0.8, 0.5), at(0.2, 0.2));
+    drag_pointer(&mut rt, from, to, 4);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    let drawn = area(&rt).unwrap();
+    for (is, want) in [(drawn.x, 0.2), (drawn.y, 0.2), (drawn.w, 0.6), (drawn.h, 0.3)] {
+        assert!((is - want).abs() < 0.01, "{drawn:?}");
+    }
+    let shown = rect_of(&rt, "comment-area");
+    assert!((shown[0] - to.0).abs() < 1.5 && (shown[3] - h * 0.3).abs() < 1.5, "{shown:?}");
+
+    // Typing goes on where it was.
+    rt.key(KeyEvent { key: Key::Text("Bigger".into()), mods: Mods::default() });
+    rt.frame(0.016);
+    assert_eq!(rt.state.comment_draft.as_ref().unwrap().text.text, "Bigger");
+
+    // The cross takes it away, a click on the title takes the title's box, and one beside it nothing.
+    rt.click("comment-area-clear");
+    rt.frame(0.016);
+    assert_eq!(area(&rt), None);
+    let click = |rt: &mut Runtime<AppState>, (x, y): (f32, f32)| {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    };
+    click(&mut rt, at(0.5, 0.22));
+    let title = area(&rt).unwrap();
+    assert!((title.y + title.h / 2.0 - 0.22).abs() < 0.01 && title.h < 0.3, "{title:?}");
+    click(&mut rt, at(0.5, 0.95));
+    assert_eq!(area(&rt), None);
+    click(&mut rt, at(0.5, 0.22));
+    click(&mut rt, at(0.5, 0.22));
+    assert!(!rt.state.watching, "a double click doesn't leave the comment");
+
+    rt.click("comment-add");
+    rt.frame(0.016);
+    let saved = rt.state.history.project().comments[0].clone();
+    assert_eq!((saved.text.as_str(), saved.area), ("Bigger", Some(title)));
+    assert_eq!(rt.state.history.depth(), steps + 1, "nothing but the comment changed");
+    assert_eq!(rt.state.selected_clips, selected);
+
+    // It is shown there with its number, and not elsewhere or over a playing video.
+    let shown = format!("comment-shown-{}", saved.id);
+    let sees = |rt: &Runtime<AppState>| rt.accessibility_json().to_string().contains("About a part of the picture");
+    rect_of(&rt, &shown);
+    assert!(sees(&rt), "the list says so too");
+    assert_eq!(rt.state.areas_here(), [(0, saved.id.clone())]);
+    rt.state.seek(saved.at + 12);
+    assert!(rt.state.areas_here().is_empty());
+    rt.state.seek(saved.at + 8);
+    assert_eq!(rt.state.areas_here().len(), 1);
+    rt.state.playing = true;
+    assert!(rt.state.areas_here().is_empty());
+}
+
+#[test]
+fn escape_takes_the_area_back_before_the_comment() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.brief.open = false;
+    rt.frame(0.016);
+    write_comment(&mut rt);
+    let [x, y, w, h] = rect_of(&rt, "preview-frame");
+    let (from, to) = ((x + w * 0.2, y + h * 0.2), (x + w * 0.6, y + h * 0.6));
+    drag_pointer(&mut rt, from, to, 3);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    let area = rt.state.comment_draft.as_ref().unwrap().area;
+    assert!(area.is_some());
+
+    // In the middle of another drag it only calls that one off.
+    drag_pointer(&mut rt, to, (to.0 + 30.0, to.1 + 30.0), 3);
+    assert_ne!(rt.state.comment_draft.as_ref().unwrap().area, area);
+    press(&mut rt, Key::Escape, Mods::NONE);
+    rt.pointer_up(to.0 + 30.0, to.1 + 30.0);
+    rt.frame(0.016);
+    assert_eq!(rt.state.comment_draft.as_ref().unwrap().area, area);
+
+    press(&mut rt, Key::Escape, Mods::NONE);
+    assert_eq!(rt.state.comment_draft.as_ref().map(|d| d.area), Some(None));
+    press(&mut rt, Key::Escape, Mods::NONE);
+    assert!(rt.state.comment_draft.is_none());
+}
+
+/// A small video over the main one can be pointed at, and the AI is told which clips are meant.
+#[test]
+fn a_click_takes_the_overlay_and_the_ai_hears_its_name() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.brief.open = false;
+    rt.state.seek(120);
+    rt.frame(0.016);
+    write_comment(&mut rt);
+    let [x, y, w, h] = rect_of(&rt, "preview-frame");
+    let spot = (x + w * 0.74, y + h * 0.28);
+    rt.pointer_move(spot.0, spot.1);
+    rt.pointer_down(spot.0, spot.1);
+    rt.pointer_up(spot.0, spot.1);
+    rt.frame(0.016);
+    let area = rt.state.comment_draft.as_ref().unwrap().area.unwrap();
+    assert!((area.x - 0.56).abs() < 0.001 && (area.w - 0.36).abs() < 0.001, "{area:?}");
+    rt.state.comment_draft.as_mut().unwrap().text = rune::TextEdit::new("bigger");
+    rt.state.finish_comment();
+
+    let (reply_tx, reply) = std::sync::mpsc::channel();
+    let request = crate::jobs::ToolRequest { name: "get_project".into(), arguments: serde_json::json!({}), reply_tx };
+    crate::toolhost::handle_tool_call(&mut rt.state, request);
+    let genshorts_agent::ToolContent::Text(said) = reply.recv().unwrap().content.remove(0) else { panic!("words") };
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["comments"][0]["clips"], serde_json::json!(["c_ov1", "c1"]));
+    assert_eq!(said["comments"][0]["area"], serde_json::json!({ "x": 0.56, "y": 0.1, "w": 0.36, "h": 0.36 }));
+}
+
 /// The whole way through with a real agent, on a copy of a project whose footage has transcripts:
 /// `LIVE_PROJECT=copy.genshorts LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
 #[test]
@@ -954,7 +1087,7 @@ fn live_start_screen_then_comments() {
     edited.save(&path.with_file_name("live-edit.genshorts")).unwrap();
 
     for (at, text) in [(10, "Zoom in closer here"), (90, "Make the captions yellow from here on, whole video is fine")] {
-        s.apply_edit("Comment", &[EditCommand::AddComment { at, text: text.into() }]).unwrap();
+        s.apply_edit("Comment", &[EditCommand::AddComment { at, text: text.into(), area: None }]).unwrap();
     }
     s.fix_comments();
     wait(&mut s, "comments", &|s| !s.agent_busy);
@@ -1673,6 +1806,7 @@ fn how_long_frames_take() {
                     transform: Some(transform), fit: None, motion: None, color: None, text: None, style: None,
                     behind: None,
                     duck: None,
+                    glide: None,
                 }]);
                 s.trying = false;
             })
@@ -1803,6 +1937,27 @@ fn an_agent_can_draw_and_level_the_sound() {
     assert_eq!(said(&use_tool(&mut s, "make_graphic", star("gold")))["asset"], json!(id));
     assert_ne!(said(&use_tool(&mut s, "make_graphic", star("red")))["asset"], json!(id));
     assert!(use_tool(&mut s, "make_graphic", json!({ "name": "x", "svg": "hello" })).is_error);
+
+    // One that moves stays a drawing, and is shown on its way.
+    let bar = json!({ "name": "bar", "svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'><rect data-in='grow-x 0.5 1' width='20' height='9' fill='red'/></svg>" });
+    let reply = use_tool(&mut s, "make_graphic", bar);
+    assert_eq!((said(&reply)["all_in_place_after_seconds"].as_f64(), reply.content.len()), (Some(1.5), 4));
+    let moving = said(&reply)["asset"].as_str().unwrap().to_string();
+    let asset = s.history.project().asset(&moving).unwrap().clone();
+    assert!(genshorts_media::drawn::is_drawn(&asset.path));
+    assert_eq!((asset.width, asset.height), (1080, 540));
+
+    // In 3D, with a picture from the library on a card, kept beside the scene.
+    let scene = json!({ "size": [400, 400], "things": [
+        { "shape": "group", "things": [{ "shape": "card", "size": [6, 3], "picture": id, "in": "flip 0 0.5" }] },
+    ] });
+    let reply = use_tool(&mut s, "make_3d", json!({ "name": "card", "scene": scene }));
+    assert_eq!((said(&reply)["animated"].as_bool(), reply.content.len()), (Some(true), 4), "{:?}", said(&reply));
+    let solid = said(&reply)["asset"].as_str().unwrap().to_string();
+    let path = s.history.project().asset(&solid).unwrap().path.clone();
+    assert!(genshorts_media::drawn::is_solid(&path) && path.with_file_name("card picture.png").exists());
+    let missing = json!({ "name": "x", "scene": { "things": [{ "shape": "card", "picture": "nope" }] } });
+    assert!(use_tool(&mut s, "make_3d", missing).is_error);
 
     assert!(use_tool(&mut s, "level_sound", json!({})).is_error, "nothing to level yet");
     let song = said(&use_tool(&mut s, "make_sound", json!({ "kind": "music", "name": "calm", "seconds": 10 })))["asset"].as_str().unwrap().to_string();
@@ -2176,5 +2331,218 @@ fn an_export_is_named_after_the_project_in_any_script() {
     s.apply_edit("Rename", &[EditCommand::Rename { name: "Wedding day".into() }]).unwrap();
     s.open_export();
     assert_eq!(name(&s), "For mum.mp4");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An app whose own styles are kept in `dir`, once they have been read.
+fn state_with_styles(dir: &std::path::Path) -> AppState {
+    let mut s = working_state();
+    s.my_styles.folder = dir.to_path_buf();
+    crate::my_style::spawn_load(s.jobs_sender().unwrap(), dir.to_path_buf());
+    poll_until(&mut s, &|s| s.my_styles.loaded);
+    s
+}
+
+fn poll_until(s: &mut AppState, done: &dyn Fn(&AppState) -> bool) {
+    for _ in 0..1000 {
+        s.poll(1.0);
+        if done(s) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("gave up waiting");
+}
+
+fn save_as(s: &mut AppState, name: &str) {
+    s.toasts.clear();
+    s.my_styles.naming = Some(rune::TextEdit::new(name));
+    s.remember_my_style();
+    poll_until(s, &|s| !s.toasts.is_empty());
+}
+
+#[test]
+fn a_style_is_saved_read_again_and_learned_from() {
+    use serde_json::json;
+    let dir = temp_dir("my-style");
+    let mut s = state_with_styles(&dir);
+    s.apply_edit("Font", &[EditCommand::PatchStyle { patch: json!({ "caption": { "font": "Futura" } }) }]).unwrap();
+    save_as(&mut s, " ../Mine: loud ");
+    assert!(!s.toasts[0].error, "{}", s.toasts[0].message);
+    assert!(s.messages.is_empty(), "nobody is asked when no AI is connected");
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with(".json") && !files[0].starts_with('.'), "{files:?}");
+
+    // The AI adds what it learned to the one saved last.
+    for lessons in [json!(["No emojis"]), json!(["no emojis.", "Quieter music"])] {
+        assert!(!use_tool(&mut s, "save_style", json!({ "lessons": lessons })).is_error);
+    }
+    assert!(use_tool(&mut s, "save_style", json!({ "lessons": "No emojis" })).is_error);
+
+    let mut again = state_with_styles(&dir);
+    assert_eq!(again.my_styles.list, s.my_styles.list);
+    let style = again.my_styles.list[0].clone();
+    assert_eq!((style.name.as_str(), style.pack.caption.font.as_str()), ("../Mine: loud", "Futura"));
+    assert_eq!(style.lessons, ["No emojis", "Quieter music"]);
+
+    let listed = said(&use_tool(&mut again, "list_styles", json!({})));
+    assert_eq!((&listed[0]["persons_own"], &listed[0]["lessons"][1]), (&json!(true), &json!("Quieter music")));
+    assert!(listed.as_array().unwrap().len() > 1, "the built-in ones are still there");
+    assert!(!use_tool(&mut again, "apply_style", json!({ "name": style.name })).is_error);
+    assert_eq!(again.history.project().style.caption.font, "Futura");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_damaged_style_does_not_stop_the_others() {
+    let dir = temp_dir("bad-styles");
+    let mut s = state_with_styles(&dir);
+    save_as(&mut s, "Good");
+    let good = std::fs::read_to_string(dir.join("good.json")).unwrap();
+    std::fs::write(dir.join("half.json"), &good[..good.len() / 2]).unwrap();
+    std::fs::write(dir.join("huge.json"), " ".repeat(300 * 1024) + &good).unwrap();
+    std::fs::write(dir.join("size.json"), good.replacen("\"size\": 76.0", "\"size\": -5.0", 1)).unwrap();
+    std::fs::write(dir.join("copy.json"), &good).unwrap();
+    std::fs::create_dir_all(dir.join("folder.json")).unwrap();
+    let names: Vec<String> = crate::my_style::read_all(&dir).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["copy", "Good"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_style_saved_before_the_others_are_read_keeps_their_lessons() {
+    use serde_json::json;
+    let dir = temp_dir("early-style");
+    let mut first = state_with_styles(&dir);
+    assert!(!use_tool(&mut first, "save_style", json!({ "name": "Mine", "lessons": ["No emojis"] })).is_error);
+    let mut s = working_state();
+    s.my_styles.folder = dir.clone();
+    s.my_styles.naming = Some(rune::TextEdit::new("Mine"));
+    s.remember_my_style();
+    crate::my_style::spawn_load(s.jobs_sender().unwrap(), dir.clone());
+    poll_until(&mut s, &|s| !s.toasts.is_empty());
+    assert_eq!(crate::my_style::read_all(&dir)[0].lessons, ["No emojis"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_new_project_starts_in_the_style_that_is_on() {
+    let dir = temp_dir("new-style");
+    let mut s = state_with_styles(&dir);
+    s.apply_edit("Font", &[EditCommand::PatchStyle { patch: serde_json::json!({ "caption": { "font": "Futura" } }) }]).unwrap();
+    save_as(&mut s, "Mine");
+    s.my_styles.list[0].learn(&["No emojis".into()]);
+    s.new_project();
+    let font = |s: &AppState| s.history.project().style.caption.font.clone();
+    assert_eq!((font(&s).as_str(), s.history.undo_label()), ("Futura", Some("Use my style")));
+    assert!(!s.autosave_dirty, "an empty project gets no file");
+    let (asked, details) = s.brief_message();
+    assert!(asked.contains("in my style") && details.contains("- No emojis") && details.contains("on the project already"), "{asked} {details}");
+    assert!(s.first_message_note().contains("- No emojis"));
+
+    s.undo();
+    assert_ne!(font(&s), "Futura");
+    assert!(s.first_message_note().is_empty());
+    s.redo();
+    s.switch_my_style("Mine");
+    assert_ne!(font(&s), "Futura", "switched off");
+    assert!(!s.brief_message().0.contains("in my style"));
+    s.new_project();
+    assert_ne!(font(&s), "Futura", "and it stays off");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn own_styles_show_on_the_start_screen_only_when_there_are_any() {
+    let mut rt = test_runtime(scene("start"));
+    rt.frame(0.016);
+    assert!(rt.find("my-style-0").is_none());
+
+    let mut rt = test_runtime(scenes::scene_my_style_start);
+    rt.frame(0.016);
+    rt.click("my-style-1");
+    assert_eq!(rt.state.settings.my_style.as_deref(), Some("Travel reels"));
+    assert_eq!(rt.state.history.project().style.name, "Travel reels");
+    rt.frame(0.016);
+    rt.click("my-style-1");
+    assert_eq!(rt.state.settings.my_style, None);
+}
+
+#[test]
+fn deleting_a_style_asks_first() {
+    let dir = temp_dir("delete-style");
+    let mut rt = test_runtime(scenes::scene_my_style_start);
+    rt.state.jobs = Some(crate::jobs::JobBridge::new());
+    rt.state.my_styles.folder = dir.clone();
+    let file = dir.join("my style.json");
+    std::fs::write(&file, "{}").unwrap();
+    rt.frame(0.016);
+    for leave in ["ask-cancel", ""] {
+        rt.click("my-style-delete-0");
+        rt.frame(0.016);
+        if leave.is_empty() {
+            press(&mut rt, Key::Escape, Mods::default());
+        } else {
+            rt.click(leave);
+        }
+        rt.frame(0.016);
+        assert!(rt.state.my_styles.deleting.is_none());
+        assert_eq!(rt.state.my_styles.list.len(), 2);
+    }
+    rt.click("my-style-delete-0");
+    rt.frame(0.016);
+    rt.click("ask-yes");
+    rt.frame(0.016);
+    assert_eq!(rt.state.my_styles.list.len(), 1);
+    assert_eq!(rt.state.settings.my_style, None);
+    poll_until(&mut rt.state, &|_| !file.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn remember_my_style_asks_for_a_name_and_takes_the_keyboard() {
+    let dir = temp_dir("name-style");
+    let mut rt = test_runtime(scenes::scene_editing);
+    rt.state.jobs = Some(crate::jobs::JobBridge::new());
+    rt.state.my_styles.folder = dir.clone();
+    rt.state.my_styles.loaded = true;
+    rt.frame(0.016);
+    let before = rt.state.history.project().clone();
+    rt.click("my-style-save");
+    rt.frame(0.016);
+    rt.frame(0.016);
+    assert_eq!(rt.state.my_styles.naming.as_ref().unwrap().text, "My style");
+    for c in ["b", "i", "g"] {
+        press(&mut rt, letter(c), Mods::NONE);
+    }
+    press(&mut rt, Key::Enter, Mods::NONE);
+    assert!(rt.state.my_styles.naming.is_none());
+    poll_until(&mut rt.state, &|s| s.toasts.iter().any(|t| t.message.contains("“big”")));
+    assert!(dir.join("big.json").is_file());
+    assert_eq!(rt.state.history.project(), &before, "the video is as it was");
+
+    // The next time it is called the same.
+    rt.frame(0.016);
+    rt.click("my-style-save");
+    assert_eq!(rt.state.my_styles.naming.as_ref().unwrap().text, "big");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_ai_is_asked_what_it_learned_unless_it_is_busy() {
+    let dir = temp_dir("lessons");
+    let mut s = state_with_styles(&dir);
+    s.detected_agents = scenes::fake_agents();
+    s.settings.agent = Some(AgentKind::Claude);
+    s.conversation = Some((AgentKind::Claude, "one".into()));
+    s.agent_busy = true;
+    save_as(&mut s, "Mine");
+    assert!(s.messages.is_empty());
+    s.agent_busy = false;
+    // No server to reach the timeline through, so nothing really starts.
+    save_as(&mut s, "Mine");
+    assert!(matches!(s.messages[0].role, ChatRole::User));
+    assert_eq!(s.messages[0].text, "Remember how I like my videos.");
     let _ = std::fs::remove_dir_all(dir);
 }

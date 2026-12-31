@@ -71,7 +71,17 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "list_styles" => {
             let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let packs = StylePack::presets();
-                let summary: Vec<Value> = packs
+                let chosen = state.chosen_style().map(|s| s.name.as_str());
+                let own = state.my_styles.list.iter().map(|s| {
+                    json!({
+                        "name": s.name,
+                        "persons_own": true,
+                        "chosen_for_new_videos": chosen == Some(s.name.as_str()),
+                        "summary": s.summary(),
+                        "lessons": s.lessons,
+                    })
+                });
+                let summary: Vec<Value> = own.chain(packs
                     .iter()
                     .map(|p| {
                         json!({
@@ -82,7 +92,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                             "transition": p.transition,
                             "black_and_white": p.grade.saturation < -0.7,
                         })
-                    })
+                    }))
                     .collect();
                 ToolReply::text(Value::from(summary).to_string())
             }))
@@ -93,6 +103,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             let reply = tool_apply_style(state, &args);
             let _ = reply_tx.send(reply);
         }
+        "save_style" => tool_save_style(state, &args, reply_tx),
         "list_fonts" => {
             let query = args
                 .get("query")
@@ -244,6 +255,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "search_sounds" => tool_search_sounds(&args, reply_tx),
         "download_sound" => tool_download_sound(state, &args, reply_tx),
         "make_graphic" => tool_make_graphic(state, &args, reply_tx),
+        "make_3d" => tool_make_3d(state, &args, reply_tx),
         "level_sound" => tool_level_sound(state, &args, reply_tx),
         "listen" => tool_listen(state, &args, reply_tx),
         "ask_user" => {
@@ -370,9 +382,14 @@ fn tool_get_project(state: &AppState) -> ToolReply {
         "style": p.style,
         "captions": p.captions,
         "references": p.references,
-        "comments": state.open_comments().iter().map(|(at, c)| json!({
-            "id": c.id, "frame": at, "s": p.seconds(*at), "text": c.text,
-        })).collect::<Vec<_>>(),
+        "comments": state.open_comments().iter().map(|(at, c)| {
+            let mut comment = json!({ "id": c.id, "frame": at, "s": p.seconds(*at), "text": c.text });
+            if let Some(area) = &c.area {
+                comment["area"] = crate::comments::plain(area);
+                comment["clips"] = json!(crate::comments::clips_under(p, *at, area));
+            }
+            comment
+        }).collect::<Vec<_>>(),
         "undo_label": state.history.undo_label(),
     });
     // Agents cut off long replies, so nothing here is padding.
@@ -464,31 +481,127 @@ fn tool_make_graphic(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>
     let fonts = state.history.project().style.font_files.clone();
     let folder = folder(state, "Graphics");
     thread::spawn(move || {
-        let made = std::panic::catch_unwind(|| -> Result<_, String> {
-            let graphic = genshorts_media::graphic::draw_svg(&svg, size, &fonts).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-            // An older one keeps its file: it may be on the timeline, or come back with undo.
-            let mut path = folder.join(format!("{name}.png"));
-            for n in 2..1000 {
-                match std::fs::read(&path) {
-                    Ok(there) if there != graphic.png => path = folder.join(format!("{name} {n}.png")),
-                    _ => break,
-                }
+        let made = std::panic::catch_unwind(|| -> Result<Made, String> {
+            let checked = genshorts_media::drawn::check_drawing(&svg, &fonts).map_err(|e| e.to_string())?;
+            if checked.moves {
+                return keep_moving(&folder, &name, "svg", svg.as_bytes(), &checked);
             }
-            std::fs::write(&path, &graphic.png).map_err(|e| e.to_string())?;
+            let graphic = genshorts_media::graphic::draw_svg(&svg, size, &fonts).map_err(|e| e.to_string())?;
+            let path = keep_made(&folder, &name, "png", &graphic.png)?;
             let shown = genshorts_media::load_image(&path, 512).map_err(|e| e.to_string()).and_then(|i| encode_thumb_png(&i))?;
-            Ok((path, (graphic.width, graphic.height), shown))
+            Ok((path, (graphic.width, graphic.height), vec![shown], json!({})))
         })
         .unwrap_or_else(|e| Err(format!("make_graphic failed: {}", panic_message(e))));
         match made {
             Err(why) => {
                 let _ = reply_tx.send(ToolReply::error(why));
             }
-            Ok((path, size, shown)) => {
-                sender.send(JobEvent::GraphicMade { path, size, shown, reply_tx });
+            Ok((path, size, shown, about)) => {
+                sender.send(JobEvent::GraphicMade { path, size, shown, about, reply_tx });
             }
         }
     });
+}
+
+fn tool_make_3d(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let name = file_name(args.get("name").and_then(Value::as_str).unwrap_or(""));
+    // Some agents send it as text.
+    let scene = match args.get("scene") {
+        Some(Value::String(text)) => serde_json::from_str(text).map_err(|e| format!("The scene isn't JSON: {e}")),
+        Some(scene @ Value::Object(_)) => Ok(scene.clone()),
+        _ => Err("make_3d needs a \"scene\".".to_string()),
+    };
+    let (mut scene, sender) = match (scene, state.jobs_sender()) {
+        (Ok(scene), Some(sender)) => (scene, sender),
+        (Err(why), _) => {
+            let _ = reply_tx.send(ToolReply::error(why));
+            return;
+        }
+        (_, None) => {
+            let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
+            return;
+        }
+    };
+    let assets: Vec<Asset> = state.history.project().assets.iter().filter(|a| a.kind != AssetKind::Audio).cloned().collect();
+    let fonts = state.history.project().style.font_files.clone();
+    let folder = folder(state, "Graphics");
+    thread::spawn(move || {
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Made, String> {
+            put_pictures(&mut scene, &assets, &folder, &name)?;
+            let text = serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?;
+            let checked = genshorts_media::drawn::check_scene(&text, &folder, &fonts).map_err(|e| e.to_string())?;
+            keep_moving(&folder, &name, "scene3d", text.as_bytes(), &checked)
+        }))
+        .unwrap_or_else(|e| Err(format!("make_3d failed: {}", panic_message(e))));
+        match made {
+            Err(why) => {
+                let _ = reply_tx.send(ToolReply::error(why));
+            }
+            Ok((path, size, shown, about)) => {
+                sender.send(JobEvent::GraphicMade { path, size, shown, about, reply_tx });
+            }
+        }
+    });
+}
+
+/// Every "picture" in a scene names an asset, and "picture_at" a second of it. They are kept as
+/// files beside the scene, so it stays whole when the project is moved.
+fn put_pictures(scene: &mut Value, assets: &[Asset], folder: &Path, name: &str) -> Result<(), String> {
+    match scene {
+        Value::Array(all) => all.iter_mut().try_for_each(|v| put_pictures(v, assets, folder, name)),
+        Value::Object(thing) => {
+            let at = thing.remove("picture_at").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+            if let Some(id) = thing.get("picture").and_then(Value::as_str) {
+                let asset = assets.iter().find(|a| a.id == id).ok_or_else(|| format!("No picture or video asset {id:?} for \"picture\"."))?;
+                let mut found = None;
+                if asset.kind == AssetKind::Image {
+                    found = Some(genshorts_media::load_image(&asset.path, 1400).map_err(|e| e.to_string())?);
+                } else {
+                    genshorts_media::thumbnails(&asset.path, &[at], 1400, &mut |_, img| {
+                        found = Some(img);
+                        false
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
+                let img = found.ok_or_else(|| format!("{} has no picture at {at} s.", asset.name))?;
+                let path = keep_made(folder, &format!("{name} picture"), "png", &encode_thumb_png(&img)?)?;
+                let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                thing.insert("picture".into(), json!(file));
+            }
+            thing.iter_mut().filter(|(key, _)| *key == "things").try_for_each(|(_, v)| put_pictures(v, assets, folder, name))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A file somewhere, its size, PNGs of it, and what else to say of it.
+type Made = (std::path::PathBuf, (u32, u32), Vec<Vec<u8>>, Value);
+
+/// Writes something made into `folder`. An older one by that name keeps its file: it may be on
+/// the timeline, or come back with undo.
+fn keep_made(folder: &Path, name: &str, kind: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let mut path = folder.join(format!("{name}.{kind}"));
+    for n in 2..1000 {
+        match std::fs::read(&path) {
+            Ok(there) if there == bytes => return Ok(path),
+            Ok(_) => path = folder.join(format!("{name} {n}.{kind}")),
+            Err(_) => break,
+        }
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Keeps a drawing that moves as what it was drawn from, and shows a few moments of it.
+fn keep_moving(folder: &Path, name: &str, kind: &str, bytes: &[u8], checked: &genshorts_media::drawn::Checked) -> Result<Made, String> {
+    let shown = checked.shown.iter().map(|(_, p)| encode_thumb_png(p)).collect::<Result<Vec<_>, _>>()?;
+    let about = json!({
+        "animated": checked.moves,
+        "all_in_place_after_seconds": hundredths(checked.settled),
+        "pictures_are_at_seconds": checked.shown.iter().map(|(at, _)| hundredths(*at)).collect::<Vec<_>>(),
+    });
+    Ok((keep_made(folder, name, kind, bytes)?, (checked.width, checked.height), shown, about))
 }
 
 /// Letters, digits, spaces and dashes of `name`, to name a file by.
@@ -499,16 +612,14 @@ fn file_name(name: &str) -> String {
 }
 
 /// Puts a drawing in the library, or finds it there from before.
-pub fn graphic_made(state: &mut AppState, path: &Path, (width, height): (u32, u32), shown: Vec<u8>, reply_tx: &Sender<ToolReply>) {
+pub fn graphic_made(state: &mut AppState, path: &Path, (width, height): (u32, u32), shown: Vec<Vec<u8>>, mut about: Value, reply_tx: &Sender<ToolReply>) {
     let info = MediaInfo { kind: AssetKind::Image, duration: 0.0, width, height, fps: 0.0, has_audio: false };
     let _ = reply_tx.send(match in_library(state, path, info.into_asset(path)) {
-        Ok(id) => ToolReply {
-            content: vec![
-                ToolContent::Text(json!({ "asset": id, "size": [width, height] }).to_string()),
-                ToolContent::Image { mime: "image/png", data: shown },
-            ],
-            is_error: false,
-        },
+        Ok(id) => {
+            (about["asset"], about["size"]) = (json!(id), json!([width, height]));
+            let pictures = shown.into_iter().map(|data| ToolContent::Image { mime: "image/png", data });
+            ToolReply { content: std::iter::once(ToolContent::Text(about.to_string())).chain(pictures).collect(), is_error: false }
+        }
         Err(why) => ToolReply::error(why),
     });
 }
@@ -702,14 +813,12 @@ fn tool_apply_style(state: &mut AppState, args: &Value) -> ToolReply {
     let Some(name) = args.get("name").and_then(|v| v.as_str()) else {
         return ToolReply::error("Missing 'name' string.");
     };
+    let own = state.my_styles.named(name).filter(|_| !name.trim().is_empty()).map(|s| s.pack_for(state.history.project()));
     let packs = std::panic::catch_unwind(StylePack::presets);
     let Ok(packs) = packs else {
         return ToolReply::error("Style presets are not available yet.");
     };
-    let Some(pack) = packs
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-    else {
+    let Some(pack) = own.or_else(|| packs.into_iter().find(|p| p.name.eq_ignore_ascii_case(name))) else {
         return ToolReply::error(format!("Unknown style preset '{name}'"));
     };
     match state.apply_edit_from_agent(
@@ -720,6 +829,21 @@ fn tool_apply_style(state: &mut AppState, args: &Value) -> ToolReply {
     ) {
         Ok(out) => ToolReply::text(serde_json::to_string(&out).unwrap_or_default()),
         Err(msg) => ToolReply::error(msg),
+    }
+}
+
+/// Keeps this project's look and pace, and what the person asked for, as their own style.
+fn tool_save_style(state: &mut AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let lessons = args.get("lessons").cloned().unwrap_or_else(|| json!([]));
+    let name = args.get("name").and_then(Value::as_str).map(str::to_string).or_else(|| state.settings.style_name.clone()).unwrap_or_default();
+    let style = serde_json::from_value::<Vec<String>>(lessons)
+        .map_err(|_| "`lessons` must be a list of short sentences.".to_string())
+        .and_then(|lessons| genshorts_core::MyStyle::of(&name, state.history.project(), &lessons).map_err(|e| e.to_string()));
+    match style {
+        Ok(style) => state.keep_style(style, Some(reply_tx)),
+        Err(why) => {
+            let _ = reply_tx.send(ToolReply::error(why));
+        }
     }
 }
 

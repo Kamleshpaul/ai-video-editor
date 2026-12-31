@@ -29,6 +29,13 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         s.ending_chat = ev.key != Key::Escape;
         return !s.ending_chat;
     }
+    if s.my_styles.naming.is_some() || s.my_styles.deleting.is_some() {
+        let closes = ev.key == Key::Escape;
+        if closes {
+            (s.my_styles.naming, s.my_styles.deleting) = (None, None);
+        }
+        return closes;
+    }
     if s.watching && !works_in_full_screen(&ev.key) {
         return false;
     }
@@ -121,8 +128,14 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
             s.stop_watching(tx);
             return true;
         }
-        if s.comment_draft.is_some() {
-            s.toggle_comment(tx);
+        if let Some(draft) = &mut s.comment_draft {
+            // A drag is called off by itself; then what it drew goes, then the comment.
+            if draft.pointing.is_some() {
+                return false;
+            }
+            if draft.area.take().is_none() {
+                s.toggle_comment(tx);
+            }
             return true;
         }
         if s.word_edit_target.is_some() {
