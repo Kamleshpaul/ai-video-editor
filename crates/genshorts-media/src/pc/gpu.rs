@@ -6,9 +6,9 @@ use crate::{MediaError, Result, ThumbImage};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LAYER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FINISHED: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -38,16 +38,36 @@ fn now<T>(f: impl Future<Output = T>) -> Option<T> {
     }
 }
 
+/// How long to draw without the card before trying it again.
+pub(super) const AGAIN: Duration = Duration::from_secs(10);
+
+/// The card, None on a PC without a good one, and when it was opened.
+type Opened = Option<(Option<Arc<Card>>, Instant)>;
+
 impl Card {
     /// The first call takes a moment: it starts the card and compiles the programs.
     fn shared() -> Option<Arc<Card>> {
-        static CARD: OnceLock<Option<Arc<Card>>> = OnceLock::new();
-        CARD.get_or_init(|| {
-            // For a PC whose driver misbehaves.
-            if std::env::var_os("GENSHORTS_CPU").is_some() { None } else { Self::open().map(Arc::new) }
-        })
-        .clone()
-        .filter(|c| !c.broken.load(Ordering::SeqCst))
+        static CARD: Mutex<Opened> = Mutex::new(None);
+        // For a PC whose driver misbehaves.
+        let open = || if std::env::var_os("GENSHORTS_CPU").is_some() { None } else { Self::open() };
+        Self::kept(&mut CARD.lock().unwrap_or_else(|e| e.into_inner()), AGAIN, open)
+    }
+
+    /// One that breaks, as when its driver is updated or a laptop wakes up, never works again. It
+    /// is opened anew, but no sooner than `again` after the last time.
+    fn kept(kept: &mut Opened, again: Duration, open: impl FnOnce() -> Option<Card>) -> Option<Arc<Card>> {
+        let works = |c: &Arc<Card>| !c.broken.load(Ordering::SeqCst);
+        match kept {
+            None => *kept = Some((open().map(Arc::new), Instant::now())),
+            Some((Some(card), opened)) if !works(card) && opened.elapsed() > again => {
+                *opened = Instant::now();
+                if let Some(new) = open() {
+                    *card = Arc::new(new);
+                }
+            }
+            Some(_) => {}
+        }
+        kept.as_ref()?.0.clone().filter(works)
     }
 
     fn open() -> Option<Self> {
@@ -473,5 +493,26 @@ impl Brush for Gpu {
 
     fn finish(&mut self, l: Tex) -> Result<ThumbImage> {
         self.read_back(l).ok_or_else(|| MediaError::Message("The graphics card stopped.".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_that_breaks_is_opened_again() {
+        let mut kept = None;
+        // There is nothing to break on a computer without one.
+        if let Some(first) = Card::kept(&mut kept, AGAIN, Card::open) {
+            assert!(Card::kept(&mut kept, Duration::ZERO, || panic!("it works")).is_some_and(|c| Arc::ptr_eq(&c, &first)));
+            first.broken.store(true, Ordering::SeqCst);
+            assert!(Card::kept(&mut kept, AGAIN, || panic!("too soon")).is_none());
+            assert!(Card::kept(&mut kept, Duration::ZERO, || None).is_none(), "its driver may still be on its way");
+            assert!(Card::kept(&mut kept, Duration::ZERO, Card::open).is_some_and(|c| !Arc::ptr_eq(&c, &first)));
+        }
+        let mut none = None;
+        assert!(Card::kept(&mut none, Duration::ZERO, || None).is_none());
+        assert!(Card::kept(&mut none, Duration::ZERO, || panic!("a PC without one doesn't get one")).is_none());
     }
 }

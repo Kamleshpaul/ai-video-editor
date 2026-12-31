@@ -2,7 +2,7 @@
 //! (`render/compositor.rs`): change both together. How each step is carried out is up to a
 //! `Brush`: the graphics card's (`gpu.rs`) or the processor's (`cpu.rs`).
 use super::cpu::Cpu;
-use super::gpu::Gpu;
+use super::gpu::{AGAIN, Gpu};
 use super::grade::Grade;
 use super::picture::{Place, Px, Raw, colour, times};
 use super::words::{Placed, Words};
@@ -11,6 +11,7 @@ use crate::look::{self, Feel};
 use crate::{Result, ThumbImage};
 use genshorts_core::{AssetKind, CaptionCue, Clip, ClipContent, Fit, Frame, Project, Rgba, TrackKind, TransitionKind};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Where the pictures come from: decoded frames of clips, and stills.
 pub(super) trait Pictures {
@@ -70,15 +71,17 @@ pub(super) struct Painter {
     words: Words,
     gpu: Option<Gpu>,
     cpu: Cpu,
+    /// Since when it has been without the card it would like to use.
+    waits: Option<Instant>,
 }
 
 impl Painter {
     pub fn new() -> Self {
-        Self { gpu: Gpu::new(), ..Self::on_cpu() }
+        Self { gpu: Gpu::new(), waits: Some(Instant::now()), ..Self::on_cpu() }
     }
 
     pub fn on_cpu() -> Self {
-        Self { words: Words::default(), gpu: None, cpu: Cpu::default() }
+        Self { words: Words::default(), gpu: None, cpu: Cpu::default(), waits: None }
     }
 
     #[cfg(test)]
@@ -88,13 +91,16 @@ impl Painter {
 
     pub fn frame(&mut self, project: &Project, frame: Frame, size: (u32, u32), cues: &[CaptionCue], pictures: &mut dyn Pictures) -> ThumbImage {
         let size = (size.0.max(2) as usize, size.1.max(2) as usize);
+        if self.gpu.is_none() && self.waits.is_some_and(|since| since.elapsed() > AGAIN) {
+            (self.gpu, self.waits) = (Gpu::new(), Some(Instant::now()));
+        }
         if let Some(gpu) = &mut self.gpu {
             gpu.start(size);
             let l = draw(gpu, project, frame, size, cues, pictures, &mut self.words);
             match gpu.finish(l) {
                 Ok(picture) => return picture,
-                // The driver was reset, or the card can't do it: carry on without it.
-                Err(_) => self.gpu = None,
+                // The driver was reset, or the card can't do it: carry on without it for a while.
+                Err(_) => (self.gpu, self.waits) = (None, Some(Instant::now())),
             }
         }
         self.cpu.start(size);

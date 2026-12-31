@@ -7,7 +7,7 @@ use crate::{MediaError, MediaInfo, Result, ThumbImage};
 use genshorts_core::AssetKind;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::{GENERIC_READ, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -61,13 +61,11 @@ fn ready() -> Result<()> {
 }
 
 /// The graphics card, for decoding. One for everything.
-fn card() -> Option<&'static IMFDXGIDeviceManager> {
-    struct Shared(IMFDXGIDeviceManager);
+fn card() -> Option<IMFDXGIDeviceManager> {
+    struct Shared(IMFDXGIDeviceManager, ID3D11Device);
     // SAFETY: The manager is made to be used from many threads, and its device is told to expect it.
     unsafe impl Send for Shared {}
-    // SAFETY: As above.
-    unsafe impl Sync for Shared {}
-    static CARD: OnceLock<Option<Shared>> = OnceLock::new();
+    static CARD: Mutex<Option<Option<Shared>>> = Mutex::new(None);
     let make = || -> Option<Shared> {
         if std::env::var_os("GENSHORTS_CPU").is_some() {
             return None;
@@ -84,10 +82,22 @@ fn card() -> Option<&'static IMFDXGIDeviceManager> {
             MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
             let manager = manager?;
             manager.ResetDevice(&device, token).ok()?;
-            Some(Shared(manager))
+            Some(Shared(manager, device))
         }
     };
-    CARD.get_or_init(make).as_ref().map(|c| &c.0)
+    let mut kept = CARD.lock().unwrap_or_else(|e| e.into_inner());
+    match &mut *kept {
+        None => *kept = Some(make()),
+        // After its driver was updated or reset it never works again.
+        // SAFETY: A plain call on a live object.
+        Some(Some(card)) if unsafe { card.1.GetDeviceRemovedReason() }.is_err() => {
+            if let Some(new) = make() {
+                *card = new;
+            }
+        }
+        Some(_) => {}
+    }
+    kept.as_ref()?.as_ref().map(|c| c.0.clone())
 }
 
 fn attributes(count: u32) -> Result<IMFAttributes> {
@@ -105,7 +115,7 @@ fn open(path: &Path, on_card: bool) -> Result<IMFSourceReader> {
         wanted.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         if on_card && let Some(card) = card() {
             wanted.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-            wanted.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, card)?;
+            wanted.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &card)?;
         }
         Ok(MFCreateSourceReaderFromURL(&HSTRING::from(path), &wanted)?)
     }
@@ -241,13 +251,13 @@ pub(super) fn probe_video(path: &Path) -> Result<Option<MediaInfo>> {
 pub(super) struct VideoReader {
     path: PathBuf,
     reader: IMFSourceReader,
-    shape: Shape,
     shrink: usize,
     on_card: bool,
     fps: f64,
-    /// The latest frame that isn't after the time asked for, and the one after it.
-    now: Option<(f64, IMFSample)>,
-    next: Option<(f64, IMFSample)>,
+    /// The latest frame that isn't after the time asked for, and the one after it. Each with its
+    /// shape: calls that were recorded change it on the way.
+    now: Option<(f64, IMFSample, Shape)>,
+    next: Option<(f64, IMFSample, Shape)>,
     ended: bool,
     /// `now` as a picture, once it was made.
     made: Option<(f64, Raw)>,
@@ -258,9 +268,8 @@ impl VideoReader {
         let begin = |on_card: bool| -> Result<Self> {
             let reader = open(path, on_card)?;
             select_video(&reader)?;
-            let shape = Shape::of(&reader)?;
-            let path = path.to_path_buf();
-            Ok(Self { path, reader, shape, shrink, on_card, fps: shape.fps, now: None, next: None, ended: false, made: None })
+            let fps = Shape::of(&reader)?.fps;
+            Ok(Self { path: path.to_path_buf(), reader, shrink, on_card, fps, now: None, next: None, ended: false, made: None })
         };
         if card().is_some()
             && let Ok(mut on_card) = begin(true)
@@ -281,7 +290,6 @@ impl VideoReader {
                 select_video(&reader)?;
                 *self = Self {
                     path: self.path.clone(),
-                    shape: Shape::of(&reader)?,
                     reader,
                     shrink: self.shrink,
                     on_card: false,
@@ -297,15 +305,13 @@ impl VideoReader {
         }
     }
 
-    fn pull(&mut self) -> Result<Option<(f64, IMFSample)>> {
-        let got = next_sample(&self.reader, VIDEO)?;
-        if let Some((_, _)) = &got {
-            // The first frames may tell more about their shape than the file did.
-            self.shape = Shape::of(&self.reader)?;
-        } else {
+    fn pull(&mut self) -> Result<Option<(f64, IMFSample, Shape)>> {
+        let Some((time, sample)) = next_sample(&self.reader, VIDEO)? else {
             self.ended = true;
-        }
-        Ok(got)
+            return Ok(None);
+        };
+        // The first frames may tell more about their shape than the file did.
+        Ok(Some((time, sample, Shape::of(&self.reader)?)))
     }
 
     fn read(&mut self, at: f64) -> Result<Raw> {
@@ -327,13 +333,13 @@ impl VideoReader {
                 None => break,
             }
         }
-        let (time, sample) = self.now.as_ref().ok_or_else(|| MediaError::Message("The video has no picture here.".into()))?;
+        let (time, sample, shape) = self.now.as_ref().ok_or_else(|| MediaError::Message("The video has no picture here.".into()))?;
         if let Some((made, raw)) = &self.made
             && made == time
         {
             return Ok(raw.clone());
         }
-        let raw = Arc::new(picture(sample, &self.shape, self.shrink)?);
+        let raw = Arc::new(picture(sample, shape, self.shrink)?);
         self.made = Some((*time, raw.clone()));
         Ok(raw)
     }

@@ -375,6 +375,8 @@ struct Feeder {
     rate: u32,
     stop: Arc<AtomicBool>,
     speakers: Playing,
+    /// Fills the queue until told to stop.
+    thread: JoinHandle<()>,
     /// How much was played when that last changed, and when.
     moved: (u64, Instant),
 }
@@ -385,7 +387,7 @@ impl Feeder {
         let rate = speakers.rate;
         let (project, q, stopped) = (project.clone(), queue.clone(), stop.clone());
         let output = speakers.from.clone();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let mut mixer = Mixer::new(&project, rate);
             let mut limiter = Limiter::new(rate);
             let mut at = (project.seconds(from) * f64::from(rate)).round() as i64;
@@ -393,7 +395,8 @@ impl Feeder {
             let mut heard = false;
             while !stopped.load(Ordering::SeqCst) {
                 let waiting = q.samples.lock().map_or(0, |s| s.len());
-                if waiting > rate as usize / 4 {
+                // A second ahead: a long clip that is sped up takes a moment to get ready.
+                if waiting > rate as usize {
                     std::thread::sleep(Duration::from_millis(15));
                     continue;
                 }
@@ -409,17 +412,18 @@ impl Feeder {
                 }
             }
         });
-        Self { queue, rate, stop, speakers: speakers.from.clone(), moved: (0, Instant::now()) }
+        Self { queue, rate, stop, speakers: speakers.from.clone(), thread, moved: (0, Instant::now()) }
     }
 
-    /// Whether sound has been waiting for a while and none of it gets played.
+    /// Whether sound has been waiting for a while and none of it gets played, or no more is coming
+    /// because a file made the mixing panic.
     fn is_stuck(&mut self) -> bool {
         let played = self.queue.played.load(Ordering::SeqCst);
         let waiting = self.queue.samples.lock().is_ok_and(|s| !s.is_empty());
         if played != self.moved.0 || !waiting {
             self.moved = (played, Instant::now());
         }
-        self.moved.1.elapsed() > Duration::from_secs(2)
+        self.moved.1.elapsed() > Duration::from_secs(2) || (!waiting && self.thread.is_finished())
     }
 
     /// Seconds played since the start.
@@ -515,6 +519,19 @@ mod tests {
         assert!((30..=46).contains(&moved), "{moved} frames in 1.5 s");
         assert!(stage.clock.as_ref().unwrap().sound.as_ref().unwrap().heard() > 0.2, "the other speakers play");
         assert_eq!(problem(&stage), None);
+    }
+
+    #[test]
+    fn it_plays_on_when_the_sound_cannot_be_mixed() {
+        let mut stage = stage(|| Ok(speakers(Duration::from_secs(60))));
+        stage.start(0);
+        let sound = stage.clock.as_mut().unwrap().sound.as_mut().unwrap();
+        // As if it had panicked: nothing fills the queue any more.
+        sound.stop.store(true, Ordering::SeqCst);
+        let moved = play_for(&mut stage, Duration::from_millis(1800));
+        assert!(stage.clock.as_ref().unwrap().sound.is_none());
+        assert!(moved > 40, "{moved} frames in 1.8 s");
+        assert!(problem(&stage).is_some());
     }
 
     #[test]
