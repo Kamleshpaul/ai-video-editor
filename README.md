@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://genshorts.kamleshpaul.com/">Website</a> ·
-  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: reel styles and how-tos with prompts to copy</a>
+  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: nine reels with prompts to copy</a>
 </p>
 
 <p align="center">
@@ -20,7 +20,8 @@
 
 ![Choosing footage and a length, and saying what you want](assets/screenshots/start.png)
 
-- **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Gemini and others.
+- **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Antigravity,
+  Gemini, Cursor or Copilot.
 - **Copy a look you like.** Drop in reference videos and the AI matches their pace and look.
 - **More than cuts.** It layers clips and titles and adds transitions, camera moves and effects.
 - **Words behind the person.** A big title can sit behind someone's head, cut out frame by frame. Mac
@@ -40,9 +41,10 @@
 - **Remember my style.** One button saves your fonts, colours, pace and corrections, and the AI uses
   them in your next video.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
-- **Export for Reels, Shorts and TikTok.**
+- **Light or dark.** The window follows your computer, or you choose.
+- **Quick export for Reels, Shorts and TikTok.** A 10-second reel takes 2 seconds on a MacBook Air M1.
 
-![Comments on the timeline, ready for the AI to fix](assets/screenshots/comments.png)
+![A part of the picture marked with a comment, ready for the AI to fix](assets/screenshots/comments.png)
 
 ## Install
 
@@ -66,6 +68,9 @@ Preview and export use your graphics card when it can do the work. If the pictur
 environment variable `GENSHORTS_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
 Mac only for now, and so is timing graphics to your words: on Windows, write the seconds in your prompt.
 
+To update, download the new zip and replace the old app. Your projects, settings and saved styles stay. On
+a Mac, press "Open Anyway" once more.
+
 ## Editing by hand
 
 Drag transitions and effects from the strip above the timeline onto your clips, or press the mark
@@ -81,6 +86,11 @@ where two clips meet to change what happens there.
 | Copy, paste, duplicate | ⌘C, ⌘V, ⌘D |
 | Select several clips | Shift-click |
 | Go to the next or last cut | ↓ or ↑ |
+| Move one frame, or ten | ← or →, with Shift for ten |
+| Watch full screen | F |
+| Leave a comment | C |
+| Undo, redo | ⌘Z, ⇧⌘Z |
+| Import, export | ⌘I, ⌘E |
 
 On Windows use Ctrl for ⌘ and Alt for ⌥. Right-click a clip for more, such as separating its audio.
 

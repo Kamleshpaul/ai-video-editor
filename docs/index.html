@@ -45,7 +45,7 @@
       <div class="nav__item">
         <a class="nav__link" href="guide.html">Guide <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         <div class="nav__menu"><div class="wrap grid">
-          <div class="menu-col span-3"><p class="t-label">Start here</p><a href="guide.html#first">Your first reel<span>From clips to a finished file</span></a><a href="guide.html#better">Better prompts<span>Weak lines and what to write</span></a><a href="guide.html#fix">Fix a result<span>What to say when it is off</span></a></div>
+          <div class="menu-col span-3"><p class="t-label">Start here</p><a href="guide.html#first">Your first reel<span>From clips to a finished file</span></a><a href="guide.html#better">Better prompts<span>Weak lines and what to write</span></a><a href="guide.html#fix">Fix a result<span>What to say when it is off</span></a><a href="guide.html#keys">Shortcuts<span>For editing by hand</span></a></div>
           <div class="menu-col span-3"><p class="t-label">Styles</p><a href="guide.html#talk">Talking video<span>Captions and punch-ins</span></a><a href="guide.html#travel">Travel<span>Cut on the beat</span></a><a href="guide.html#wedding">Wedding<span>Slow, with soft fades</span></a></div>
           <div class="menu-col span-3"><p class="t-label">More styles</p><a href="guide.html#recipe">Recipe<span>Numbered step cards</span></a><a href="guide.html#gym">Gym<span>One big word at a time</span></a><a href="guide.html#product">Product ad<span>Ends on an order card</span></a></div>
           <div class="menu-col span-3"><p class="t-label">Graphics and notes</p><a href="guide.html#explainer">Explainer<span>You beside moving graphics</span></a><a href="guide.html#number">3D number<span>Counts up and lands</span></a><a href="guide.html#app">App promo<span>Your screenshot on a 3D phone</span></a><a href="guide.html#point">Point at it<span>Comments on part of the picture</span></a><a href="guide.html#style">Save your style<span>For the next video</span></a></div>
@@ -69,7 +69,7 @@
         <h1 id="hero-h">A video editor you talk to, for Mac and Windows</h1>
         <p class="hero__lead">Drop in your clips and say what you want. Genshorts cuts them, adds captions, titles and music, and exports the reel. Free, and it uses the AI you already have.</p>
         <div class="btn-row"><a class="btn btn--primary" href="https://github.com/Kamleshpaul/genshorts/releases/latest">Download Genshorts</a><a class="btn btn--secondary" href="guide.html">Read the guide</a></div>
-        <p class="hero__proof">Works with Claude Code, Codex, OpenCode, Gemini, Cursor and Copilot.</p>
+        <p class="hero__proof">Works with Claude Code, Codex, OpenCode, Antigravity, Gemini, Cursor and Copilot.</p>
       </div>
       <div class="hero__art span-6 start-7">
         <div class="ly-piece ly-piece--main app-shot"><img src="media/app.webp" width="1920" height="1302" alt="Genshorts with a travel reel open: the conversation, the preview and the timeline" fetchpriority="high"></div>
@@ -87,8 +87,10 @@
             <figure class="mo-pc__visual"><img src="media/step-clips.webp" alt="Six clips on the start screen, with a place to drop videos to copy" width="1240" height="930" loading="lazy"></figure></li>
           <li class="mo-pc__step"><h3>Say what you want</h3><p>In any language. You see each edit as it happens, and you can undo every one.</p>
             <figure class="mo-pc__visual"><img src="media/step-ask.webp" alt="A prompt in the chat, the edits the AI made and the reel beside it" width="1240" height="930" loading="lazy"></figure></li>
-          <li class="mo-pc__step"><h3>Comment on what is wrong</h3><p>Pause, press C and write a note. Press "Fix all" and the AI works through the whole list.</p>
-            <figure class="mo-pc__visual"><img src="media/step-fix.webp" alt="Three comments at different seconds of the reel, with a Fix all button" width="1240" height="930" loading="lazy"></figure></li>
+          <li class="mo-pc__step"><h3>Point at what is wrong</h3><p>Pause, press C and drag over that part of the picture. Write your notes, then press "Fix all".</p>
+            <figure class="mo-pc__visual"><img src="media/step-fix.webp" alt="The rider marked in the preview with a note, beside three more comments and a Fix all button" width="1240" height="930" loading="lazy"></figure></li>
+          <li class="mo-pc__step"><h3>Export it</h3><p>Choose Reels, Shorts or TikTok. This 10-second reel exports in 2 seconds on a MacBook Air M1.</p>
+            <figure class="mo-pc__visual"><img src="media/step-export.webp" alt="The export window with Reels, Shorts, TikTok and Custom" width="1240" height="930" loading="lazy"></figure></li>
         </ol>
       </div>
       <div class="mo-pc__visuals frame"></div>
@@ -135,14 +137,38 @@
 
   <section class="section" id="graphics" aria-labelledby="graphics-h">
     <div class="wrap grid grid--top">
-      <div class="span-5"><div class="section-head"><h2 id="graphics-h">Moving graphics, 3D and layouts for talking videos</h2><p>New in 0.3.0. The guide has <a href="guide.html#explainer">prompts to copy</a>.</p></div>
-        <div class="reel reel--side"><video src="media/graphics-loop.mp4" poster="media/graphics.jpg" muted loop playsinline preload="metadata" aria-label="A reel where the speaker shares the screen with a growing chart, moves to a corner over a list, and ends on a 3D number"></video><button type="button" aria-label="Pause the reel"></button></div></div>
-      <div class="span-6 start-7 faq">
-        <div class="faq__item"><h3>Graphics that move with your words</h3><p>The AI draws charts that grow, lines that draw themselves, lists that arrive one by one and numbers that count up. They are made inside the app, with no After Effects and nothing extra to install.</p></div>
-        <div class="faq__item"><h3>Layouts for talking videos</h3><p>Fill the screen with your face, share it half and half with a graphic, or sit in a small card or a frame. The picture glides from one to the next.</p></div>
-        <div class="faq__item"><h3>Solid 3D</h3><p>Text, SVG logos, boxes, balls and rings, and phones and cards with your picture on them. They spin, drop, fly in and count up, with light and shadow.</p></div>
-        <div class="faq__item"><h3>Comments that point</h3><p>Press C, drag over part of the picture or click a title, and write what is wrong. The AI fixes all your notes together.</p></div>
-        <div class="faq__item"><h3>Remember my style</h3><p>One button saves your fonts, colours, pace and corrections. The AI uses them in your next video.</p></div>
+      <div class="span-4"><div class="section-head"><h2 id="graphics-h">Moving graphics and 3D from a prompt</h2><p>Genshorts draws them itself, with no After Effects and nothing extra to install. The guide has the prompt behind each of these.</p></div>
+        <ul class="then">
+          <li>Charts that grow and lists that arrive one by one</li>
+          <li>Numbers that count up and lines that draw themselves</li>
+          <li>Solid 3D text, SVG logos, phones and cards, with light and shadow</li>
+        </ul></div>
+      <div class="span-8 styles styles--three">
+        <a class="style-link" href="guide.html#explainer"><strong>Explainer</strong><span class="shot"><video src="media/explainer-loop.mp4" poster="media/explainer.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#number"><strong>3D number</strong><span class="shot"><video src="media/number-loop.mp4" poster="media/number.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#app"><strong>App promo</strong><span class="shot"><video src="media/app-loop.mp4" poster="media/app.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="control" aria-labelledby="control-h">
+    <div class="wrap feat">
+      <div class="group">
+        <div class="section-head"><h2 id="control-h">Layouts, notes and your own style</h2></div>
+        <div class="grid">
+          <article class="card card--open span-6"><h3>Layouts for talking videos</h3><p>Fill the screen, share it half and half, or sit in a small card. The picture glides from one to the next.</p>
+            <div class="panel panel--lime"><div class="trio"><img src="media/layout-full.jpg" alt="The speaker fills the screen" loading="lazy"><img src="media/layout-half.jpg" alt="A bar chart above the speaker" loading="lazy"><img src="media/layout-corner.jpg" alt="A list of rules with the speaker in a corner card" loading="lazy"></div></div></article>
+          <article class="card card--open span-6"><h3>Notes that point at the picture</h3><p>Drag over a part or click a title, then write what is wrong. The AI fixes all your notes together.</p>
+            <div class="panel panel--night"><img src="media/point.webp" alt="The rider marked in the preview, with the note: too dark, make him brighter" loading="lazy"></div></article>
+        </div>
+      </div>
+      <div class="group">
+        <div class="grid">
+          <article class="card card--open span-6"><h3>Remember my style</h3><p>One button saves your fonts, colours, pace and corrections. The AI uses them in your next video.</p>
+            <div class="panel panel--night"><img src="media/style.webp" alt="The window that saves a style, with the name Travel reels" loading="lazy"></div></article>
+          <article class="card card--open span-6"><h3>Light or dark</h3><p>The window follows your computer, or you choose with the sun or moon at the top right.</p>
+            <div class="panel panel--night"><img src="media/theme.webp" alt="The app window, light on its left half and dark on its right half" loading="lazy"></div></article>
+        </div>
       </div>
     </div>
   </section>
@@ -150,7 +176,7 @@
   <section class="section ground-surface" id="hand" aria-labelledby="hand-h">
     <div class="wrap">
       <div class="section-head"><h2 id="hand-h">A full timeline for editing by hand</h2><p>Drag transitions and effects onto clips, move a title in the preview, or choose a layout in the clip panel. The AI edits the same timeline, so you can take over at any point.</p></div>
-      <div class="hand-shot"><img src="media/timeline.webp" alt="The timeline of the travel reel, with video, titles, music and transitions on their own tracks" width="2000" height="484" loading="lazy"></div>
+      <div class="hand-shot"><img src="media/timeline.webp" alt="The timeline of the travel reel, with video, titles, music and transitions on their own tracks" width="2000" height="434" loading="lazy"></div>
       <div class="keys"><div><kbd>Space</kbd>Play or pause</div><div><kbd>B</kbd>Split at the playhead</div><div><kbd>Q W</kbd>Cut away before or after</div><div><kbd>C</kbd>Leave a comment</div></div>
     </div>
   </section>
@@ -181,7 +207,7 @@
         <div class="faq__item"><h3>Do my videos leave my computer?</h3><p>Editing and export happen on your computer. The AI you connect sees your prompt, the transcript and still pictures from your clips.</p></div>
         <div class="faq__item"><h3>Can I post the music it adds?</h3><p>It makes its own, or uses public domain, CC0 and CC BY sounds. For CC BY, the export window gives you the credit line to paste.</p></div>
         <div class="faq__item"><h3>Which languages work?</h3><p>Write prompts in any language. For captions, choose Hindi, Hinglish, English or the language of your Mac.</p></div>
-        <div class="faq__item"><h3>Can the window be dark?</h3><p>Yes. Press the sun or moon at the top right and choose Light, Dark or Same as computer.</p></div>
+        <div class="faq__item"><h3>How do I update it?</h3><p>Download the new zip and replace the old app. Your projects and settings stay. On a Mac, press "Open Anyway" once more.</p></div>
         <div class="faq__item"><h3>Can I change what the AI did?</h3><p>Yes. Each edit is a normal step on the timeline. Undo it, adjust it by hand, or ask again.</p></div>
       </div>
     </div>
@@ -200,7 +226,7 @@
       <div class="grid">
         <div class="span-4"><p class="footer__lede">A video editor for Mac and Windows that you talk to.</p></div>
         <div class="span-2 start-7 footer__col"><h3>App</h3><ul><li><a href="#features">Features</a></li><li><a href="#graphics">Graphics and 3D</a></li><li><a href="#install">Install</a></li><li><a href="#questions">Questions</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Guide</h3><ul><li><a href="guide.html#first">Your first reel</a></li><li><a href="guide.html#talk">Styles</a></li><li><a href="guide.html#explainer">Graphics and 3D</a></li><li><a href="guide.html#better">Better prompts</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Guide</h3><ul><li><a href="guide.html#first">Your first reel</a></li><li><a href="guide.html#talk">Styles</a></li><li><a href="guide.html#explainer">Graphics and 3D</a></li><li><a href="guide.html#better">Better prompts</a></li><li><a href="guide.html#keys">Shortcuts</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/Kamleshpaul/genshorts">Source code</a></li><li><a href="https://github.com/Kamleshpaul/genshorts/issues">Report a bug</a></li><li><a href="https://github.com/Kamleshpaul/genshorts/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></div>
       </div>
       <div class="footer__legal">

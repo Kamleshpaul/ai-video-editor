@@ -111,3 +111,12 @@ main > .section.lesson-section { height: auto; min-height: 100svh; }
 @media (max-width: 359px) { .nav:not(.is-open) .nav__actions .btn { display: none; } }
 .style-link video { object-position: 50% 0; }
 @media (max-width: 1100px) { .prompt pre { padding: 68px 22px 22px; } }
+
+/* three reels beside a heading, and three layouts in one card */
+.styles--three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.trio { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; justify-items: center; gap: clamp(10px, 1.6vw, 20px); padding: clamp(16px, 2.4vw, 28px); }
+.trio img { width: auto; height: auto; max-width: 100%; max-height: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 12px; box-shadow: 0 12px 28px -12px rgb(12 14 19 / .35); }
+.keys--list { grid-auto-flow: column; grid-template: repeat(8, auto) / repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.keys--list div { padding: 10px 0; border-top: 1px solid var(--line); }
+.keys--list kbd { min-width: 92px; }
+@media (max-width: 639px) { .keys--list { grid-auto-flow: row; grid-template: none; } }

@@ -39,8 +39,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Add a test for what you changed. For a change people can see, add a screenshot. For something big,
-open an issue first so we can agree on it.
+Add a test for what you changed. For something big, open an issue first so we can agree on it.
+
+For a change people can see, add a picture. The app can draw one without opening a window:
+
+```sh
+cargo run -p genshorts -- --scene editing --snap editing.png --size 1280x814 --theme dark
+```
+
+The names you can use for `--scene` are in `app/src/scenes.rs`. This works only without `--release`.
 
 By contributing you agree that your work is released under the [MIT licence](LICENSE).
 
