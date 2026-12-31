@@ -48,6 +48,10 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         return Err(MediaError::Message(format!("Not a regular file: {}", path.display())));
     }
 
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::probe(path);
+    }
+
     if let Some(msg) = sniff_unsupported_format(path) {
         return Err(MediaError::Message(msg));
     }
@@ -340,6 +344,10 @@ pub fn thumbnails_within(
         return Err(MediaError::Message(format!("File not found: {}", path.display())));
     }
 
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::thumbnails(path, times, max_height, on_image);
+    }
+
     // Still image: decode once upright scaled so height <= max_height, reuse for each requested time.
     if let Some(src) = open_image_source(path)
         && let Some((uw, uh)) = upright_image_dimensions(&src)
@@ -466,6 +474,9 @@ fn thumbnails_av(
 pub fn load_image(path: &Path, max_side: u32) -> Result<ThumbImage> {
     if !path.is_file() {
         return Err(MediaError::Message(format!("File not found: {}", path.display())));
+    }
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::still(path, max_side);
     }
     let src = open_image_source(path)
         .ok_or_else(|| MediaError::Message(format!("Not a readable image: {}", path.display())))?;

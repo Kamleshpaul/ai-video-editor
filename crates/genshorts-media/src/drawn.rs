@@ -1,0 +1,214 @@
+//! Pictures that are kept as instructions rather than pixels, and drawn afresh for each frame.
+//! Both engines and everything that reads files go through here.
+use crate::moving::{Drawing, Moment};
+use crate::solid::{self, Scene};
+use crate::{MediaError, MediaInfo, Result, ThumbImage};
+use genshorts_core::{Asset, AssetKind, Clip, ClipContent, Fit, Frame, Project};
+use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+/// Whether a file is one of these.
+pub fn is_drawn(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) || is_solid(path)
+}
+
+/// Whether a file is a 3D scene.
+pub fn is_solid(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(solid::KIND))
+}
+
+enum Kept {
+    Flat(Drawing),
+    Solid(Scene),
+}
+
+impl Kept {
+    fn size(&self) -> (f64, f64) {
+        match self {
+            Self::Flat(d) => d.size(),
+            Self::Solid(s) => s.size(),
+        }
+    }
+
+    fn settled(&self) -> f64 {
+        match self {
+            Self::Flat(d) => d.settled,
+            Self::Solid(s) => s.settled,
+        }
+    }
+
+    fn moves(&self) -> bool {
+        match self {
+            Self::Flat(d) => d.moves,
+            Self::Solid(s) => s.moves,
+        }
+    }
+
+    fn draw(&self, moment: Moment, side: u32) -> Result<ThumbImage> {
+        match self {
+            Self::Flat(d) => d.draw(moment, side),
+            Self::Solid(s) => s.draw(moment, side),
+        }
+    }
+}
+
+/// The most a drawing measures along its longer side, unless it's asked for larger.
+const USUAL: f64 = 1080.0;
+
+fn read(path: &Path, fonts: &[PathBuf]) -> Result<Kept> {
+    let size = std::fs::metadata(path).map_err(|_| MediaError::Message(format!("File not found: {}", path.display())))?.len();
+    if size > 4 << 20 {
+        return Err(MediaError::Message(format!("{} is too large for a drawing.", path.display())));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| MediaError::Message(format!("{}: {e}", path.display())))?;
+    if is_solid(path) {
+        return Ok(Kept::Solid(Scene::read(&text, path.parent().unwrap_or(Path::new("")), fonts)?));
+    }
+    Ok(Kept::Flat(Drawing::read(&text, fonts)?))
+}
+
+#[derive(PartialEq)]
+struct Key {
+    path: PathBuf,
+    changed: Option<SystemTime>,
+    fonts: Vec<PathBuf>,
+}
+
+type Opened = Option<Arc<Kept>>;
+
+/// Opened once for as long as it is in use. One that can't be read is remembered as well.
+fn open(path: &Path, fonts: &[PathBuf]) -> Opened {
+    static OPEN: Mutex<VecDeque<(Key, Opened)>> = Mutex::new(VecDeque::new());
+    let changed = std::fs::metadata(path).ok()?.modified().ok();
+    {
+        let mut all = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().position(|(k, _)| k.path == path && k.changed == changed && k.fonts == fonts) {
+            let found = all.remove(i)?;
+            let drawing = found.1.clone();
+            all.push_back(found);
+            return drawing;
+        }
+    }
+    let drawing = read(path, fonts).ok().map(Arc::new);
+    let mut all = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    all.push_back((Key { path: path.into(), changed, fonts: fonts.into() }, drawing.clone()));
+    while all.len() > 24 {
+        all.pop_front();
+    }
+    drawing
+}
+
+/// How many pixels long the longer side of `clip`'s picture is on a canvas of this size.
+fn side(asset: &Asset, clip: &Clip, fit: Fit, (w, h): (f64, f64)) -> u32 {
+    let (w, h) = crate::look::window(&clip.transform, w, h);
+    let (aw, ah) = (f64::from(asset.width.max(1)), f64::from(asset.height.max(1)));
+    let k = if fit == Fit::Fill { (w / aw).max(h / ah) } else { (w / aw).min(h / ah) };
+    (aw.max(ah) * k * f64::from(clip.transform.scale)).ceil().clamp(32.0, 3840.0) as u32
+}
+
+/// *Blocking.* What a drawn `clip` shows at `frame` on a canvas of `size` pixels. The same `Arc`
+/// again when nothing in it has changed. None when it isn't one, or can't be drawn.
+pub(crate) fn picture(project: &Project, clip: &Clip, frame: Frame, size: (f64, f64)) -> Option<Arc<ThumbImage>> {
+    static LAST: Mutex<VecDeque<(u64, Arc<ThumbImage>)>> = Mutex::new(VecDeque::new());
+    let ClipContent::Media { asset, fit, .. } = &clip.content else { return None };
+    let asset = project.asset(asset).filter(|a| a.kind == AssetKind::Image && is_drawn(&a.path))?;
+    let drawing = open(&asset.path, &project.style.font_files)?;
+    let side = side(asset, clip, *fit, size);
+    let at = project.source_time(clip, frame)?;
+    // The last frame is where it is gone, not the one after it.
+    let moment = Moment { at, left: Some(project.seconds(clip.end() - 1 - frame).max(0.0)) };
+    let mut hash = DefaultHasher::new();
+    (side, &project.style.font_files).hash(&mut hash);
+    let words = match &*drawing {
+        Kept::Flat(d) => d.at(moment),
+        Kept::Solid(s) => {
+            (&asset.path, std::fs::metadata(&asset.path).and_then(|m| m.modified()).ok(), s.looks(moment)).hash(&mut hash);
+            String::new()
+        }
+    };
+    words.hash(&mut hash);
+    let key = hash.finish();
+    let find = |all: &VecDeque<(u64, Arc<ThumbImage>)>| all.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
+    if let Some(there) = find(&LAST.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Some(there);
+    }
+    let made = Arc::new(match &*drawing {
+        Kept::Flat(d) => d.draw_text(&words, side),
+        Kept::Solid(s) => s.draw(moment, side),
+    }.ok()?);
+    let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    all.push_back((key, made.clone()));
+    let mut held: usize = all.iter().map(|(_, p)| p.rgba.len()).sum();
+    while all.len() > 1 && (held > 48 << 20 || all.len() > 24) {
+        held -= all.pop_front().map_or(0, |(_, p)| p.rgba.len());
+    }
+    Some(made)
+}
+
+/// *Blocking.*
+pub(crate) fn probe(path: &Path) -> Result<MediaInfo> {
+    let (w, h) = read(path, &[])?.size();
+    let k = USUAL / w.max(h);
+    let px = |v: f64| (v * k).round().max(1.0) as u32;
+    Ok(MediaInfo { kind: AssetKind::Image, duration: 0.0, width: px(w), height: px(h), fps: 0.0, has_audio: false })
+}
+
+/// *Blocking.* With everything in place, its longer side `side` pixels.
+pub(crate) fn still(path: &Path, side: u32) -> Result<ThumbImage> {
+    let drawing = read(path, &[])?;
+    drawing.draw(Moment { at: drawing.settled(), left: None }, if side == 0 { USUAL as u32 } else { side })
+}
+
+/// *Blocking.* At each of `times`, at most `max_height` tall.
+pub(crate) fn thumbnails(path: &Path, times: &[f64], max_height: u32, on_image: &mut dyn FnMut(usize, ThumbImage) -> bool) -> Result<()> {
+    let drawing = read(path, &[])?;
+    let (w, h) = drawing.size();
+    let side = (f64::from(max_height) * w.max(h) / h).floor().max(1.0) as u32;
+    for (i, at) in times.iter().enumerate() {
+        if !on_image(i, drawing.draw(Moment { at: *at, left: None }, side)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// A drawing somebody has just made, looked over before it is kept.
+pub struct Checked {
+    pub width: u32,
+    pub height: u32,
+    /// Whether anything in it moves; if not, a plain picture does as well.
+    pub moves: bool,
+    /// Seconds until everything is in place.
+    pub settled: f64,
+    /// It at a few moments on its way there.
+    pub shown: Vec<(f64, ThumbImage)>,
+}
+
+/// *Blocking.* Reads an SVG and draws a few moments of it, or says what is wrong with it.
+pub fn check_drawing(svg: &str, fonts: &[PathBuf]) -> Result<Checked> {
+    looked_over(&Kept::Flat(Drawing::read(svg, fonts)?))
+}
+
+/// *Blocking.* The same for a 3D scene whose pictures are in `folder`.
+pub fn check_scene(json: &str, folder: &Path, fonts: &[PathBuf]) -> Result<Checked> {
+    looked_over(&Kept::Solid(Scene::read(json, folder, fonts)?))
+}
+
+fn looked_over(drawing: &Kept) -> Result<Checked> {
+    let end = drawing.settled().max(if drawing.moves() { 0.5 } else { 0.0 });
+    let times = if drawing.moves() { vec![end * 0.25, end * 0.6, end] } else { vec![end] };
+    let mut shown = Vec::new();
+    for at in times {
+        shown.push((at, drawing.draw(Moment { at, left: None }, 512)?));
+    }
+    if shown.last().is_none_or(|(_, p)| p.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)) {
+        let solid = "Nothing in that scene can be seen. The picture is 10 units on its shorter side, about 0,0.";
+        return Err(MediaError::Message(if matches!(drawing, Kept::Solid(_)) { solid } else { crate::graphic::NOTHING }.into()));
+    }
+    let (w, h) = drawing.size();
+    let k = USUAL / w.max(h);
+    Ok(Checked { width: (w * k).round().max(1.0) as u32, height: (h * k).round().max(1.0) as u32, moves: drawing.moves(), settled: drawing.settled(), shown })
+}

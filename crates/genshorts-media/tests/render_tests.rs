@@ -84,7 +84,7 @@ fn media_clip(id: &str, asset: &str, start: i64, dur: i64, source_in: f64, speed
         transition: None,
         motion: Motion::None,
         color: ColorAdjust::default(),
-        effects: Vec::new(), behind: false, duck: 0.0,
+        effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
     }
 }
 
@@ -216,7 +216,7 @@ fn text_clip_changes_expected_pixels_and_png_decodes() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(), behind: false, duck: 0.0,
+            effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
         },
     );
     let txt_proj = Arc::new(p);
@@ -271,7 +271,7 @@ fn image_only_and_text_only_and_gaps_render_full_duration() {
             transition: None,
             motion: Motion::None,
             color: ColorAdjust::default(),
-            effects: Vec::new(), behind: false, duck: 0.0,
+            effects: Vec::new(), behind: false, duck: 0.0, glide: 0,
         },
     );
     let proj = Arc::new(p);

@@ -9,10 +9,13 @@
 //! called from the UI thread when marked *blocking*.
 
 mod common;
+pub mod drawn;
 pub mod graphic;
 mod look;
 pub mod loudness;
+pub mod moving;
 pub mod pace;
+mod solid;
 pub mod synth;
 
 #[cfg(target_os = "macos")]

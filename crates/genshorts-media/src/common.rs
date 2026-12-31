@@ -159,7 +159,7 @@ pub(crate) struct ActiveTransition {
 /// What goes behind the people in the main video at `frame`: the main track's index, and the
 /// clips. None when there is nothing to put there.
 pub(crate) fn behind_people(project: &Project, frame: Frame) -> Option<(usize, Vec<&Clip>)> {
-    let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video)?;
+    let main = project.main_track()?;
     if project.tracks[main].hidden {
         return None;
     }
@@ -378,6 +378,7 @@ mod tests {
             effects: Vec::new(),
             behind: false,
             duck: 0.0,
+            glide: 0,
         }
     }
 

@@ -248,6 +248,9 @@ fn render_media_clip(
 
     let raw_opt = match asset.kind {
         AssetKind::Video => video_source(&clip.id, asset_id),
+        AssetKind::Image if crate::drawn::is_drawn(&asset.path) => {
+            crate::drawn::picture(project, clip, frame, (wf, hf)).map(|p| image_cache.drawn(&p))
+        }
         AssetKind::Image => image_cache.load(&asset.path),
         AssetKind::Audio => None,
     };
@@ -269,7 +272,8 @@ fn render_media_clip(
     }
 
     // 1. Fit to canvas (also compute content rect for rounded corners).
-    let (fitted, content_rect) = apply_fit(&raw, *fit, wf, hf, project.canvas.background);
+    let t = project.transform_at(clip, frame);
+    let (fitted, content_rect) = apply_fit(&raw, *fit, wf, hf, &t);
 
     // 2. Color adjustment (clip color + project style grade).
     let grade = clip.color.plus(project.style.grade);
@@ -280,8 +284,8 @@ fn render_media_clip(
     };
 
     // 3. Corner radius (fraction of shorter side) applied on the visible media bounds.
-    let masked = if clip.transform.corner_radius > 0.001 {
-        let radius = clip.transform.corner_radius as f64 * wf.min(hf);
+    let masked = if t.corner_radius > 0.001 {
+        let radius = t.corner_radius as f64 * wf.min(hf);
         apply_rounded_rect_mask(&graded, content_rect, radius)
     } else {
         graded
@@ -291,7 +295,6 @@ fn render_media_clip(
     let fps = project.canvas.fps.max(1) as f64;
     let pose = look::motion(clip.motion, frame - clip.start, clip.duration, fps, wf, hf);
     let feel = look::feel(&clip.effects, frame - clip.start, fps, wf, hf);
-    let t = clip.transform;
     let total_scale = (t.scale as f64).max(0.01) * pose.scale * feel.pose.scale;
     // Clockwise degrees in top-down UI -> negative angle in Core Image y-up.
     let rot_rad = -(t.rotation as f64 + pose.turn + feel.pose.turn).to_radians();
@@ -350,20 +353,24 @@ fn normalize_origin(img: &CIImage) -> Retained<CIImage> {
     }
 }
 
-fn apply_fit(img: &CIImage, fit: Fit, wf: f64, hf: f64, _bg: Rgba) -> (Retained<CIImage>, CGRect) {
+/// The media in the window `t` gives it, in the middle of the canvas, and where it can be seen.
+fn apply_fit(img: &CIImage, fit: Fit, wf: f64, hf: f64, t: &genshorts_core::Transform) -> (Retained<CIImage>, CGRect) {
     let ext = unsafe { img.extent() };
     let sw = ext.size.width.max(1.0);
     let sh = ext.size.height.max(1.0);
     let canvas_rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(wf, hf));
 
-    let scale_fill = (wf / sw).max(hf / sh);
-    let scale_fit = (wf / sw).min(hf / sh);
+    let (ww, wh) = look::window(t, wf, hf);
+    let window = CGRect::new(CGPoint::new((wf - ww) * 0.5, (hf - wh) * 0.5), CGSize::new(ww, wh));
+    let scale_fill = (ww / sw).max(wh / sh);
+    let scale_fit = (ww / sw).min(wh / sh);
 
     let place_centered = |src: &CIImage, s: f64| -> (Retained<CIImage>, CGRect) {
         let dw = sw * s;
         let dh = sh * s;
-        let ox = (wf - dw) * 0.5;
-        let oy = (hf - dh) * 0.5;
+        // Core Image counts upwards.
+        let ox = window.origin.x + (ww - dw) * f64::from(t.focus_x);
+        let oy = window.origin.y + (wh - dh) * (1.0 - f64::from(t.focus_y));
         let mat = concat(tx_scale(s, s), tx_translation(ox, oy));
         let placed = unsafe { src.imageByApplyingTransform(mat) };
         (placed, CGRect::new(CGPoint::new(ox, oy), CGSize::new(dw, dh)))
@@ -372,19 +379,21 @@ fn apply_fit(img: &CIImage, fit: Fit, wf: f64, hf: f64, _bg: Rgba) -> (Retained<
     match fit {
         Fit::Fill => {
             let (placed, _) = place_centered(img, scale_fill);
-            (unsafe { placed.imageByCroppingToRect(canvas_rect) }, canvas_rect)
+            (unsafe { placed.imageByCroppingToRect(window) }, window)
         }
         Fit::Fit => {
             let (placed, fg_rect) = place_centered(img, scale_fit);
-            (unsafe { placed.imageByCroppingToRect(canvas_rect) }, fg_rect)
+            (unsafe { placed.imageByCroppingToRect(window) }, fg_rect)
         }
         Fit::BlurFit => {
             let (fg, fg_rect) = place_centered(img, scale_fit);
-            // If foreground already fills the canvas, skip expensive blur.
-            if (fg_rect.size.width - wf).abs() < 2.0 && (fg_rect.size.height - hf).abs() < 2.0 {
-                return (unsafe { fg.imageByCroppingToRect(canvas_rect) }, canvas_rect);
+            // If foreground already fills the window, skip expensive blur.
+            if (fg_rect.size.width - ww).abs() < 2.0 && (fg_rect.size.height - wh).abs() < 2.0 {
+                return (unsafe { fg.imageByCroppingToRect(window) }, window);
             }
-            let (bg_scaled, _) = place_centered(img, scale_fill * 1.06);
+            let s = (wf / sw).max(hf / sh) * 1.06;
+            let mat = concat(tx_scale(s, s), tx_translation((wf - sw * s) * 0.5, (hf - sh * s) * 0.5));
+            let bg_scaled = unsafe { img.imageByApplyingTransform(mat) };
             let bg_clamped = unsafe { bg_scaled.imageByClampingToExtent() };
             let blur_r = (wf.min(hf) / 1080.0 * 44.0).clamp(8.0, 80.0);
             let r_num = ns_f64(blur_r);
@@ -396,8 +405,8 @@ fn apply_fit(img: &CIImage, fit: Fit, wf: f64, hf: f64, _bg: Rgba) -> (Retained<
             let dimmed = apply_filter(&blurred, "CIExposureAdjust", &[("inputEV", &ev)])
                 .unwrap_or(blurred);
             let dimmed = unsafe { dimmed.imageByCroppingToRect(canvas_rect) };
-            let comp = composite_over(&fg, &dimmed, canvas_rect);
-            (comp, canvas_rect)
+            let comp = composite_over(&fg, &dimmed, window);
+            (comp, window)
         }
     }
 }

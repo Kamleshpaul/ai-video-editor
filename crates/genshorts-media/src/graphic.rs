@@ -2,7 +2,7 @@
 use crate::{MediaError, Result};
 use resvg::{tiny_skia, usvg};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A finished drawing.
 pub struct Graphic {
@@ -12,8 +12,49 @@ pub struct Graphic {
 }
 
 /// Longer than any drawing a person would make; more is a mistake.
-const MOST_TEXT: usize = 512 * 1024;
+pub(crate) const MOST_TEXT: usize = 512 * 1024;
 pub const SIDES: std::ops::RangeInclusive<u32> = 16..=3840;
+
+/// What usvg needs to read a drawing. It can't reach files or the internet.
+pub(crate) struct Reading {
+    pub options: usvg::Options,
+    fonts: usvg::FontdbResolver,
+}
+
+impl Reading {
+    pub fn resolvers(&self) -> usvg::Resolvers<'_> {
+        usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) },
+            font: &self.fonts,
+        }
+    }
+}
+
+/// With installed fonts and those in `fonts`.
+pub(crate) fn options_with(fonts: &[PathBuf]) -> Reading {
+    let mine = fonts.to_vec();
+    Reading {
+        options: usvg::Options {
+            font_family: if cfg!(windows) { "Segoe UI" } else { "Helvetica Neue" }.into(),
+            max_depth: 128,
+            ..Default::default()
+        },
+        fonts: usvg::FontdbResolver::new(move || fonts_with(&mine)),
+    }
+}
+
+/// *Blocking.* An SVG as pixels, its longer side `side` of them.
+pub(crate) fn rendered(svg: &str, side: u32, fonts: &[PathBuf]) -> Result<tiny_skia::Pixmap> {
+    let fail = |why: String| MediaError::Message(why);
+    let reading = options_with(fonts);
+    let tree = usvg::Tree::from_str(svg, &reading.options, &reading.resolvers()).map_err(|e| fail(format!("That SVG can't be drawn: {e}")))?;
+    let size = tree.size();
+    let scale = side.clamp(*SIDES.start(), *SIDES.end()) as f32 / size.width().max(size.height());
+    let (width, height) = ((size.width() * scale).round().max(1.0) as u32, (size.height() * scale).round().max(1.0) as u32);
+    let mut picture = tiny_skia::Pixmap::new(width, height).ok_or_else(|| fail("The SVG has no usable size.".into()))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut picture.as_mut());
+    Ok(picture)
+}
 
 /// *Blocking.* Draws an SVG so its longer side is `side` pixels. It can use installed fonts and
 /// those in `fonts`. It can't reach files or the internet.
@@ -22,35 +63,35 @@ pub fn draw_svg(svg: &str, side: u32, fonts: &[PathBuf]) -> Result<Graphic> {
     if svg.len() > MOST_TEXT {
         return Err(fail(format!("The SVG is {} KB; {} KB is the most.", svg.len() / 1024, MOST_TEXT / 1024)));
     }
-    let mine = fonts.to_vec();
-    let fonts = usvg::FontdbResolver::new(move || {
-        let mut all = installed();
-        for font in &mine {
-            // One that is gone is replaced by another, as in titles.
-            let _ = Arc::make_mut(&mut all).load_font_file(font);
-        }
-        all
-    });
-    let resolvers = usvg::Resolvers {
-        image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) },
-        font: &fonts,
-    };
-    let options = usvg::Options {
-        font_family: if cfg!(windows) { "Segoe UI" } else { "Helvetica Neue" }.into(),
-        max_depth: 128,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &options, &resolvers).map_err(|e| fail(format!("That SVG can't be drawn: {e}")))?;
-    let size = tree.size();
-    let scale = side.clamp(*SIDES.start(), *SIDES.end()) as f32 / size.width().max(size.height());
-    let (width, height) = ((size.width() * scale).round().max(1.0) as u32, (size.height() * scale).round().max(1.0) as u32);
-    let mut picture = tiny_skia::Pixmap::new(width, height).ok_or_else(|| fail("The SVG has no usable size.".into()))?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut picture.as_mut());
+    let picture = rendered(svg, side, fonts)?;
     if picture.pixels().iter().all(|p| p.alpha() == 0) {
-        return Err(fail("Nothing in that SVG can be seen. Check its viewBox, and that shapes have a fill or stroke. <image> isn't supported.".into()));
+        return Err(fail(NOTHING.into()));
     }
     let png = picture.encode_png().map_err(|e| fail(e.to_string()))?;
-    Ok(Graphic { png, width, height })
+    Ok(Graphic { png, width: picture.width(), height: picture.height() })
+}
+
+pub(crate) const NOTHING: &str = "Nothing in that SVG can be seen. Check its viewBox, and that shapes have a fill or stroke. <image> isn't supported.";
+
+/// The installed fonts and these. A drawing that moves asks for them on every frame, so the last
+/// answer is kept.
+fn fonts_with(mine: &[PathBuf]) -> Arc<usvg::fontdb::Database> {
+    type Known = Mutex<Option<(Vec<PathBuf>, Arc<usvg::fontdb::Database>)>>;
+    static LAST: Known = Mutex::new(None);
+    if mine.is_empty() {
+        return installed();
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, all)) = last.as_ref().filter(|(of, _)| of == mine) {
+        return all.clone();
+    }
+    let mut all = installed();
+    for font in mine {
+        // One that is gone is replaced by another, as in titles.
+        let _ = Arc::make_mut(&mut all).load_font_file(font);
+    }
+    *last = Some((mine.to_vec(), all.clone()));
+    all
 }
 
 /// Reading every font takes a while, so it is done once.

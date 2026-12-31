@@ -1323,6 +1323,7 @@ mod tests {
             effects: Vec::new(),
             behind: false,
             duck: 0.0,
+            glide: 0,
         };
         if let Some(at) = split_at {
             p.tracks[0].clips.push(make_clip("c1", 0, at, 0.0));

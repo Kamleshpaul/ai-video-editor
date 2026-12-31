@@ -203,7 +203,7 @@ fn media<B: Brush>(b: &mut B, project: &Project, clip: &Clip, frame: Frame, (w, 
     let age = frame - clip.start;
     let pose = look::motion(clip.motion, age, clip.duration, fps, wf, hf);
     let feel = look::feel(&clip.effects, age, fps, wf, hf);
-    let t = clip.transform;
+    let t = project.transform_at(clip, frame);
     let scale = f64::from(t.scale).max(0.01) * pose.scale * feel.pose.scale;
     let turn = f64::from(t.rotation) + pose.turn + feel.pose.turn;
     let (dx, dy) = (f64::from(t.x) * wf + pose.dx + feel.pose.dx, f64::from(t.y) * hf + pose.dy + feel.pose.dy);
@@ -224,13 +224,20 @@ fn media<B: Brush>(b: &mut B, project: &Project, clip: &Clip, frame: Frame, (w, 
     }
     let raw = found.unwrap_or_else(|| missing(w, h));
     let (sw, sh) = (f64::from(raw.width), f64::from(raw.height));
-    let (fill, whole) = ((wf / sw).max(hf / sh), (wf / sw).min(hf / sh));
-    let filling = *fit == Fit::Fill || (*fit == Fit::BlurFit && (sw * whole - wf).abs() < 2.0 && (sh * whole - hf).abs() < 2.0);
+    let (ww, wh) = look::window(&t, wf, hf);
+    let window = Rect { x: ((wf - ww) * 0.5) as f32, y: ((hf - wh) * 0.5) as f32, w: ww as f32, h: wh as f32 };
+    let (fill, whole) = ((ww / sw).max(wh / sh), (ww / sw).min(wh / sh));
+    let filling = *fit == Fit::Fill || (*fit == Fit::BlurFit && (sw * whole - ww).abs() < 2.0 && (sh * whole - wh).abs() < 2.0);
     let s = if filling { fill } else { whole };
-    let shown = Rect { x: ((wf - sw * s) * 0.5) as f32, y: ((hf - sh * s) * 0.5) as f32, w: (sw * s) as f32, h: (sh * s) as f32 };
+    let shown = Rect {
+        x: window.x + ((ww - sw * s) * f64::from(t.focus_x)) as f32,
+        y: window.y + ((wh - sh * s) * f64::from(t.focus_y)) as f32,
+        w: (sw * s) as f32,
+        h: (sh * s) as f32,
+    };
     let behind = (*fit == Fit::BlurFit && !filling).then(|| {
         // The picture filling the canvas, blurred and a little darker, a quarter of its size.
-        let small = b.close_up(&raw, (w.div_ceil(4), h.div_ceil(4)), (4.0 / (fill * 1.06)) as f32);
+        let small = b.close_up(&raw, (w.div_ceil(4), h.div_ceil(4)), (4.0 / ((wf / sw).max(hf / sh) * 1.06)) as f32);
         let soft = b.blurred(&small, (w.min(h) as f64 / 1080.0 * 44.0).clamp(8.0, 80.0) / 4.0);
         let dim = 2f32.powf(-0.35);
         b.times(soft, [dim, dim, dim, 1.0])
@@ -240,7 +247,7 @@ fn media<B: Brush>(b: &mut B, project: &Project, clip: &Clip, frame: Frame, (w, 
         back: Place::about(wf * 0.5, hf * 0.5, scale, turn, dx, dy).back(),
         shown,
         per: (1.0 / s) as f32,
-        edge: if *fit == Fit::Fit { shown } else { Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 } },
+        edge: if *fit == Fit::Fit { shown } else { window },
         radius: if t.corner_radius > 0.001 { t.corner_radius * w.min(h) as f32 } else { 0.0 },
         scale: scale as f32,
         // Effects look at a pixel's neighbours, so with any of them opacity comes last.

@@ -15,7 +15,7 @@ use objc2_core_image::{
     CIColor, CIContext, CIContextOption, CIImage, CIImageOption, CIVector,
     kCIContextCacheIntermediates, kCIContextHighQualityDownsample, kCIContextOutputColorSpace,
     kCIContextUseSoftwareRenderer, kCIContextWorkingColorSpace, kCIImageApplyOrientationProperty,
-    kCIImageToneMapHDRtoSDR,
+    kCIFormatRGBA8, kCIImageToneMapHDRtoSDR,
 };
 use objc2_core_video::{
     CVAttachmentMode, CVBuffer, CVImageBufferCreateColorSpaceFromAttachments, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
@@ -28,14 +28,14 @@ use objc2_core_video::{
     kCVPixelBufferCGBitmapContextCompatibilityKey, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_32BGRA,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::CGImageDestination;
 use genshorts_core::Rgba;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null, null_mut};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 /// Thread-safe wrapper around a reusable Metal-backed `CIContext`.
@@ -504,11 +504,25 @@ pub(crate) fn image_from_cg_image(cg: &CGImage) -> Retained<CIImage> {
     unsafe { CIImage::imageWithCGImage(cg) }
 }
 
+/// sRGB pixels whose colours are already multiplied by their alpha.
+fn image_from_premultiplied(picture: &ThumbImage) -> Retained<CIImage> {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    // SAFETY: `kCGColorSpaceSRGB` is a constant string.
+    let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
+    let data = NSData::with_bytes(&picture.rgba[..(w * h * 4).min(picture.rgba.len())]);
+    // SAFETY: `data` holds `h` rows of `w * 4` bytes, which Core Image keeps for itself.
+    unsafe {
+        CIImage::imageWithBitmapData_bytesPerRow_size_format_colorSpace(&data, w * 4, CGSize::new(w as f64, h as f64), kCIFormatRGBA8, srgb.as_deref())
+    }
+}
+
 /// Bounded LRU cache for loaded still images (`AssetKind::Image`).
 pub(crate) struct StillImageCache {
     max_entries: usize,
     entries: HashMap<(PathBuf, Option<SystemTime>), SendCIImage>,
     order: VecDeque<(PathBuf, Option<SystemTime>)>,
+    /// Drawings as they last were, with the pixels they were made from.
+    drawn: VecDeque<(Arc<ThumbImage>, SendCIImage)>,
 }
 
 impl Default for StillImageCache {
@@ -519,7 +533,7 @@ impl Default for StillImageCache {
 
 impl StillImageCache {
     pub fn new(max_entries: usize) -> Self {
-        Self { max_entries, entries: HashMap::new(), order: VecDeque::new() }
+        Self { max_entries, entries: HashMap::new(), order: VecDeque::new(), drawn: VecDeque::new() }
     }
 
     pub fn load(&mut self, path: &Path) -> Option<Retained<CIImage>> {
@@ -531,6 +545,19 @@ impl StillImageCache {
         let img = load_still_ci_image(path)?;
         self.insert(key, SendCIImage(img.clone()));
         Some(img)
+    }
+
+    /// The same image again for the same pixels, so they go to the graphics card once.
+    pub fn drawn(&mut self, picture: &Arc<ThumbImage>) -> Retained<CIImage> {
+        if let Some((_, img)) = self.drawn.iter().find(|(p, _)| Arc::ptr_eq(p, picture)) {
+            return img.0.clone();
+        }
+        let img = image_from_premultiplied(picture);
+        self.drawn.push_back((picture.clone(), SendCIImage(img.clone())));
+        while self.drawn.len() > 8 {
+            self.drawn.pop_front();
+        }
+        img
     }
 
     fn insert(&mut self, key: (PathBuf, Option<SystemTime>), val: SendCIImage) {

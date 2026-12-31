@@ -135,7 +135,7 @@ type Group<'a> = (Part, Id, Vec<(&'a Clip, bool)>);
 /// and the sound of shots laid over the main video, are left alone.
 pub fn level(project: &Project, want: Levels) -> Result<(Vec<EditCommand>, Vec<Measured>)> {
     let spoken: HashSet<Id> = timeline_words(project).into_iter().map(|w| w.clip).collect();
-    let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video);
+    let main = project.main_track();
     let anyone = project.tracks.iter().flat_map(|t| &t.clips).any(|c| spoken.contains(&c.id) && c.duck == 0.0);
     // Longer than any sound effect: 8 seconds, or half of a very short video.
     let long = ((8.0 * f64::from(project.canvas.fps)) as i64).min((project.duration() + 1) / 2).max(1);
@@ -188,6 +188,7 @@ pub fn level(project: &Project, want: Levels) -> Result<(Vec<EditCommand>, Vec<M
                     clip: clip.id.clone(),
                     volume: Some(volume),
                     duck: Some(duck),
+                    glide: None,
                     fade_in: None,
                     fade_out: None,
                     transform: None,

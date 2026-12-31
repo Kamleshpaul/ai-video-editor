@@ -18,6 +18,11 @@ impl Pose {
     const STILL: Self = Self { scale: 1.0, dx: 0.0, dy: 0.0, turn: 0.0, alpha: 1.0 };
 }
 
+/// How many pixels wide and high the window is that a clip is seen through.
+pub(crate) fn window(t: &genshorts_core::Transform, w: f64, h: f64) -> (f64, f64) {
+    (w * f64::from(t.width.clamp(0.02, 1.0)), h * f64::from(t.height.clamp(0.02, 1.0)))
+}
+
 pub(crate) fn motion(motion: Motion, age: Frame, duration: Frame, fps: f64, w: f64, h: f64) -> Pose {
     let denom = (duration - 1).max(1) as f64;
     let age = age.max(0) as f64;

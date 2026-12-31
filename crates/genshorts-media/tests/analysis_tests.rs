@@ -290,6 +290,7 @@ fn pace_finds_the_cuts_and_nothing_else() {
             motion: Some(Motion::ZoomIn), color: None, text: None, style: None,
             behind: None,
             duck: None,
+            glide: None,
         }]).unwrap();
     }
     let video = dir.join("cut.mp4");

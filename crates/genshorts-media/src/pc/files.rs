@@ -24,6 +24,9 @@ fn is_still(path: &Path) -> bool {
 /// *Blocking.*
 pub fn probe(path: &Path) -> Result<MediaInfo> {
     is_file(path)?;
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::probe(path);
+    }
     if is_still(path) {
         let (width, height) = match still_size(path) {
             Some(size) => size,
@@ -76,6 +79,9 @@ fn open_still(path: &Path) -> Result<DynamicImage> {
 /// *Blocking.* A still, upright, its longest side at most `max_side`.
 pub fn load_image(path: &Path, max_side: u32) -> Result<ThumbImage> {
     is_file(path)?;
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::still(path, max_side);
+    }
     let img = open_still(path)?;
     let longest = img.width().max(img.height());
     let img = if longest > max_side.max(1) { img.resize(max_side.max(1), max_side.max(1), FilterType::Triangle) } else { img };
@@ -105,6 +111,9 @@ pub fn thumbnails(path: &Path, times: &[f64], max_height: u32, on_image: &mut dy
         return Err(MediaError::Message("max_height must be greater than 0".into()));
     }
     is_file(path)?;
+    if crate::drawn::is_drawn(path) {
+        return crate::drawn::thumbnails(path, times, max_height, on_image);
+    }
     let small = |img: ThumbImage| -> Option<ThumbImage> {
         if img.height <= max_height {
             return Some(img);

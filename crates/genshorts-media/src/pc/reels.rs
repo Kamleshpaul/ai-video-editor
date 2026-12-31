@@ -78,7 +78,8 @@ impl Reels {
     /// How many times smaller than the file the picture may be and still look sharp.
     fn shrink(&self, asset: &Asset, clip: &Clip, fit: Fit) -> usize {
         let (w, h) = (f64::from(asset.width.max(1)), f64::from(asset.height.max(1)));
-        let (sx, sy) = (f64::from(self.size.0) / w, f64::from(self.size.1) / h);
+        let (ww, wh) = crate::look::window(&clip.transform, f64::from(self.size.0), f64::from(self.size.1));
+        let (sx, sy) = (ww / w, wh / h);
         let shown = if fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) } * f64::from(clip.transform.scale);
         if shown <= 0.26 { 4 } else if shown <= 0.52 { 2 } else { 1 }
     }
@@ -145,6 +146,9 @@ impl Pictures for Reels {
         let ClipContent::Media { asset, fit, .. } = &clip.content else { return None };
         let asset = project.asset(asset)?;
         if asset.kind == AssetKind::Image {
+            if crate::drawn::is_drawn(&asset.path) {
+                return crate::drawn::picture(project, clip, frame, (f64::from(self.size.0), f64::from(self.size.1)));
+            }
             let shrink = self.shrink(asset, clip, *fit);
             return self.still(&asset.path, shrink);
         }

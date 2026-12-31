@@ -1352,6 +1352,7 @@ mod tests {
             effects: Vec::new(),
             behind: false,
             duck: 0.0,
+            glide: 0,
         }
     }
 

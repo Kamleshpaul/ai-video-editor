@@ -1,4 +1,5 @@
 //! Draws the same projects with this engine and with the Mac's, and compares.
+use genshorts_core::Layout;
 use super::draw::{Brush, Painter};
 use super::export::{Format, Sink};
 use super::sound::{Mixer, Stereo, stretch};
@@ -129,12 +130,40 @@ fn placing_matches_the_mac() {
     let t = &mut clip.transform;
     (t.x, t.y, t.scale, t.rotation, t.opacity, t.corner_radius) = (0.1, -0.12, 0.55, 14.0, 0.8, 0.12);
     cases.push(("card".into(), p, 5));
+    for (name, fit, layout) in [("half", Fit::Fill, Layout::Top), ("corner", Fit::Fill, Layout::BottomRight), ("framed blur", Fit::BlurFit, Layout::Framed), ("side whole", Fit::Fit, Layout::Left)] {
+        let mut p = project();
+        let canvas = p.canvas;
+        let clip = &mut clips(&mut p)[0];
+        clip.transform = layout.place(&canvas, layout.usual_size(&canvas), (0.2, 0.8), clip.transform);
+        if let ClipContent::Media { fit: f, .. } = &mut clip.content {
+            *f = fit;
+        }
+        cases.push((name.into(), p, 5));
+    }
+    // On its way from one place to the next.
+    let mut p = project();
+    let canvas = p.canvas;
+    let clip = &mut clips(&mut p)[1];
+    clip.transform = Layout::TopLeft.place(&canvas, 0.4, (0.5, 0.5), clip.transform);
+    clip.glide = 12;
+    let start = clip.start;
+    cases.push(("gliding".into(), p, start + 5));
+    // A drawing half way through its movement.
+    let mut p = project();
+    let path = std::env::temp_dir().join(format!("genshorts-placing-{}.svg", std::process::id()));
+    std::fs::write(&path, r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" rx="40" fill="#224488"/><rect data-in="grow-x 0 1" x="40" y="150" width="320" height="100" fill="#ffcc00"/><circle data-in="pop 0 0.6" cx="200" cy="80" r="40" fill="#ffffff" opacity="0.7"/></svg>"##).unwrap();
+    p.assets.push(Asset { id: "drawn".into(), kind: AssetKind::Image, path: path.clone(), width: 400, height: 400, ..p.assets[0].clone() });
+    if let ClipContent::Media { asset, source_in, .. } = &mut clips(&mut p)[0].content {
+        (*asset, *source_in) = ("drawn".into(), 0.0);
+    }
+    cases.push(("drawing".into(), p, 7));
     for motion in [Motion::ZoomIn, Motion::PanLeft, Motion::PunchIn, Motion::PopIn, Motion::SlideInUp, Motion::Float] {
         let mut p = project();
         clips(&mut p)[0].motion = motion;
         cases.push((format!("{motion:?}"), p, 4));
     }
     compare("placing", cases, 1.5);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -222,6 +251,7 @@ fn sound_transition_window_respects_short_clips() {
         effects: Vec::new(),
         behind: false,
         duck: 0.0,
+        glide: 0,
     };
     v1.clips.push(mk("c1", "a_snd", 0, 30, None));
     v1.clips.push(mk("c2", "b_snd", 30, 10, Some(Transition { kind: TransitionKind::Crossfade, frames: 20 })));
@@ -551,7 +581,7 @@ fn levelled_sound_is_as_loud_as_asked_and_ducks_for_speech() {
     p.style.music_volume = 0.25;
     let mut h = History::new(p);
     let add = |asset: &str, track: &str| EditCommand::AddClip { asset: asset.into(), track: Some(track.into()), at: Some(0), source_in: 0.0, source_out: None, fit: None };
-    let made = h.apply("sound", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: None }, add("talk", "a1")]).unwrap();
+    let made = h.apply("sound", &[EditCommand::AddTrack { kind: TrackKind::Audio, name: None, below: false }, add("talk", "a1")]).unwrap();
     let (track, talk) = (made[0].created[0].clone(), made[1].created[0].clone());
     let song = h.apply("song", &[add("song", &track)]).unwrap()[0].created[0].clone();
 
@@ -593,7 +623,7 @@ fn a_drawing_lies_over_the_shot_as_on_the_mac() {
     let mut p = project();
     p.assets.push(asset("card", path, g.width, g.height));
     let mut h = History::new(p);
-    let over = h.apply("track", &[EditCommand::AddTrack { kind: TrackKind::Video, name: None }]).unwrap()[0].created[0].clone();
+    let over = h.apply("track", &[EditCommand::AddTrack { kind: TrackKind::Video, name: None, below: false }]).unwrap()[0].created[0].clone();
     h.apply("card", &[EditCommand::AddClip { asset: "card".into(), track: Some(over.clone()), at: Some(0), source_in: 0.0, source_out: Some(1.0), fit: Some(Fit::Fit) }]).unwrap();
     let mut p = (**h.project()).clone();
     let bare = { let mut p = p.clone(); p.tracks.iter_mut().filter(|t| t.id == over).for_each(|t| t.hidden = true); p };
