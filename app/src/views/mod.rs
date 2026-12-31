@@ -58,7 +58,7 @@ fn ask_first(
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.settings.theme.is_dark(cx.system_dark());
     let t = GenshortsTokens::for_scheme(dark);
     let chrome = cx.chrome_insets();
 

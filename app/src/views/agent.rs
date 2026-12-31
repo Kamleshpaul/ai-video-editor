@@ -90,7 +90,7 @@ pub fn view(
     } else {
         for msg in &s.messages {
             let newest = s.undoable_message() == Some(msg.id);
-            thread = thread.child(memo(format!("msg-{}", msg.id), (msg, newest), || message_row(msg, newest, k, t)));
+            thread = thread.child(memo(format!("msg-{}", msg.id), (msg, newest, t.dark), || message_row(msg, newest, k, t)));
         }
         if let Some(edits) = s.undoable_turn() {
             thread = thread.child(

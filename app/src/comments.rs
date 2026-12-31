@@ -207,7 +207,11 @@ impl AppState {
             asked.push_str(&format!("\n- **{}** {}", format_tc(at, p.canvas.fps), comment.text));
             let mut detail = format!("{} at frame {at} ({:.2} s)", comment.id, p.seconds(at));
             if let Some(area) = &comment.area {
-                detail.push_str(&format!(", about the area {} with the clips {}", plain(area), clips_under(p, at, area).join(", ")));
+                detail.push_str(&format!(", about the area {}", plain(area)));
+                let under = clips_under(p, at, area);
+                if !under.is_empty() {
+                    detail.push_str(&format!(" with the clips {}", under.join(", ")));
+                }
             }
             details.push(detail);
         }

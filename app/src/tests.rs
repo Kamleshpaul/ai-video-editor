@@ -2546,3 +2546,73 @@ fn the_ai_is_asked_what_it_learned_unless_it_is_busy() {
     assert_eq!(s.messages[0].text, "Remember how I like my videos.");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_window_is_light_or_dark_as_chosen() {
+    use crate::theme::Theme;
+    let mut rt = test_runtime(scenes::scene_editing);
+    rt.set_system_dark(true);
+    rt.frame(0.016);
+    // The window itself, and a name in the timeline, which is kept between frames.
+    let colours = |rt: &Runtime<AppState>| {
+        let all = rt.elements();
+        let root = all.iter().find(|e| e.key.as_deref() == Some("genshorts-root")).unwrap().fill;
+        (format!("{root:?}"), format!("{:?}", all.iter().find(|e| e.text.as_deref() == Some("Overlay")).unwrap().text_color))
+    };
+    let choose = |rt: &mut Runtime<AppState>, theme: Theme| {
+        rt.click("theme-trigger");
+        rt.frame(0.016);
+        rt.click(&format!("theme-{theme:?}"));
+        // Colours take a moment to change.
+        for _ in 0..90 {
+            rt.frame(0.016);
+        }
+        assert!(rt.state.settings.theme == theme && !rt.state.theme_menu_open);
+        colours(rt)
+    };
+    let dark = colours(&rt);
+    let light = choose(&mut rt, Theme::Light);
+    assert!(light.0 != dark.0 && light.1 != dark.1, "{light:?} {dark:?}");
+    rt.set_system_dark(false);
+    rt.frame(0.016);
+    assert_eq!(choose(&mut rt, Theme::Dark), dark, "whatever the computer is set to");
+    assert_eq!(choose(&mut rt, Theme::System), light);
+    // Kept, and settings from before there was a choice still open.
+    let kept: crate::ai::Settings = serde_json::from_str(r#"{"welcomed":true,"theme":"dark"}"#).unwrap();
+    let before: crate::ai::Settings = serde_json::from_str(r#"{"welcomed":true}"#).unwrap();
+    assert_eq!((kept.theme, before.theme), (Theme::Dark, Theme::System));
+}
+
+#[test]
+fn a_card_can_be_resized_without_touching_the_next_clip() {
+    use genshorts_core::Layout;
+    let mut rt = test_runtime(scenes::scene_clip_selected);
+    let clips = |s: &AppState| s.history.project().track("v1").unwrap().clips.clone();
+    let first = clips(&rt.state)[0].clone();
+    let layout = EditCommand::SetLayout {
+        layout: Layout::TopLeft, from: Some(first.start), to: Some(first.end()), track: None, size: None, focus_x: None, focus_y: None, glide: Some(0),
+    };
+    rt.state.apply_edit("Card", &[layout]).unwrap();
+    rt.state.select_clip(first.id, false);
+    rt.frame(0.016);
+    let before = clips(&rt.state);
+    let slider = |rt: &Runtime<AppState>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("clip-size")).unwrap().rect;
+    let mut down = rune::WheelEvent::new(0.0, -200.0);
+    (down.x, down.y) = (slider(&rt)[0] + 60.0, 300.0);
+    rt.wheel_event(down);
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    let [x, y, w, h] = slider(&rt);
+    rt.pointer_down(x + w * 0.5, y + h / 2.0);
+    rt.frame(0.016);
+    rt.pointer_move(x + w * 0.9, y + h / 2.0);
+    rt.frame(0.016);
+    rt.pointer_up(x + w * 0.9, y + h / 2.0);
+    rt.frame(0.016);
+    let after = clips(&rt.state);
+    let canvas = rt.state.history.project().canvas;
+    assert!(after[0].transform.width > before[0].transform.width + 0.05, "{:?}", after[0].transform);
+    assert_eq!(Layout::of(&canvas, &after[0].transform), Some(Layout::TopLeft));
+    assert_eq!((after[0].glide, &after[1]), (before[0].glide, &before[1]));
+}

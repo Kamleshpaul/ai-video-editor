@@ -41,6 +41,8 @@ fn main() {
         Ok(LaunchMode::Done) => {}
         Ok(LaunchMode::Gui { open_paths }) => {
             let initial = AppState::new(open_paths);
+            // The window has its colours from its first moment.
+            let theme = jobs::load_settings().theme;
             let spec = AppSpec::without_init("Genshorts", (1360.0, 860.0), views::view);
             let spec = AppSpec {
                 min_size: Some((1000.0, 640.0)),
@@ -51,6 +53,7 @@ fn main() {
             };
             App::new(spec)
                 .with_state(initial)
+                .color_scheme(theme.scheme())
                 .titlebar(Titlebar::new(views::titlebar::TITLEBAR_H).traffic_lights(14.0, 14.0))
                 .on_key_capture(keys::handle_key_capture)
                 .on_open_files(|s: &mut AppState, paths, _| {

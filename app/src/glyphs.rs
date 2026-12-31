@@ -2,6 +2,7 @@
 //! the sliders. They sit beside the words, so a choice can be found by eye.
 
 use crate::state::AspectPreset;
+use crate::theme::Theme;
 use genshorts_core::{EffectKind, Layout, Motion, TransitionKind};
 use rune::Icon;
 
@@ -100,6 +101,7 @@ glyphs! {
     AREA "area" r#"<rect x="1.8" y="2.4" width="12.4" height="9.4" rx="1.4" stroke-dasharray="2 1.9"/><path d="M8 7L9.7 14L11 11.3L13.8 10.4Z" fill="currentColor"/>"#
     CROP "crop" r#"<path d="M4.4 1.6V11.6H14.4M1.6 4.4H11.6V14.4"/>"#
     GLOBE "globe" r#"<circle cx="8" cy="8" r="5.6"/><ellipse cx="8" cy="8" rx="2.5" ry="5.6"/><path d="M2.4 8H13.6"/>"#
+    MOON "moon" r#"<path d="M13.2 9.7A5.6 5.6 0 1 1 6.3 2.8A4.6 4.6 0 0 0 13.2 9.7Z"/>"#
     COMPUTER "computer" r#"<rect x="3" y="3.4" width="10" height="6.8" rx="1.2"/><path d="M1.6 12.6H14.4"/>"#
     MIC "mic" r#"<rect x="5.9" y="1.8" width="4.2" height="7.4" rx="2.1"/><path d="M3.4 7.6A4.6 4.6 0 0 0 12.6 7.6M8 12.2V14.2"/>"#
     NEW_CHAT "new-chat" r#"<path d="M8.6 2.8H5A2.2 2.2 0 0 0 2.8 5V11A2.2 2.2 0 0 0 5 13.2H11A2.2 2.2 0 0 0 13.2 11V7.4M6.6 9.4L7 7.6L11.9 2.7A1 1 0 0 1 13.3 4.1L8.4 9Z"/>"#
@@ -185,6 +187,14 @@ pub fn shape(aspect: AspectPreset) -> &'static Icon {
         AspectPreset::Square1x1 => &SQUARE,
         AspectPreset::Portrait4x5 => &PORTRAIT,
         AspectPreset::Landscape16x9 => &WIDE,
+    }
+}
+
+pub fn theme(theme: Theme) -> &'static Icon {
+    match theme {
+        Theme::System => &COMPUTER,
+        Theme::Light => &SUN,
+        Theme::Dark => &MOON,
     }
 }
 

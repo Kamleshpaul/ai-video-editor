@@ -115,7 +115,7 @@ fn media_strip(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         }
     }
     let version = hasher.finish();
-    memo("media-strip", version, || media_strip_inner(s, k, t))
+    memo("media-strip", (version, t.dark), || media_strip_inner(s, k, t))
 }
 
 fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
@@ -536,7 +536,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: GenshortsTokens, lanes_w: f32, body_h
         track.locked.hash(&mut hdr_hash);
     }
     p.captions.enabled.hash(&mut hdr_hash);
-    let headers = memo("tl-headers", hdr_hash.finish(), || {
+    let headers = memo("tl-headers", (hdr_hash.finish(), t.dark), || {
         let mut headers = col()
             .key("tl-headers")
             .w(HEADER_W)
@@ -597,7 +597,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: GenshortsTokens, lanes_w: f32, body_h
             comment.id.hash(&mut ruler_hash);
         }
     }
-    let ruler = memo("tl-ruler", ruler_hash.finish(), || {
+    let ruler = memo("tl-ruler", (ruler_hash.finish(), t.dark), || {
         let ticks = compute_ruler_ticks(f64::from(from) / ppf, ppf, ruler_to - from, fps);
         let mut ruler = el()
             .key("tl-ruler")
@@ -961,7 +961,7 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTo
     visible_count.hash(&mut hasher);
     let version = hasher.finish();
 
-    memo(format!("lane-{}", track.id), version, || {
+    memo(format!("lane-{}", track.id), (version, t.dark), || {
         track_lane_inner(s, track, lane_w, h, lane_fill, lane_border, in_view, kept, is_selected, t)
     })
 }
@@ -1515,7 +1515,7 @@ fn captions_lane(s: &AppState, lane_w: f32, t: GenshortsTokens) -> El {
             }
         }
     }
-    memo("lane-captions", hasher.finish(), || {
+    memo("lane-captions", (hasher.finish(), t.dark), || {
         let mut lane = el()
             .key("lane-captions")
             .w(lane_w)

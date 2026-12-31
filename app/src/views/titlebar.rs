@@ -4,7 +4,7 @@
 use crate::glyphs;
 use crate::projects::{RENAME_KEY, Screen};
 use crate::state::{AppState, AspectPreset};
-use crate::theme::{GenshortsTokens, icons};
+use crate::theme::{GenshortsTokens, Theme, icons};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 use genshorts_core::EditCommand;
@@ -23,6 +23,7 @@ pub fn view(
     let traffic_pad = if insets.leading > 1.0 { insets.leading + 8.0 } else if cfg!(windows) { 12.0 } else { 78.0 };
     let trailing_pad = insets.trailing + 12.0;
 
+    let theme_btn = theme_button(s, k, t, overlays);
     if s.screen != Screen::Editor {
         return row()
             .key("titlebar")
@@ -30,12 +31,15 @@ pub fn view(
             .w_full()
             .h(TITLEBAR_H)
             .pl(traffic_pad)
+            .pr(trailing_pad)
             .center_y()
             .fill(t.surface_chrome)
             .window_drag()
             .gap(6.0)
             .child(icon(&icons::LOGO, 15.0).color(t.text_primary))
-            .child(text("Genshorts").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary));
+            .child(text("Genshorts").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary))
+            .child(el().grow(1.0))
+            .child(theme_btn);
     }
 
     let proj = s.history.project();
@@ -84,28 +88,13 @@ pub fn view(
         .on_press(|st: &mut AppState| {
             st.recent_menu_open = !st.recent_menu_open;
             st.aspect_menu_open = false;
+            st.theme_menu_open = false;
         })
         .build(k)
         .key("recent-projects-trigger");
 
     if s.recent_menu_open {
-        let mut menu = col()
-            .key("recent-projects-menu")
-            .w(240.0)
-            .py(4.0)
-            .px(4.0)
-            .gap(2.0)
-            .radius(8.0)
-            .fill(k.c.layer_02)
-            .border(1.0, t.border_strong)
-            .box_shadow(rune::Shadow {
-                x: 0.0,
-                y: 8.0,
-                blur: 24.0,
-                spread: 0.0,
-                color: Color::srgba(0x0000004d),
-                inset: false,
-            })
+        let mut menu = menu("recent-projects-menu", 240.0, k, t)
             .child(menu_row(&icons::HOME, "All projects", "", k, t, |st, _| {
                 st.recent_menu_open = false;
                 st.go_home();
@@ -238,6 +227,7 @@ pub fn view(
         .on_press(|st: &mut AppState| {
             st.aspect_menu_open = !st.aspect_menu_open;
             st.recent_menu_open = false;
+            st.theme_menu_open = false;
         })
         .child(icon(glyphs::shape(current_aspect), 13.0).color(t.text_secondary))
         .child(
@@ -248,23 +238,7 @@ pub fn view(
         .child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.text_muted));
 
     if s.aspect_menu_open {
-        let mut menu = col()
-            .key("aspect-menu")
-            .w(176.0)
-            .py(4.0)
-            .px(4.0)
-            .gap(2.0)
-            .radius(8.0)
-            .fill(k.c.layer_02)
-            .border(1.0, t.border_strong)
-            .box_shadow(rune::Shadow {
-                x: 0.0,
-                y: 8.0,
-                blur: 24.0,
-                spread: 0.0,
-                color: Color::srgba(0x0000004d),
-                inset: false,
-            });
+        let mut menu = menu("aspect-menu", 176.0, k, t);
         for preset in AspectPreset::ALL {
             let active = preset == current_aspect;
             let (w, h) = preset.size();
@@ -353,6 +327,7 @@ pub fn view(
     }
     let right = right
         .child(aspect_btn)
+        .child(theme_btn)
         .child(inspector_btn)
         .child(export_btn);
 
@@ -370,6 +345,42 @@ pub fn view(
         .child(left)
         .child(center)
         .child(right)
+}
+
+/// Light, dark or as the computer is, behind a picture of how it is now.
+fn theme_button(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> El {
+    if s.theme_menu_open {
+        let mut menu = menu("theme-menu", 180.0, k, t);
+        for (theme, label) in Theme::ALL {
+            let row = menu_row(glyphs::theme(theme), label, "", k, t, move |st, tx| st.choose_theme(theme, tx));
+            menu = menu.child(row.key(format!("theme-{theme:?}")).fill(if theme == s.settings.theme { t.accent_soft } else { Color::TRANSPARENT }));
+        }
+        let behind = el().key("theme-backdrop").absolute(0.0, 0.0).w_full().h_full();
+        overlays.push(behind.on_press(|st: &mut AppState| st.theme_menu_open = false));
+        overlays.push(menu.anchored("theme-trigger", Side::Bottom, Align::End, 6.0));
+    }
+    IconButton::new(if t.dark { &glyphs::MOON } else { &glyphs::SUN })
+        .label("Light or dark")
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|st: &mut AppState| {
+            st.theme_menu_open = !st.theme_menu_open;
+            st.recent_menu_open = false;
+            st.aspect_menu_open = false;
+        })
+        .build(k)
+        .key("theme-trigger")
+}
+
+fn menu(key: &'static str, w: f32, k: &Kit, t: GenshortsTokens) -> El {
+    col().key(key).w(w).py(4.0).px(4.0).gap(2.0).radius(8.0).fill(k.c.layer_02).border(1.0, t.border_strong).box_shadow(rune::Shadow {
+        x: 0.0,
+        y: 8.0,
+        blur: 24.0,
+        spread: 0.0,
+        color: Color::srgba(0x0000004d),
+        inset: false,
+    })
 }
 
 fn menu_row(

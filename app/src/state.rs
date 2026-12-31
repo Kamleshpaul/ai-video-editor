@@ -9,7 +9,7 @@ use crate::jobs::{
     self, JobBridge, JobEvent, JobSender, Zone, thumb_to_pixels,
 };
 use crate::surface;
-use crate::theme::genshorts_theme;
+use crate::theme::{Theme, genshorts_theme};
 use crate::toolhost::{self, GenshortsToolHost};
 use rune::{NativeSurface, Pixels, TextEdit, Tx, Waker};
 use rune_kit::KitTheme;
@@ -450,6 +450,7 @@ pub struct AppState {
 
     // Titlebar controls
     pub aspect_menu_open: bool,
+    pub theme_menu_open: bool,
     pub recent_menu_open: bool,
     pub renaming_project: bool,
     pub rename_edit: TextEdit,
@@ -521,7 +522,7 @@ impl AppState {
         let project = Project::default();
         let name = project.name.clone();
         Self {
-            theme: genshorts_theme(),
+            theme: genshorts_theme(Theme::System),
             history: History::new(project),
             project_path: None,
             recent_projects: Vec::new(),
@@ -586,6 +587,7 @@ impl AppState {
             missing: Default::default(),
 
             aspect_menu_open: false,
+            theme_menu_open: false,
             recent_menu_open: false,
             renaming_project: false,
             rename_edit: TextEdit::new(&name),
@@ -674,6 +676,7 @@ impl AppState {
 
         // Background discovery: agents + fonts.
         self.settings = jobs::load_settings();
+        self.theme = genshorts_theme(self.settings.theme);
         self.keep_settings = !self.open_empty_window;
         self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
@@ -1129,6 +1132,7 @@ impl AppState {
         self.word_edit_target = None;
         self.context_menu = None;
         self.aspect_menu_open = false;
+        self.theme_menu_open = false;
         self.recent_menu_open = false;
         self.agent_picker_open = false;
         self.font_picker_open = false;

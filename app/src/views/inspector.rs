@@ -522,20 +522,21 @@ const LAYOUTS: [(&str, Layout); 10] = [
 /// Where the clip sits on the canvas, and which part of it is seen there.
 fn layout_section(p: &Project, clip: &Clip, track: Option<String>, k: &Kit, t: GenshortsTokens) -> El {
     let (from, to, now) = (clip.start, clip.end(), clip.transform);
-    let place = move |st: &mut AppState, layout: Layout, size: Option<f32>, glide: Option<i64>| {
-        let edit = EditCommand::SetLayout { layout, from: Some(from), to: Some(to), track: track.clone(), size, focus_x: None, focus_y: None, glide };
+    let canvas = p.canvas;
+    let here = Layout::of(&canvas, &now);
+    let mut part = section(&glyphs::FRAMED, "Layout", t).child(chips("clip-layout", &LAYOUTS, glyphs::layout, |l| here == Some(l), k, t, move |st, layout| {
+        let edit = EditCommand::SetLayout { layout, from: Some(from), to: Some(to), track: track.clone(), size: None, focus_x: None, focus_y: None, glide: None };
         if let Err(why) = st.apply_edit("Change layout", &[edit]) {
             st.push_toast(why, true);
         }
-    };
-    let here = Layout::of(&p.canvas, &now);
-    let pick = place.clone();
-    let mut part = section(&glyphs::FRAMED, "Layout", t).child(chips("clip-layout", &LAYOUTS, glyphs::layout, |l| here == Some(l), k, t, move |st, l| pick(st, l, None, None)));
+    }));
     if let Some(l) = here.filter(|l| *l != Layout::Full) {
         let size = if matches!(l, Layout::Top | Layout::Bottom) { now.height } else { now.width };
-        let ((least, most), glide) = (l.sizes(), clip.glide);
+        let ((least, most), id) = (l.sizes(), clip.id.clone());
         part = part.child(slider_row(&glyphs::SIZE, "Size", size, least, most, format!("{:.0}%", size * 100.0), "clip-size", k, t, move |st, v| {
-            place(st, l, Some(v), Some(glide));
+            // The clip after it keeps the way it gets to its own place.
+            let next = Transform { corner_radius: now.corner_radius, ..l.place(&canvas, v, (now.focus_x, now.focus_y), now) };
+            let _ = st.apply_edit("Change size", &[change(id.clone(), Some(next), None, None)]);
         }));
     }
     for (mark, label, key, value, across) in [

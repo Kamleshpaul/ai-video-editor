@@ -144,12 +144,14 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         if s.context_menu.is_some()
             || s.aspect_menu_open
+            || s.theme_menu_open
             || s.recent_menu_open
             || s.agent_picker_open
             || s.font_picker_open
         {
             s.context_menu = None;
             s.aspect_menu_open = false;
+            s.theme_menu_open = false;
             s.recent_menu_open = false;
             s.agent_picker_open = false;
             s.font_picker_open = false;

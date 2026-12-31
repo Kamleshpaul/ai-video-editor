@@ -1,10 +1,54 @@
 //! Visual theme ("T3 Code for video"): calm, dense, near-monochrome surfaces, 1 px hairlines,
 //! one restrained accent, 13 pt UI typography, 8 pt spacing rhythm, crisp stroke vector icons.
 
-use rune::{Color, Icon, TextStyle};
+use crate::state::AppState;
+use rune::{Color, ColorScheme, Icon, TextStyle, Tx};
 use rune_kit::{
-    ControlSize, Kit, KitEnv, KitTheme, PaletteFocus, PaletteSeed, Radius,
+    ControlSize, Kit, KitTheme, PaletteFocus, PaletteSeed, Radius,
 };
+use serde::{Deserialize, Serialize};
+
+/// Light or dark, or whichever the computer is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [(Self, &str); 3] = [(Self::System, "Same as computer"), (Self::Light, "Light"), (Self::Dark, "Dark")];
+
+    /// `system` is whether the computer is set to dark.
+    pub fn is_dark(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+
+    /// For what the system draws: the window's buttons, its menus and dialogs.
+    pub fn scheme(self) -> ColorScheme {
+        match self {
+            Self::System => ColorScheme::System,
+            Self::Light => ColorScheme::Light,
+            Self::Dark => ColorScheme::Dark,
+        }
+    }
+}
+
+impl AppState {
+    pub fn choose_theme(&mut self, theme: Theme, tx: &mut Tx) {
+        self.theme_menu_open = false;
+        self.settings.theme = theme;
+        self.theme = genshorts_theme(theme);
+        tx.set_color_scheme(theme.scheme());
+        self.save_settings();
+    }
+}
 
 /// Semantic tokens for timeline lanes and subtle chrome not covered by `Kit`.
 #[allow(dead_code)]
@@ -102,12 +146,12 @@ impl GenshortsTokens {
     }
 }
 
-pub fn genshorts_theme() -> KitTheme {
-    KitTheme::new(build_kit)
+pub fn genshorts_theme(chosen: Theme) -> KitTheme {
+    KitTheme::new(move |env| build_kit(chosen.is_dark(env.dark)))
 }
 
-pub fn build_kit(env: &KitEnv) -> Kit {
-    let t = GenshortsTokens::for_scheme(env.dark);
+pub fn build_kit(dark: bool) -> Kit {
+    let t = GenshortsTokens::for_scheme(dark);
     let seed = PaletteSeed {
         bg: t.surface_panel,
         fg: t.text_primary,
@@ -118,10 +162,10 @@ pub fn build_kit(env: &KitEnv) -> Kit {
     k.c.bg_base = t.surface_panel;
     k.c.bg_deep = t.surface_canvas;
     k.c.layer_01 = t.surface_chrome;
-    k.c.layer_02 = if env.dark { Color::srgb(0x1b1b1f) } else { Color::srgb(0xf1f1f3) };
-    k.c.layer_03 = if env.dark { Color::srgb(0x232328) } else { Color::srgb(0xe8e8ec) };
-    k.c.layer_04 = if env.dark { Color::srgb(0x2c2c33) } else { Color::srgb(0xdfdfe5) };
-    k.c.bg_button_neutral = if env.dark { Color::srgb(0x1e1e23) } else { Color::srgb(0xeeeeef) };
+    k.c.layer_02 = if dark { Color::srgb(0x1b1b1f) } else { Color::srgb(0xf1f1f3) };
+    k.c.layer_03 = if dark { Color::srgb(0x232328) } else { Color::srgb(0xe8e8ec) };
+    k.c.layer_04 = if dark { Color::srgb(0x2c2c33) } else { Color::srgb(0xdfdfe5) };
+    k.c.bg_button_neutral = if dark { Color::srgb(0x1e1e23) } else { Color::srgb(0xeeeeef) };
     k.c.bg_contrast = t.accent;
     k.c.text_contrast = Color::WHITE;
     k.c.icon_contrast = Color::WHITE;
@@ -136,8 +180,8 @@ pub fn build_kit(env: &KitEnv) -> Kit {
     k.c.text_accent = t.accent_text;
     k.c.bg_accent = t.accent;
     k.c.icon_accent = t.accent_text;
-    k.c.hover = if env.dark { Color::srgba(0xffffff0f) } else { Color::srgba(0x0000000b) };
-    k.c.pressed = if env.dark { Color::srgba(0xffffff1a) } else { Color::srgba(0x00000014) };
+    k.c.hover = if dark { Color::srgba(0xffffff0f) } else { Color::srgba(0x0000000b) };
+    k.c.pressed = if dark { Color::srgba(0xffffff1a) } else { Color::srgba(0x00000014) };
 
     k.radius = Radius {
         xs: 4.0,

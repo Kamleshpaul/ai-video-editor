@@ -27,6 +27,7 @@ pub struct Settings {
     pub my_style: Option<String>,
     /// The name they last saved one under.
     pub style_name: Option<String>,
+    pub theme: crate::theme::Theme,
 }
 
 /// An agent, its model and how hard it thinks.

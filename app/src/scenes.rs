@@ -40,6 +40,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("many-tracks", many_tracks),
     ("transitions", scene_transitions),
     ("clip-menu", scene_clip_menu),
+    ("theme-menu", scene_theme_menu),
     ("zoomed-in", scene_zoomed_in),
     ("welcome", scene_welcome),
     ("home", scene_home),
@@ -384,6 +385,11 @@ fn scene_transitions(s: &mut AppState) {
         kind: crate::state::ContextMenuKind::Cut("c2".into()),
         pos: [500.0, 712.0],
     });
+}
+
+fn scene_theme_menu(s: &mut AppState) {
+    scene_editing(s);
+    s.theme_menu_open = true;
 }
 
 fn scene_clip_menu(s: &mut AppState) {
