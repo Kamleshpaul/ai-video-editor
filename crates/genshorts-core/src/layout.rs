@@ -108,6 +108,25 @@ impl Layout {
 }
 
 impl Transform {
+    /// The same place on a canvas of another shape. A card keeps its own shape, and what was one
+    /// above the other goes side by side when the canvas gets wide.
+    pub fn on_canvas(self, from: &Canvas, to: &Canvas) -> Self {
+        let Some(layout) = Layout::of(from, &self).filter(|l| *l != Layout::Full) else { return self };
+        let size = if matches!(layout, Layout::Top | Layout::Bottom) { self.height } else { self.width };
+        let wide = |c: &Canvas| c.width > c.height;
+        let tall = |c: &Canvas| c.height > c.width;
+        let there = match layout {
+            Layout::Top if wide(to) && !wide(from) => Layout::Left,
+            Layout::Bottom if wide(to) && !wide(from) => Layout::Right,
+            Layout::Left if tall(to) && !tall(from) => Layout::Top,
+            Layout::Right if tall(to) && !tall(from) => Layout::Bottom,
+            same => same,
+        };
+        let (least, most) = there.sizes();
+        let size = (size * there.usual_size(to) / layout.usual_size(from)).clamp(least, most);
+        Self { corner_radius: self.corner_radius, ..there.place(to, size, (self.focus_x, self.focus_y), self) }
+    }
+
     /// Between this and `to`: 0 is this one, 1 the other.
     pub fn toward(self, to: Self, part: f32) -> Self {
         let mix = |a: f32, b: f32| a + (b - a) * part;

@@ -1755,6 +1755,43 @@ fn a_layout_moves_the_speaker_aside_and_back() {
 }
 
 #[test]
+fn a_canvas_of_another_shape_keeps_everyone_in_their_place() {
+    let mut h = History::new(Project::default());
+    h.apply("add", &[EditCommand::AddAsset { asset: sample_video("talk", "a.mp4", 100.0) }]).unwrap();
+    h.apply("add", &[EditCommand::AddClip { asset: "talk".into(), track: None, at: None, source_in: 0.0, source_out: None, fit: None }]).unwrap();
+    let all = [Layout::Top, Layout::Bottom, Layout::TopLeft, Layout::BottomRight, Layout::Framed, Layout::TopRight, Layout::Full];
+    let sizes = [None, Some(0.4), None, Some(0.5), None, Some(0.12), None];
+    for (i, (layout, size)) in all.into_iter().zip(sizes).enumerate() {
+        let from = i as Frame * 100;
+        h.apply("put", &[EditCommand::SetLayout { layout, from: Some(from), to: Some(from + 100), track: None, size, focus_x: Some(0.3), focus_y: None, glide: Some(10) }]).unwrap();
+    }
+    let clips = |h: &History| h.project().track("v1").unwrap().clips.clone();
+    // What is somewhere of its own stays there.
+    let last = clips(&h)[7].id.clone();
+    let own = Transform { x: 0.1, scale: 1.3, ..Transform::default() };
+    h.apply("own", &[serde_json::from_value(serde_json::json!({ "op": "update_clip", "clip": last, "transform": own })).unwrap()]).unwrap();
+    let before = clips(&h);
+    let shape = |h: &mut History, w: u32, tall: u32| h.apply("shape", &[EditCommand::SetCanvas { width: Some(w), height: Some(tall), fps: None, background: None }]).map(|_| ()).unwrap();
+    shape(&mut h, 1920, 1080);
+    let canvas = h.project().canvas;
+    let wide = clips(&h);
+    let places: Vec<_> = wide.iter().take(7).map(|c| Layout::of(&canvas, &c.transform).unwrap()).collect();
+    assert_eq!(places, [Layout::Left, Layout::Right, Layout::TopLeft, Layout::BottomRight, Layout::Framed, Layout::TopRight, Layout::Full]);
+    for c in wide.iter().filter(|c| Layout::of(&canvas, &c.transform).is_some_and(Layout::is_card)) {
+        let (w, tall) = (c.transform.width * 1920.0, c.transform.height * 1080.0);
+        assert!((tall / w - 1.2).abs() < 0.01, "{w} x {tall}");
+    }
+    assert_eq!((wide[0].transform.focus_x, wide[7].transform), (0.3, before[7].transform));
+    // And back, by way of a square.
+    shape(&mut h, 1080, 1080);
+    shape(&mut h, 1080, 1920);
+    for (a, b) in before.iter().zip(clips(&h)).filter(|(a, _)| a.transform.width != 0.12) {
+        let near = |f: fn(&Transform) -> f32| (f(&a.transform) - f(&b.transform)).abs() < 1e-3;
+        assert!(near(|t| t.x) && near(|t| t.y) && near(|t| t.width) && near(|t| t.height), "{:?} {:?}", a.transform, b.transform);
+    }
+}
+
+#[test]
 fn a_backdrop_lies_under_the_main_video() {
     let mut h = History::new(Project::default());
     h.apply("add", &[EditCommand::AddAsset { asset: sample_image("img", "i.png") }]).unwrap();

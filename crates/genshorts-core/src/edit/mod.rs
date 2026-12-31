@@ -1689,11 +1689,14 @@ fn apply_set_canvas(
         project.canvas.fps = new_fps;
     }
 
-    if let Some(w) = width {
-        project.canvas.width = w;
-    }
-    if let Some(h) = height {
-        project.canvas.height = h;
+    let before = project.canvas;
+    project.canvas.width = width.unwrap_or(before.width);
+    project.canvas.height = height.unwrap_or(before.height);
+    let canvas = project.canvas;
+    if (before.width, before.height) != (canvas.width, canvas.height) {
+        for clip in project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+            clip.transform = clip.transform.on_canvas(&before, &canvas);
+        }
     }
     if let Some(bg) = background {
         project.canvas.background = bg;

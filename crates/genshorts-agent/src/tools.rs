@@ -71,6 +71,7 @@ EditCommand examples:
 - rename: {"op":"rename","name":"Morning Coffee Reel"}
 
 How the timeline behaves:
+* A canvas of another shape keeps clips that are in a layout in their places; going from upright to wide, top and bottom become left and right.
 * v1 is the story. Its clips follow each other without gaps, so inserting, deleting, moving, speeding up or trimming (with `ripple`) one there moves everything after it.
 * Text and overlays stay with the moment of the story they begin over: they move along with it, and go when it is cut out. Don't move them back yourself; look with `get_project` where they are now.
 * Audio tracks stay where they are, whatever happens to the story. After changing it, put sound effects that belong to a cut in their place again.
