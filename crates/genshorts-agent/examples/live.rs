@@ -1,14 +1,13 @@
-//! Live end-to-end smoke test for installed, signed-in agents.
+//! Talks to an agent that is installed and signed in: a tool call, a stopped turn, the message after
+//! it, and the same conversation in a new session. Costs four short messages.
 //!
-//! This binary doubles as the MCP proxy when invoked as `<exe> mcp --socket <path>`, so it can
-//! be run directly without building the full `genshorts` app:
+//!   cargo run -p genshorts-agent --example live -- claude [model] [effort]
 //!
-//!   cargo run -p genshorts-agent --example live -- claude
-//!   cargo run -p genshorts-agent --example live -- opencode
-//!   cargo run -p genshorts-agent --example live -- agy
-use genshorts_agent::{AgentEvent, AgentKind, Session, SessionConfig, ToolHost, ToolReply, ToolServer, detect, mcp};
+//! Called as `<exe> mcp --socket <path>`, which is how the agent starts it, it is the tool bridge.
+use genshorts_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolHost, ToolReply, ToolServer, detect, mcp};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,125 +49,97 @@ impl ToolHost for MockHost {
     }
 }
 
+/// One session and what it says.
+struct Talk {
+    session: Session,
+    events: Receiver<AgentEvent>,
+}
+
+impl Talk {
+    fn start(info: &AgentInfo, args: &[String], cwd: &Path, socket: &Path, resume: Option<String>) -> Self {
+        let model = args.get(2).cloned().or_else(|| match info.kind {
+            AgentKind::Claude => Some("haiku".to_string()),
+            _ => info.models.first().map(|m| m.id.clone()),
+        });
+        let (tx, events) = channel();
+        let tx = Mutex::new(tx);
+        let config = SessionConfig {
+            kind: info.kind,
+            program: info.path.clone().expect("not installed"),
+            version: info.version.clone(),
+            model,
+            effort: args.get(3).cloned(),
+            cwd: cwd.to_path_buf(),
+            mcp_exe: std::env::current_exe().expect("current_exe"),
+            socket: socket.to_path_buf(),
+            resume,
+        };
+        let session = Session::new(config, Arc::new(move |event| drop(tx.lock().unwrap().send(event))));
+        Self { session, events }
+    }
+
+    /// The reply and the conversation's id. With `stop`, the turn is stopped once it has begun to answer.
+    fn say(&self, message: &str, stop: bool) -> (String, Option<String>) {
+        let began = Instant::now();
+        let (mut said, mut id, mut stopped) = (String::new(), None, None::<Instant>);
+        self.session.send(message).expect("send");
+        loop {
+            match self.events.recv_timeout(Duration::from_secs(90)).expect("no answer in 90 s") {
+                AgentEvent::Started { session_id } => id = Some(session_id),
+                AgentEvent::Text(text) => {
+                    said.push_str(&text);
+                    if stop && stopped.is_none() {
+                        stopped = Some(Instant::now());
+                        self.session.stop();
+                    }
+                }
+                AgentEvent::Finished => break,
+                AgentEvent::Failed(why) => panic!("failed: {why}"),
+                AgentEvent::Thinking(_) | AgentEvent::ToolStarted { .. } | AgentEvent::ToolFinished { .. } => {}
+            }
+        }
+        let short: String = said.chars().take(120).collect();
+        println!("[{:.1} s] {message}\n        {}", began.elapsed().as_secs_f64(), short.replace('\n', " "));
+        if let Some(at) = stopped {
+            println!("        stopped {:.2} s after it was asked to", at.elapsed().as_secs_f64());
+        }
+        (said, id)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    // Dual role: act as `genshorts mcp --socket <path>` when spawned by the agent.
     if args.get(1).map(String::as_str) == Some("mcp") {
-        let pos = args.iter().position(|a| a == "--socket").expect("missing --socket");
-        let socket = PathBuf::from(args.get(pos + 1).expect("missing socket path"));
-        mcp::run_stdio(&socket).expect("mcp stdio failed");
-        return;
+        let socket = args.iter().skip_while(|a| *a != "--socket").nth(1).expect("missing --socket");
+        return mcp::run_stdio(Path::new(socket)).expect("mcp");
     }
 
-    let filter = args.get(1).map(|s| s.to_ascii_lowercase());
+    let began = Instant::now();
     let agents = detect();
-    println!("Detected agents:");
+    println!("Found in {:.1} s:", began.elapsed().as_secs_f64());
     for a in &agents {
-        println!(
-            "  - {:14} installed={} version={:?} models={}",
-            format!("{:?}", a.kind),
-            a.path.is_some(),
-            a.version,
-            a.models.len()
-        );
+        println!("  {:14} {:10} {} models", format!("{:?}", a.kind), a.version.as_deref().unwrap_or("-"), a.models.len());
     }
-
-    let target_kind = match filter.as_deref() {
-        Some("claude") | None => AgentKind::Claude,
-        Some("opencode") => AgentKind::OpenCode,
-        Some("agy") | Some("antigravity") => AgentKind::Antigravity,
-        Some(other) => panic!("unsupported live target: {other}"),
-    };
-
-    let info = agents
-        .into_iter()
-        .find(|a| a.kind == target_kind)
-        .expect("agent missing from detect()");
-    let Some(program) = info.path else {
-        eprintln!("{:?} is not installed.", target_kind);
-        std::process::exit(1);
-    };
-
-    let model = args.get(2).cloned().or_else(|| match target_kind {
-        AgentKind::Claude => Some("haiku".to_string()),
-        _ => info.models.first().map(|m| m.id.clone()),
-    });
+    let wanted = args.get(1).map_or("claude", String::as_str);
+    let info = agents.iter().find(|a| format!("{:?}", a.kind).eq_ignore_ascii_case(wanted)).expect("no such agent");
 
     let host = Arc::new(MockHost { calls: Mutex::new(Vec::new()) });
     let server = ToolServer::start(host.clone()).expect("start ToolServer");
     let cwd = std::env::temp_dir().join(format!("genshorts-live-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).expect("create the folder");
 
-    let done = Arc::new(Mutex::new(None::<Result<(), String>>));
-    let done_cb = Arc::clone(&done);
-    let on_event = Arc::new(move |ev: AgentEvent| match ev {
-        AgentEvent::Started { session_id } => eprintln!("[event] started: {session_id}"),
-        AgentEvent::Text(t) => {
-            print!("{t}");
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-        }
-        AgentEvent::Thinking(_) => {}
-        AgentEvent::ToolStarted { id, name, arguments } => {
-            eprintln!("\n[event] tool_started: {id} {name} {arguments}");
-        }
-        AgentEvent::ToolFinished { id, ok } => {
-            eprintln!("[event] tool_finished: {id} ok={ok}");
-        }
-        AgentEvent::Finished => {
-            eprintln!("\n[event] finished");
-            *done_cb.lock().unwrap() = Some(Ok(()));
-        }
-        AgentEvent::Failed(msg) => {
-            eprintln!("\n[event] failed: {msg}");
-            *done_cb.lock().unwrap() = Some(Err(msg));
-        }
-    });
-
-    let cfg = SessionConfig {
-        kind: target_kind,
-        program,
-        model,
-        effort: std::env::args().nth(3),
-        cwd: cwd.clone(),
-        mcp_exe: std::env::current_exe().expect("current_exe"),
-        socket: server.socket().to_path_buf(),
-        resume: None,
-    };
-
-    println!("\nRunning live prompt with {:?}...", target_kind);
-    let session = Session::new(cfg, on_event);
-    session
-        .send("Call get_project and reply in one short sentence with the project name and duration in seconds.")
-        .expect("send failed");
-
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while Instant::now() < deadline {
-        if done.lock().unwrap().is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-
-    drop(session);
+    let talk = Talk::start(info, &args, &cwd, server.socket(), None);
+    let (_, id) = talk.say("Call get_project and reply in one short sentence with the project's name and its length in seconds.", false);
+    let calls = std::mem::take(&mut *host.calls.lock().unwrap());
+    assert!(calls.iter().any(|c| c.starts_with("get_project(")), "it called {calls:?}");
+    talk.say("Write the numbers from 1 to 300 in words, one on each line. No tools.", true);
+    let (name, _) = talk.say("What is the project called? Only its name, no tools.", false);
+    assert!(name.contains("Espresso"), "the agent forgot what came before the stop");
+    drop(talk);
+    let again = Talk::start(info, &args, &cwd, server.socket(), id);
+    let (length, _) = again.say("And how long is it, in seconds? Only the number, no tools.", false);
+    assert!(length.contains("14"), "the agent forgot the earlier session");
+    drop(again);
     let _ = std::fs::remove_dir_all(&cwd);
-
-    let calls = host.calls.lock().unwrap().clone();
-    println!("Tool calls received by MockHost: {calls:?}");
-    match done.lock().unwrap().clone() {
-        Some(Ok(())) => {
-            assert!(
-                calls.iter().any(|c| c.starts_with("get_project(")),
-                "expected agent to call get_project"
-            );
-            println!("LIVE TEST PASSED for {:?}", target_kind);
-        }
-        Some(Err(e)) => {
-            eprintln!("LIVE TEST FAILED for {:?}: {e}", target_kind);
-            std::process::exit(1);
-        }
-        None => {
-            eprintln!("LIVE TEST TIMED OUT for {:?}", target_kind);
-            std::process::exit(1);
-        }
-    }
+    println!("All of it works.");
 }

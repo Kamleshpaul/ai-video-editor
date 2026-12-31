@@ -305,9 +305,13 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
         state.poll(started.elapsed().as_secs_f64());
         std::thread::sleep(Duration::from_millis(20));
     };
-    while state.detected_agents.is_empty() {
+    while state.detecting_agents {
         if started.elapsed() > Duration::from_secs(30) {
             bail!("couldn't find any coding agents");
+        }
+        // The others don't matter once the wanted one has answered.
+        if agent.is_some_and(|name| state.detected_agents.iter().any(|a| a.checked && format!("{:?}", a.kind).eq_ignore_ascii_case(name) && a.path.is_some())) {
+            break;
         }
         turn(&mut state);
     }

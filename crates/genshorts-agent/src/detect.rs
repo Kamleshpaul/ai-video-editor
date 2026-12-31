@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub enum AgentKind {
     /// `claude -p` with stream-json in and out.
     Claude,
-    /// `codex exec --json`.
+    /// `codex app-server`, which speaks JSON-RPC.
     Codex,
     /// These speak the Agent Client Protocol over stdio.
     OpenCode,
@@ -85,7 +85,7 @@ impl AgentKind {
 }
 
 /// How hard a model thinks before it answers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentEffort {
     /// The agent's own word: "low", "medium", "high", "xhigh", "max".
     pub id: String,
@@ -105,13 +105,16 @@ impl AgentEffort {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentModel {
     pub id: String,
     /// With its version: "Opus 5.6".
     pub label: String,
     /// Weakest first. Empty: the model has no such setting.
     pub efforts: Vec<AgentEffort>,
+    /// The one the agent would use itself, when it says.
+    pub usual_effort: Option<String>,
     /// An earlier version, shown after "Show more".
     pub older: bool,
     /// Whose models these are, for an agent that offers several: "OpenCode Go".
@@ -123,9 +126,10 @@ impl AgentModel {
         Self { id: id.into(), label: label.into(), ..Self::default() }
     }
 
-    /// Medium, or the closest thing the model has.
+    /// What the agent would use itself, else medium or the closest thing the model has.
     pub fn default_effort(&self) -> Option<&AgentEffort> {
-        self.effort("medium").or_else(|| self.efforts.first())
+        let usual = self.usual_effort.as_deref().and_then(|e| self.effort(e));
+        usual.or_else(|| self.effort("medium")).or_else(|| self.efforts.first())
     }
 
     pub fn effort(&self, id: &str) -> Option<&AgentEffort> {
@@ -133,12 +137,15 @@ impl AgentModel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "Saved")]
 pub struct AgentInfo {
     pub kind: AgentKind,
     pub label: &'static str,
     /// None: not installed.
     pub path: Option<PathBuf>,
+    /// False: it is there, but hasn't said anything about itself yet.
+    pub checked: bool,
     pub version: Option<String>,
     /// Empty: only the agent's own default. The first is the default.
     pub models: Vec<AgentModel>,
@@ -153,50 +160,92 @@ pub struct AgentInfo {
 impl AgentInfo {
     /// Installed, and not known to be signed out.
     pub fn ready(&self) -> bool {
-        self.path.is_some() && self.signed_in != Some(false)
+        self.checked && self.path.is_some() && self.signed_in != Some(false)
+    }
+
+    /// Where it belongs among the others: installed ones first.
+    pub fn place(&self) -> (bool, Option<usize>) {
+        (self.path.is_none(), AgentKind::ALL.iter().position(|k| *k == self.kind))
+    }
+
+    fn unchecked(kind: AgentKind, path: Option<PathBuf>) -> Self {
+        Self {
+            kind,
+            label: kind.label(),
+            checked: path.is_none(),
+            path,
+            version: None,
+            models: Vec::new(),
+            signed_in: None,
+            plan: None,
+            setup_hint: kind.setup_hint(),
+        }
     }
 }
 
-/// *Blocking*, usually about 5 s: some agents fetch their model list. Apps opened from Finder get a bare PATH, so this also
-/// looks in ~/.local/bin, ~/.opencode/bin, ~/.bun/bin, ~/.cargo/bin, /opt/homebrew/bin,
-/// /usr/local/bin and npm/volta/fnm/nvm's usual places. Installed ones first.
+/// What is kept of an agent from one launch to the next.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    kind: AgentKind,
+    path: Option<PathBuf>,
+    version: Option<String>,
+    models: Vec<AgentModel>,
+    signed_in: Option<bool>,
+    plan: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for AgentInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let Saved { kind, path, version, models, signed_in, plan } = Saved::deserialize(from)?;
+        Ok(Self { checked: true, version, models, signed_in, plan, ..Self::unchecked(kind, path) })
+    }
+}
+
+impl From<AgentInfo> for Saved {
+    fn from(a: AgentInfo) -> Self {
+        Self { kind: a.kind, path: a.path, version: a.version, models: a.models, signed_in: a.signed_in, plan: a.plan }
+    }
+}
+
+/// *Blocking*, usually about 5 s: some agents fetch their model list. Looks wherever the user's own
+/// shell would. Installed ones first.
 pub fn detect() -> Vec<AgentInfo> {
-    let dirs = search_dirs();
-    let handles: Vec<_> = AgentKind::ALL
-        .into_iter()
-        .map(|kind| {
-            let path = find_binary(kind.binary_name(), &dirs);
-            std::thread::spawn(move || probe_agent(kind, path))
-        })
-        .collect();
-
-    let mut infos: Vec<AgentInfo> = handles
-        .into_iter()
-        .zip(AgentKind::ALL)
-        .map(|(h, kind)| h.join().unwrap_or_else(|_| empty_info(kind)))
-        .collect();
-
-    infos.sort_by_key(|info| info.path.is_none());
-    infos
+    detect_with(&[], |_| {})
 }
 
-fn empty_info(kind: AgentKind) -> AgentInfo {
-    AgentInfo {
-        kind,
-        label: kind.label(),
-        path: None,
-        version: None,
-        models: Vec::new(),
-        signed_in: None,
-        plan: None,
-        setup_hint: kind.setup_hint(),
+/// As [`detect`], telling of each agent as soon as it is found and again when it has answered.
+/// `known` is what an earlier search came to: one that can't list its models now keeps those.
+pub fn detect_with(known: &[AgentInfo], mut found: impl FnMut(&AgentInfo)) -> Vec<AgentInfo> {
+    let dirs = crate::path::look_again();
+    let mut agents = Vec::new();
+    for kind in AgentKind::ALL {
+        let path = find_binary(kind.binary_name(), &dirs);
+        let before = known.iter().find(|a| a.kind == kind && a.path == path);
+        agents.push(before.cloned().unwrap_or_else(|| AgentInfo::unchecked(kind, path)));
     }
+    agents.iter().for_each(&mut found);
+
+    let (tx, answers) = std::sync::mpsc::channel();
+    for (at, agent) in agents.iter().enumerate() {
+        let (tx, kind, known) = (tx.clone(), agent.kind, agent.models.clone());
+        let Some(path) = agent.path.clone() else { continue };
+        std::thread::spawn(move || {
+            let _ = tx.send((at, probe_agent(kind, path, known)));
+        });
+    }
+    drop(tx);
+    for (at, answer) in answers {
+        found(&answer);
+        agents[at] = answer;
+    }
+    for agent in &mut agents {
+        agent.checked = true;
+    }
+    agents.sort_by_key(AgentInfo::place);
+    agents
 }
 
-fn probe_agent(kind: AgentKind, path: Option<PathBuf>) -> AgentInfo {
-    let Some(path) = path else {
-        return empty_info(kind);
-    };
+fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>) -> AgentInfo {
 
     let version_path = path.clone();
     let version_handle = std::thread::spawn(move || {
@@ -207,7 +256,7 @@ fn probe_agent(kind: AgentKind, path: Option<PathBuf>) -> AgentInfo {
 
     let mut signed_in = None;
     let mut plan = None;
-    let models = match kind {
+    let mut models = match kind {
         AgentKind::Claude => {
             let status_path = path.clone();
             let status = std::thread::spawn(move || {
@@ -232,21 +281,24 @@ fn probe_agent(kind: AgentKind, path: Option<PathBuf>) -> AgentInfo {
             signed_in = (!models.is_empty()).then_some(true);
             models
         }
+        AgentKind::Codex => {
+            let found = crate::codex::probe(&path);
+            (signed_in, plan) = (found.signed_in, found.plan);
+            found.models
+        }
         _ => Vec::new(),
     };
+    if models.is_empty() {
+        models = known;
+    }
+    if models.is_empty() && kind == AgentKind::Claude {
+        // Older versions don't say, but have always taken these.
+        let names = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("fable", "Fable")];
+        models = names.map(|(id, label)| AgentModel::new(id, label)).to_vec();
+    }
 
     let version = version_handle.join().ok().flatten();
-
-    AgentInfo {
-        kind,
-        label: kind.label(),
-        path: Some(path),
-        version,
-        models,
-        signed_in,
-        plan,
-        setup_hint: kind.setup_hint(),
-    }
+    AgentInfo { checked: true, version, models, signed_in, plan, ..AgentInfo::unchecked(kind, Some(path)) }
 }
 
 fn claude_plan(subscription: &str) -> String {
@@ -256,7 +308,7 @@ fn claude_plan(subscription: &str) -> String {
 }
 
 /// Claude Code lists its models when a conversation is set up; no message is sent and nothing is
-/// charged. Older versions don't answer, so there are always the plain names to fall back on.
+/// charged. Older versions don't answer.
 fn claude_models(path: &Path) -> Vec<AgentModel> {
     let ask = "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n";
     let args = [
@@ -264,15 +316,8 @@ fn claude_models(path: &Path) -> Vec<AgentModel> {
         "--strict-mcp-config", "--setting-sources", "", "--tools", "",
     ];
     let answered = |line: &str| line.contains("control_response");
-    let models = run_with_input(path, &args, Some(ask), Duration::from_secs(12), answered)
-        .map(|out| parse_claude_models(&out))
-        .unwrap_or_default();
-    if models.is_empty() {
-        return [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku"), ("fable", "Fable")]
-            .map(|(id, label)| AgentModel::new(id, label))
-            .to_vec();
-    }
-    models
+    let output = run_with_input(path, &args, Some(ask), Duration::from_secs(12), answered);
+    output.map(|out| parse_claude_models(&out)).unwrap_or_default()
 }
 
 pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
@@ -302,7 +347,7 @@ pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
                 .map(|e| AgentEffort { id: e.into(), model: None })
                 .collect(),
             older: m["overflow"].as_bool().unwrap_or(false),
-            group: None,
+            ..AgentModel::default()
         };
         if Some(id) == default { models.insert(0, model) } else { models.push(model) }
     }
@@ -330,64 +375,6 @@ pub(crate) fn group_efforts(list: Vec<AgentModel>) -> Vec<AgentModel> {
         out.push(AgentModel { efforts: vec![effort], ..AgentModel::new(base, label) });
     }
     out
-}
-
-fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(path_os) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path_os));
-    }
-    if let Some(home) = std::env::home_dir() {
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".opencode/bin"));
-        dirs.push(home.join(".bun/bin"));
-        dirs.push(home.join(".cargo/bin"));
-        dirs.push(home.join(".volta/bin"));
-        dirs.push(home.join(".npm-global/bin"));
-        dirs.push(home.join(".npm/bin"));
-        dirs.push(home.join(".local/share/fnm/aliases/default/bin"));
-        dirs.push(home.join(".fnm/aliases/default/bin"));
-        collect_versioned_bins(&home.join(".nvm/versions/node"), "bin", &mut dirs);
-        collect_versioned_bins(&home.join(".local/share/fnm/node-versions"), "installation/bin", &mut dirs);
-        collect_versioned_bins(&home.join(".fnm/node-versions"), "installation/bin", &mut dirs);
-    }
-    if cfg!(windows) {
-        let under = |var: &str, rest: &str| std::env::var_os(var).map(|dir| PathBuf::from(dir).join(rest));
-        dirs.extend(under("APPDATA", "npm"));
-        dirs.extend(under("LOCALAPPDATA", "Microsoft/WinGet/Links"));
-        dirs.extend(under("LOCALAPPDATA", "pnpm"));
-        dirs.extend(under("LOCALAPPDATA", "Volta/bin"));
-        dirs.extend(under("USERPROFILE", "scoop/shims"));
-        dirs.extend(under("ProgramFiles", "nodejs"));
-        dirs.extend(under("ProgramData", "chocolatey/bin"));
-    } else {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    }
-
-    // Deduplicate while preserving order.
-    let mut seen = Vec::with_capacity(dirs.len());
-    for d in dirs {
-        if !d.as_os_str().is_empty() && !seen.contains(&d) {
-            seen.push(d);
-        }
-    }
-    seen
-}
-
-fn collect_versioned_bins(root: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    // Newer versions sort last; reverse so latest comes first.
-    versions.sort();
-    versions.reverse();
-    for v in versions {
-        let bin = v.join(suffix);
-        if bin.is_dir() {
-            out.push(bin);
-        }
-    }
 }
 
 fn find_binary(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -428,12 +415,16 @@ fn run_with_input(
     run_command(command, input, timeout, enough).map(|(output, _)| output)
 }
 
-fn run_command(
+/// What a program printed and whether it ended well. None: it took too long, and was stopped with
+/// everything it had started.
+pub(crate) fn run_command(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,
     enough: impl Fn(&str) -> bool + Send + 'static,
 ) -> Option<(String, bool)> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -448,41 +439,39 @@ fn run_command(
 
     let stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut buf = String::new();
+    // Not waited for: something the program started may keep its output open for as long as it likes.
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let mut line = Vec::new();
         let mut lines = BufReader::new(stdout.take(4 * 1024 * 1024));
-        loop {
-            let from = buf.len();
-            match lines.read_line(&mut buf) {
-                Ok(n) if n > 0 => {
-                    if enough(&buf[from..]) {
-                        break;
-                    }
-                }
-                _ => break,
+        while lines.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&line);
+            output.push_str(&text);
+            if enough(&text) {
+                break;
             }
+            line.clear();
         }
-        let _ = tx.send(());
-        buf
+        let _ = tx.send(output);
     });
 
-    let in_time = rx.recv_timeout(timeout).is_ok();
+    let output = rx.recv_timeout(timeout).ok();
     drop(stdin);
     // It has closed its output or given its answer; let it leave by itself, but not for long.
-    let deadline = Instant::now() + if in_time { Duration::from_millis(500) } else { Duration::ZERO };
+    let deadline = Instant::now() + if output.is_some() { Duration::from_millis(500) } else { Duration::ZERO };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
+                crate::proc::signal_group(child.id(), "KILL");
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
         }
     };
-    let output = reader.join().ok()?;
-    in_time.then(|| (output, status.is_some_and(|s| s.success())))
+    output.map(|output| (output, status.is_some_and(|s| s.success())))
 }
 
 pub(crate) fn parse_version(raw: &str) -> Option<String> {
@@ -619,6 +608,32 @@ opencode-go/claude-haiku-5-5
     }
 
     #[test]
+    fn what_was_found_can_be_kept_until_the_next_launch() {
+        let mut agent = AgentInfo::unchecked(AgentKind::Antigravity, Some("/bin/agy".into()));
+        assert!(!agent.checked && !agent.ready(), "it hasn't said a word yet");
+        agent.checked = true;
+        agent.models = group_efforts(parse_model_lines("gemini-helium-low\tGemini Helium (Low)\n"));
+        agent.plan = Some("Pro".into());
+        let text = serde_json::to_string(&[&agent]).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<AgentInfo>>(&text).unwrap(), [agent.clone()]);
+        assert!(agent.ready());
+        assert!(serde_json::from_str::<Vec<AgentInfo>>(r#"[{"kind":"a_new_one"}]"#).is_err(), "a later version's is not misread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_cant_be_asked_keeps_its_models() {
+        let program = std::env::temp_dir().join(format!("genshorts-offline-{}", std::process::id()));
+        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.7\n").unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let known = vec![AgentModel::new("gemini-helium", "Gemini Helium")];
+        let agent = probe_agent(AgentKind::Antigravity, program.clone(), known.clone());
+        assert_eq!((agent.models, agent.version.as_deref()), (known, Some("1.6.7")));
+        assert_eq!(probe_agent(AgentKind::Claude, program.clone(), Vec::new()).models.len(), 4, "its names never change");
+        std::fs::remove_file(&program).unwrap();
+    }
+
+    #[test]
     fn one_model_per_effort_becomes_one_model() {
         let models = group_efforts(parse_model_lines(
             "gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-2.5-pro\tGemini 2.5 Pro\n",
@@ -639,5 +654,12 @@ opencode-go/claude-haiku-5-5
         let echoed = run_with_input(Path::new("/bin/cat"), &[], Some("hello\n"), Duration::from_secs(5), |l| l == "hello\n");
         assert_eq!(echoed.as_deref(), Some("hello\n"));
         assert!(started.elapsed() < Duration::from_secs(4));
+
+        // Not even one that leaves a helper behind which keeps its output open.
+        let sh = |script: &str| run_with_input(Path::new("/bin/sh"), &["-c", script], None, Duration::from_millis(300), |_| false);
+        let started = Instant::now();
+        assert_eq!(sh("sleep 20 & echo hi"), None);
+        assert_eq!(sh("printf 'caf\\351\\n'; echo two").as_deref(), Some("caf\u{fffd}\ntwo\n"));
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     }
 }

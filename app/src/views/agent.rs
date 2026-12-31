@@ -2,6 +2,8 @@
 //! one-line tool rows with undo, working state with Stop, starter prompts, and auto-growing
 //! composer with attachment/font drop target and agent+model picker.
 
+use super::{Ask, ask_first};
+use crate::glyphs;
 use crate::state::{AppState, ChatMessage, ChatRole};
 use crate::theme::{GenshortsTokens, icons};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
@@ -38,7 +40,7 @@ pub fn view(
                 .child(Spinner::new().size(12.0).build(k))
                 .child(text("Working").font(k.ty.small).color(t.text_muted))
         } else {
-            row()
+            let setup = row()
                 .key("agent-setup")
                 .role("button")
                 .label("Footage and references")
@@ -50,8 +52,27 @@ pub fn view(
                 .hover(k.c.hover)
                 .on_press(|st: &mut AppState| st.brief.open = true)
                 .child(icon(&icons::FOLDER, 12.0).color(t.text_muted))
-                .child(text("Footage and references").font(k.ty.small).color(t.text_secondary))
+                .child(text("Footage and references").font(k.ty.small).color(t.text_secondary));
+            let new_chat = (!s.messages.is_empty()).then(|| {
+                IconButton::new(&glyphs::NEW_CHAT)
+                    .label("New chat")
+                    .variant(IconButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|st: &mut AppState| st.ending_chat = true)
+                    .build(k)
+                    .key("agent-new-chat")
+            });
+            row().gap(2.0).center_y().child(setup).children(new_chat)
         });
+    if s.ending_chat {
+        let ask = Ask {
+            title: "Start a new chat?",
+            why: "This chat is deleted and the AI forgets it. Your video stays as it is.".into(),
+            yes: "New chat",
+            picture: &glyphs::NEW_CHAT,
+        };
+        ask_first(ask, AppState::new_chat, |st| st.ending_chat = false, k, t, overlays);
+    }
 
     // Scrollable thread
     let mut thread = col()

@@ -24,6 +24,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("style", scene_style),
     ("transcript", scene_transcript),
     ("agent-working", scene_agent_working),
+    ("new-chat", scene_new_chat),
     ("export-sheet", scene_export_sheet),
     ("export-custom", scene_export_custom),
     ("exporting", scene_exporting),
@@ -210,7 +211,7 @@ fn scene_model_picker(s: &mut AppState) {
     s.open_picker();
 }
 
-fn scene_editing(s: &mut AppState) {
+pub fn scene_editing(s: &mut AppState) {
     populate_rich_project(s);
     s.inspector_tab = InspectorTab::Style;
     s.inspector_open = true;
@@ -236,6 +237,11 @@ fn scene_transcript(s: &mut AppState) {
     s.inspector_tab = InspectorTab::Captions;
     s.inspector_open = true;
     s.selected_word_range = Some(("a_talk".into(), 6, 9));
+}
+
+fn scene_new_chat(s: &mut AppState) {
+    scene_editing(s);
+    s.ending_chat = true;
 }
 
 fn scene_agent_working(s: &mut AppState) {
@@ -867,7 +873,7 @@ pub fn fake_agents() -> Vec<AgentInfo> {
         ..AgentModel::new(id, label)
     };
     let missing = |kind, label, setup_hint| AgentInfo {
-        kind, label, path: None, version: None, models: vec![], signed_in: None, plan: None, setup_hint,
+        kind, label, path: None, checked: true, version: None, models: vec![], signed_in: None, plan: None, setup_hint,
     };
     vec![
         AgentInfo {

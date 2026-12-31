@@ -3,23 +3,23 @@
 //! | tool | arguments | reply |
 //! |---|---|---|
 //! | `get_project` | – | compact summary: canvas, assets, tracks/clips (frames AND seconds), style, references, selection, playhead |
-//! | `get_transcript` | `asset?` | words with indices and source seconds, or with no asset the words on the timeline |
+//! | `get_transcript` | `asset?`, `from?`, `to?` | words with indices and source seconds, or with no asset the words on the timeline in frames; at most 800 at a time |
 //! | `edit_timeline` | `label`, `edits: EditCommand[]` | per-edit outcomes; all or nothing; one undo step |
 //! | `set_style` | `patch` | merge-patches the StylePack (fonts, captions, titles, grade, accent) |
 //! | `list_styles` | – | built-in packs |
 //! | `apply_style` | `name` | applies a built-in pack |
-//! | `list_fonts` | `query?` | families with weights |
+//! | `list_fonts` | `query?` | every family's name, or those that match with their weights |
 //! | `view_frame` | `at_seconds[]` (max 6) | composited frames as images: how the agent checks its work |
 //! | `view_asset` | `asset`, `at_seconds[]` (max 6) | source frames as images |
 //! | `view_reference` | `reference` | the user's style reference as images plus their note |
-//! | `transcribe` | `asset` | runs speech recognition, then replies like `get_transcript` |
+//! | `transcribe` | `asset`, `language?` | runs speech recognition, then replies like `get_transcript` |
 //! | `make_sound` | `kind`, `name`, `seconds?` | a new audio asset: music in a mood, or a sound effect |
 //! | `search_sounds` | `query`, `kind`, `max_seconds?` | free music and effects on the internet, with ids |
 //! | `download_sound` | `id` | downloads a search result as a new audio asset |
 //! | `make_graphic` | `name`, `svg`, `size?` | draws an SVG as a new picture asset, and shows it |
 //! | `level_sound` | `voice_lufs?`, `music_below?`, `music_lift?` | sets the volumes: voice to a loudness, music under it |
 //! | `listen` | `asset` | how loud it is over time, and its beats |
-//! | `undo` | – | undoes the last step |
+//! | `undo` | – | takes back the agent's last step, never one the person made after it |
 use serde_json::{Value, json};
 
 const EDIT_TIMELINE_DESCRIPTION: &str = r##"Apply a batch of EditCommands to the timeline atomically (all-or-nothing, one undo step). Always include a concise human `label` summarizing the batch. Every command is tagged with `"op"`. Colours are "#RRGGBB" or "#RRGGBBAA". Positions on the timeline are integer `frames` at canvas.fps; source positions are `seconds`.
@@ -63,6 +63,14 @@ EditCommand examples:
 - remove_comment: {"op":"remove_comment","comment":"n1"}
 - rename: {"op":"rename","name":"Morning Coffee Reel"}
 
+How the timeline behaves:
+* v1 is the story. Its clips follow each other without gaps, so inserting, deleting, moving, speeding up or trimming (with `ripple`) one there moves everything after it.
+* Text and overlays stay with the moment of the story they begin over: they move along with it, and go when it is cut out. Don't move them back yourself; look with `get_project` where they are now.
+* Audio tracks stay where they are, whatever happens to the story. After changing it, put sound effects that belong to a cut in their place again.
+* Deleting from any other track than v1 leaves the rest of that track where it is.
+* An audio track's clip plays at its `volume` times the style's `music_volume` (0.25 unless you change it).
+* edit_word with "text":"" hides a word from the captions. It keeps its index, and other text brings it back.
+
 What there is to choose from:
 * effects (up to 4 on a video or picture clip, amount 0 to 1): shake, pulse (beats like a heart), glow, blur, focus_in (sharpens at the start), rgb_split, light_leak (warm light drifting), flicker, mirror, pixelate
 * detach_audio silences a video clip and puts its sound on an audio track, to cut or move by itself
@@ -98,13 +106,21 @@ pub const TOOLS: [&str; 19] = [
 ];
 
 /// Which of our tools an agent means by its own name for the call: Claude says
-/// `mcp__genshorts__undo`, OpenCode `genshorts_undo`, Antigravity `MCP Tool undo`. None for anything
-/// else, such as an agent reading its own files.
+/// `mcp__genshorts__undo`, OpenCode `genshorts_undo`, Antigravity `Run mcp_genshorts_undo`. None for
+/// anything else, such as an agent reading its own files.
 pub fn canonical_name(name: &str) -> Option<&'static str> {
-    let bare = ["mcp__genshorts__", "genshorts__", "genshorts_", "genshorts/", "genshorts:", "genshorts.", "MCP Tool "]
-        .iter()
-        .find_map(|prefix| name.trim().strip_prefix(prefix))
-        .unwrap_or(name.trim());
+    let bare = name.trim();
+    let bare = bare.strip_prefix("MCP Tool ").unwrap_or(bare);
+    named_as_ours(name).or_else(|| TOOLS.into_iter().find(|t| *t == bare))
+}
+
+/// The same for a name that says whose tool it is: `undo` alone could be anyone's.
+pub(crate) fn named_as_ours(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    let name = name.strip_prefix("Run ").unwrap_or(name);
+    let name = name.strip_suffix('?').unwrap_or(name);
+    let ours = ["mcp__genshorts__", "mcp_genshorts_", "genshorts__", "genshorts_", "genshorts/", "genshorts:", "genshorts."];
+    let bare = ours.iter().find_map(|prefix| name.strip_prefix(prefix))?;
     TOOLS.into_iter().find(|t| *t == bare)
 }
 
@@ -123,14 +139,16 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_transcript",
-            "description": "Returns spoken words with indices and timestamps. Pass `asset` for that asset's source transcript (word indices for cut_words/edit_word and source seconds), or omit `asset` for words currently audible on the timeline.",
+            "description": "Returns the spoken words. With `asset`, that file's own: each is [index, text, start, end], in seconds of the file, and the index is what cut_words and edit_word take. Without it, those heard on the timeline now, clip by clip, in frames. `each_word` in the reply says what the numbers are. A long talk comes in parts of 800 words: when the reply has `more_from`, call again with that as `from`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "asset": {
                         "type": "string",
                         "description": "Optional asset id to inspect its source transcript."
-                    }
+                    },
+                    "from": { "type": "number", "minimum": 0, "description": "Only words from this second on: of the file with `asset`, else of the timeline." },
+                    "to": { "type": "number", "minimum": 0, "description": "Only words before this second." }
                 },
                 "additionalProperties": false
             }
@@ -243,13 +261,13 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_fonts",
-            "description": "Lists installed font families with available weights. Use these exact family names in set_style / patch_style / add_text.",
+            "description": "Lists the names of the installed font families, or with `query` those that match and their weights. Use these exact names in set_style / patch_style / add_text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Optional case-insensitive substring filter."
+                        "description": "Part of a name, such as \"garamond\". Capitals don't matter."
                     }
                 },
                 "additionalProperties": false
@@ -455,7 +473,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "undo",
-            "description": "Undoes the last edit step in the project history.",
+            "description": "Takes back your last edit step. If the person has edited since, it refuses rather than undo their work.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -473,9 +491,11 @@ mod tests {
 
     #[test]
     fn canonical_name_covers_each_agents_spelling() {
-        for name in ["undo", "mcp__genshorts__undo", "genshorts_undo", "MCP Tool undo"] {
+        for name in ["undo", "mcp__genshorts__undo", "genshorts_undo", "MCP Tool undo", "Run mcp_genshorts_undo"] {
             assert_eq!(canonical_name(name), Some("undo"), "{name}");
         }
+        assert_eq!(named_as_ours("undo"), None, "it doesn't say whose");
+        assert_eq!(named_as_ours("Run mcp_genshorts_undo?"), Some("undo"));
         assert_eq!(canonical_name("File ../undo"), None);
         assert_eq!(canonical_name("mcp__other__undo"), None);
     }

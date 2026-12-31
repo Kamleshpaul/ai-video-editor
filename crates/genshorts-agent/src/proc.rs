@@ -1,6 +1,6 @@
 //! Process group lifecycle, stderr tailing, and friendly error formatting (zero unsafe).
 use crate::detect::AgentKind;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -8,13 +8,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const MAX_STDERR_BYTES: usize = 4096;
+/// How long a program whose output has ended may take to leave by itself.
+const LEAVING: Duration = Duration::from_secs(3);
 
 /// Wraps a child spawned in its own process group so stopping kills any nested helper servers
 /// (for instance `opencode acp` spawns `serve --stdio`, and agents spawn `genshorts mcp`).
 pub(crate) struct ManagedProcess {
     child: Child,
     pgid: u32,
-    stderr_tail: Arc<Mutex<String>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
     stderr_thread: Option<JoinHandle<()>>,
 }
 
@@ -27,8 +29,8 @@ impl ManagedProcess {
             .stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let pgid = child.id();
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let stderr_thread = child.stderr.take().map(|stderr| spawn_stderr_drainer(stderr, Arc::clone(&stderr_tail)));
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let stderr_thread = child.stderr.take().and_then(|stderr| spawn_stderr_drainer(stderr, Arc::clone(&stderr_tail)));
         Ok(Self { child, pgid, stderr_tail, stderr_thread })
     }
 
@@ -40,17 +42,44 @@ impl ManagedProcess {
         self.child.try_wait()
     }
 
-    pub(crate) fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        let status = self.child.wait()?;
-        if let Some(h) = self.stderr_thread.take() {
-            let _ = h.join();
+    /// For a program that has said its last: it is stopped if it doesn't leave by itself.
+    pub(crate) fn wait(&mut self) -> Option<ExitStatus> {
+        self.leaves_within(LEAVING).or_else(|| self.terminate_and_wait(Duration::from_millis(500)))
+    }
+
+    fn leaves_within(&mut self, patience: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + patience;
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.hear_out_stderr();
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(status)
+    }
+
+    /// Its last words should be in, but something it started may keep the pipe open for good.
+    fn hear_out_stderr(&mut self) {
+        let Some(thread) = self.stderr_thread.take() else { return };
+        let ends_within = |patience| {
+            let deadline = Instant::now() + Duration::from_millis(patience);
+            while !thread.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            thread.is_finished()
+        };
+        if !ends_within(200) {
+            signal_group(self.pgid, "KILL");
+            ends_within(100);
+        }
     }
 
     pub(crate) fn stderr_tail(&self) -> String {
-        let raw = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        redact_secrets(&raw)
+        let raw = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
+        redact_secrets(&String::from_utf8_lossy(&raw))
     }
 
     pub(crate) fn clear_stderr_tail(&self) {
@@ -59,32 +88,17 @@ impl ManagedProcess {
 
     /// Sends SIGTERM to the entire process group, waits up to `grace`, then SIGKILLs and reaps.
     pub(crate) fn terminate_and_wait(&mut self, grace: Duration) -> Option<ExitStatus> {
-        if let Ok(Some(status)) = self.child.try_wait() {
-            if let Some(h) = self.stderr_thread.take() {
-                let _ = h.join();
-            }
+        if let Some(status) = self.leaves_within(Duration::ZERO) {
             return Some(status);
         }
-
         signal_group(self.pgid, "TERM");
-        let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                // Give a brief chance for siblings in the group to exit too.
-                if let Some(h) = self.stderr_thread.take() {
-                    let _ = h.join();
-                }
-                return Some(status);
-            }
-            std::thread::sleep(Duration::from_millis(25));
+        if let Some(status) = self.leaves_within(grace) {
+            return Some(status);
         }
-
         signal_group(self.pgid, "KILL");
         let _ = self.child.kill();
         let status = self.child.wait().ok();
-        if let Some(h) = self.stderr_thread.take() {
-            let _ = h.join();
-        }
+        self.hear_out_stderr();
         status
     }
 }
@@ -96,7 +110,7 @@ impl Drop for ManagedProcess {
 }
 
 #[cfg(unix)]
-fn signal_group(pgid: u32, signal: &str) {
+pub(crate) fn signal_group(pgid: u32, signal: &str) {
     // Wait: using /bin/kill avoids any unsafe libc call while still signalling the process group.
     let mut kill = Command::new("/bin/kill");
     kill.args([format!("-{signal}"), "--".to_string(), format!("-{pgid}")]);
@@ -105,14 +119,14 @@ fn signal_group(pgid: u32, signal: &str) {
 
 /// Windows has no gentle way to ask a program without a window to stop.
 #[cfg(windows)]
-fn signal_group(pid: u32, _signal: &str) {
+pub(crate) fn signal_group(pid: u32, _signal: &str) {
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
     let mut kill = command(&system.join("System32").join("taskkill.exe"));
     kill.args(["/T", "/F", "/PID", &pid.to_string()]);
     let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-/// Ready to run `program`, without a console window popping up on Windows.
+/// Ready to run `program` with the user's own PATH, and no console window popping up on Windows.
 pub(crate) fn command(program: &Path) -> Command {
     let mut cmd = match behind_shim(program) {
         Some((real, Some(script))) => {
@@ -123,10 +137,11 @@ pub(crate) fn command(program: &Path) -> Command {
         Some((real, None)) => Command::new(real),
         None => Command::new(program),
     };
+    if let Some(path) = crate::path::for_program(program) {
+        cmd.env("PATH", path);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    #[cfg(not(windows))]
-    let _ = &mut cmd;
     cmd
 }
 
@@ -151,33 +166,25 @@ fn behind_shim(program: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     Some((if own.is_file() { own } else { PathBuf::from("node") }, Some(target)))
 }
 
-fn spawn_stderr_drainer(stderr: ChildStderr, tail: Arc<Mutex<String>>) -> JoinHandle<()> {
-    std::thread::Builder::new()
-        .name("genshorts-agent-stderr".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.push_str(&line);
-                        if guard.len() > MAX_STDERR_BYTES {
-                            let drop_to = guard.len() - MAX_STDERR_BYTES;
-                            // Advance to a UTF-8 char boundary.
-                            let mut idx = drop_to;
-                            while idx < guard.len() && !guard.is_char_boundary(idx) {
-                                idx += 1;
-                            }
-                            guard.drain(..idx);
-                        }
-                    }
+/// Reads until the end whatever is written, text or not: a pipe nobody empties would stop the agent.
+fn spawn_stderr_drainer(mut stderr: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) -> Option<JoinHandle<()>> {
+    let drain = move || {
+        let mut chunk = [0; 4096];
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    tail.extend_from_slice(&chunk[..n]);
+                    let extra = tail.len().saturating_sub(MAX_STDERR_BYTES);
+                    tail.drain(..extra);
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
-        })
-        .expect("spawn stderr drainer")
+        }
+    };
+    std::thread::Builder::new().name("genshorts-agent-stderr".into()).spawn(drain).ok()
 }
 
 /// Formats an agent failure message with friendly sign-in hints and a redacted stderr tail.
@@ -203,15 +210,20 @@ pub(crate) fn format_failure(kind: AgentKind, detail: &str, stderr_tail: &str) -
 }
 
 fn looks_like_auth_error(lower: &str) -> bool {
+    // An API key alone means nothing: "your API key has no credit left" is not about signing in.
     const NEEDLES: &[&str] = &[
         "not signed in",
         "not logged in",
         "authentication required",
         "unauthorized",
         "invalid api key",
-        "api key",
+        "api key not valid",
+        "missing api key",
+        "no api key",
         "please sign in",
         "please login",
+        "please log in",
+        "please run /login",
         "run `claude`",
         "auth login",
         "401 ",
@@ -264,6 +276,34 @@ mod tests {
         assert_eq!(msg, "Antigravity is not signed in: run `agy login` in Terminal.");
         let msg2 = format_failure(AgentKind::Claude, "exit status 1", "Error: Invalid API key");
         assert_eq!(msg2, "Claude is not signed in: run `claude` in Terminal.");
+    }
+
+    #[test]
+    fn other_trouble_with_a_key_is_told_as_it_is() {
+        let msg = format_failure(AgentKind::OpenCode, "Your API key has no credit left", "");
+        assert_eq!(msg, "OpenCode failed: Your API key has no credit left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_stays_behind_doesnt_hold_us_up() {
+        // Its helper ignores being asked to stop, and keeps the error output open.
+        let script = "(trap '' TERM; sleep 20) & printf 'caf\\351 closed\\n' >&2; exit 3";
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        let started = Instant::now();
+        let mut process = ManagedProcess::spawn(&mut cmd).unwrap();
+        assert_eq!(process.wait().and_then(|s| s.code()), Some(3));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(process.stderr_tail().contains("closed"), "text that isn't UTF-8 is kept: {}", process.stderr_tail());
+
+        // One that closed its output but doesn't leave is made to.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "trap '' TERM; exec >&- 2>&-; while :; do sleep 1; done"]);
+        let mut process = ManagedProcess::spawn(&mut cmd).unwrap();
+        let started = Instant::now();
+        assert!(process.terminate_and_wait(Duration::from_millis(200)).is_some());
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]

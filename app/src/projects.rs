@@ -38,8 +38,6 @@ pub struct Shelf {
     /// With the time of the save they show.
     pub posters: HashMap<PathBuf, (SystemTime, Pixels)>,
     chats: HashMap<PathBuf, Chat>,
-    /// Those read from disk.
-    old_chats: HashSet<PathBuf>,
     /// Names given out this session; the file itself may not have been written yet.
     claimed: HashSet<PathBuf>,
 }
@@ -106,7 +104,24 @@ impl AppState {
         }
         self.next_msg_id = chat.messages.iter().map(|m| m.id + 1).fold(self.next_msg_id, u64::max);
         self.shelf.chats.insert(path.to_path_buf(), chat);
-        self.shelf.old_chats.insert(path.to_path_buf());
+    }
+
+    /// Forgets the conversation, which can't be taken back. What was edited stays.
+    pub fn new_chat(&mut self) {
+        self.ending_chat = false;
+        if self.agent_busy {
+            return;
+        }
+        self.end_session();
+        self.conversation = None;
+        self.messages.clear();
+        self.questions.clear();
+        self.ai_turn = Default::default();
+        if self.keep_settings
+            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
+        {
+            jobs::spawn_save_chat(sender, path, None);
+        }
     }
 
     pub fn report_missing(&mut self, missing: Vec<genshorts_core::Id>) {
@@ -178,7 +193,7 @@ impl AppState {
         self.missing.clear();
         self.preview_drag = None;
         self.comment_kept.clear();
-        self.old_conversation = path.as_ref().is_some_and(|p| self.shelf.old_chats.remove(p));
+        self.ending_chat = false;
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p));
         (self.messages, self.conversation) = chat.map(|c| (c.messages, c.conversation)).unwrap_or_default();
         self.project_path = path;

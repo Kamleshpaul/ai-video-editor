@@ -1,343 +1,266 @@
-//! Claude Code driver (`claude -p --input-format stream-json --output-format stream-json`).
+//! Claude Code (`claude -p`, with a JSON message a line both ways), as its Agent SDK runs it: one
+//! process for the whole conversation, which stops a turn when asked and stays.
+use crate::mcp::CALL_TIMEOUT;
 use crate::proc::{ManagedProcess, format_failure};
 use crate::prompt::system_prompt;
-use crate::session::{AgentEvent, EventSink, SessionConfig, TurnControl};
+use crate::rpc::{locked, write_line};
+use crate::session::{AgentEvent, Connection, EventSink, SessionConfig, TurnControl};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub(crate) struct ClaudeConn {
-    proc: Arc<Mutex<ManagedProcess>>,
-    stdin: ChildStdin,
+pub(crate) struct Claude {
+    config: SessionConfig,
+    process: Arc<Mutex<ManagedProcess>>,
+    stdin: Arc<Mutex<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
+    /// It was asked to go on with an earlier conversation, and hasn't yet.
+    resuming: bool,
 }
 
-impl ClaudeConn {
-    fn spawn(config: &SessionConfig, resume: Option<&str>) -> Result<Self, String> {
-        let mcp_config = json!({
+enum Trouble {
+    Failed(String),
+    /// It doesn't have the conversation it was to go on with, for instance because it was deleted.
+    ConversationGone(String),
+}
+
+impl Claude {
+    pub(crate) fn start(config: &SessionConfig, ctrl: &TurnControl) -> Result<Self, String> {
+        Self::start_with(config, ctrl.conversation().as_deref(), ctrl)
+    }
+
+    fn start_with(config: &SessionConfig, resume: Option<&str>, ctrl: &TurnControl) -> Result<Self, String> {
+        let servers = json!({
             "mcpServers": {
                 "genshorts": {
                     "type": "stdio",
                     "command": config.mcp_exe.to_string_lossy(),
                     "args": ["mcp", "--socket", config.socket.to_string_lossy()],
+                    "timeout": CALL_TIMEOUT.as_millis() as u64,
+                    // All of its tools are offered from the start, not looked up when needed.
+                    "alwaysLoad": true,
                 }
             }
         });
-
         let mut cmd = crate::proc::command(&config.program);
         cmd.current_dir(&config.cwd)
+            // Without these the first turn can begin before the tools are there, and some reasons for
+            // not starting are told only as text.
+            .env("MCP_CONNECTION_NONBLOCKING", "0")
+            .env("CLAUDE_CODE_STARTUP_FAILURE_RESULTS", "1")
             .arg("-p")
             .args(["--input-format", "stream-json"])
             .args(["--output-format", "stream-json"])
             .arg("--verbose")
             .arg("--include-partial-messages")
             .arg("--strict-mcp-config")
-            .args(["--mcp-config", &mcp_config.to_string()])
+            .args(["--mcp-config", &servers.to_string()])
             .args(["--tools", ""])
             .args(["--allowedTools", "mcp__genshorts__*"])
             .args(["--setting-sources", ""])
             .arg("--disable-slash-commands")
             .arg("--no-chrome")
             .args(["--system-prompt", system_prompt()]);
-
-        if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
+        if let Some(model) = config.chosen_model() {
             cmd.args(["--model", model]);
         }
-        if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
+        if let Some(effort) = config.chosen_effort() {
             cmd.args(["--effort", effort]);
         }
-        if let Some(session_id) = resume.filter(|s| !s.is_empty()) {
-            cmd.args(["--resume", session_id]);
+        if let Some(conversation) = resume {
+            cmd.args(["--resume", conversation]);
         }
 
-        let mut managed = ManagedProcess::spawn(&mut cmd)
-            .map_err(|e| format!("Could not launch {}: {e}", config.program.display()))?;
-        let stdin = managed
-            .child_mut()
-            .stdin
-            .take()
-            .ok_or_else(|| "Claude stdin pipe unavailable.".to_string())?;
-        let stdout = managed
-            .child_mut()
-            .stdout
-            .take()
-            .ok_or_else(|| "Claude stdout pipe unavailable.".to_string())?;
-
+        let mut process =
+            ManagedProcess::spawn(&mut cmd).map_err(|e| format!("Could not launch {}: {e}", config.program.display()))?;
+        let pipes = (process.child_mut().stdin.take(), process.child_mut().stdout.take());
+        let (Some(stdin), Some(stdout)) = pipes else {
+            return Err("Claude's input or output is not available.".into());
+        };
+        let process = Arc::new(Mutex::new(process));
+        ctrl.runs(&process);
         Ok(Self {
-            proc: Arc::new(Mutex::new(managed)),
-            stdin,
+            config: config.clone(),
+            process,
+            stdin: Arc::new(Mutex::new(stdin)),
             stdout: BufReader::new(stdout),
+            resuming: resume.is_some(),
         })
     }
 
-    fn is_alive(&self) -> bool {
-        self.proc
-            .lock()
-            .ok()
-            .and_then(|mut p| p.try_wait().ok())
-            .is_some_and(|s| s.is_none())
-    }
-}
-
-impl Drop for ClaudeConn {
-    fn drop(&mut self) {
-        if let Ok(mut p) = self.proc.lock() {
-            p.terminate_and_wait(Duration::from_millis(250));
-        }
-    }
-}
-
-pub(crate) fn run_turn(
-    config: &SessionConfig,
-    message: &str,
-    ctrl: &TurnControl,
-    on_event: &EventSink,
-) -> Result<(), String> {
-    let mut conn = match ctrl.claude_conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        Some(c) if c.is_alive() => c,
-        _ => {
-            let resume = ctrl.get_session_id();
-            ClaudeConn::spawn(config, resume.as_deref())?
-        }
-    };
-
-    ctrl.set_active_proc(Some(Arc::clone(&conn.proc)));
-    if let Ok(p) = conn.proc.lock() {
-        p.clear_stderr_tail();
+    fn failed(&self, detail: &str) -> String {
+        format_failure(self.config.kind, detail, &locked(&self.process).stderr_tail())
     }
 
-    let payload = json!({
-        "type": "user",
-        "message": { "role": "user", "content": message }
-    });
-    let mut line_out = serde_json::to_vec(&payload).map_err(|e| format!("encode error: {e}"))?;
-    line_out.push(b'\n');
-
-    if let Err(e) = conn.stdin.write_all(&line_out).and_then(|()| conn.stdin.flush()) {
-        let stderr = conn.proc.lock().map(|p| p.stderr_tail()).unwrap_or_default();
-        return Err(format_failure(config.kind, &format!("failed to send message: {e}"), &stderr));
-    }
-
-    let mut line = String::new();
-    let mut saw_stream_text = false;
-    let mut saw_stream_thinking = false;
-    let mut seen_tool_starts = BTreeSet::new();
-    let mut seen_tool_finishes = BTreeSet::new();
-    let mut keep_alive = false;
-    let mut outcome: Result<(), String> = Ok(());
-
-    loop {
+    fn one_turn(&mut self, message: &str, ctrl: &TurnControl, on_event: &EventSink) -> Result<(), Trouble> {
+        locked(&self.process).clear_stderr_tail();
+        let interrupt = {
+            let stdin = Arc::clone(&self.stdin);
+            let request = json!({ "type": "control_request", "request_id": "stop", "request": { "subtype": "interrupt" } });
+            move || drop(write_line(&stdin, &request))
+        };
+        ctrl.stops_with(Arc::new(interrupt.clone()));
+        let sent = write_line(&self.stdin, &json!({ "type": "user", "message": { "role": "user", "content": message } }));
         if ctrl.is_stopping() {
-            break;
+            interrupt();
         }
-        line.clear();
-        match conn.stdout.read_line(&mut line) {
-            Ok(0) => {
-                if !ctrl.is_stopping() {
-                    let (detail, stderr) = conn
-                        .proc
-                        .lock()
-                        .map(|mut p| {
-                            let status = p.wait().ok();
-                            let detail = status
-                                .map(|s| format!("exited with {s}"))
-                                .unwrap_or_else(|| "closed stdout unexpectedly".into());
-                            (detail, p.stderr_tail())
-                        })
-                        .unwrap_or_else(|_| ("closed stdout unexpectedly".into(), String::new()));
-                    outcome = Err(format_failure(config.kind, &detail, &stderr));
-                }
-                break;
-            }
-            Err(e) => {
-                if !ctrl.is_stopping() {
-                    let stderr = conn.proc.lock().map(|p| p.stderr_tail()).unwrap_or_default();
-                    outcome = Err(format_failure(config.kind, &e.to_string(), &stderr));
-                }
-                break;
-            }
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
+        // One that couldn't start has said why, so what it printed is still read.
+        let mut line = Vec::new();
+        let mut heard = Heard::default();
+        loop {
+            line.clear();
+            let read = self.stdout.read_until(b'\n', &mut line);
+            if !matches!(read, Ok(n) if n > 0) {
+                let mut process = locked(&self.process);
+                let status = process.wait();
+                drop(process);
+                let detail = match (sent, read, status) {
+                    (Err(e), ..) | (_, Err(e), _) => format!("lost the connection: {e}"),
+                    (.., Some(status)) => format!("exited with {status}"),
+                    _ => "closed the connection".into(),
                 };
-                if let Some(sid) = val.get("session_id").and_then(Value::as_str)
-                    && !sid.is_empty()
-                {
-                    ctrl.set_session_id(sid.to_string(), on_event);
+                return Err(self.trouble(&detail));
+            }
+            let Ok(event) = serde_json::from_slice::<Value>(&line) else { continue };
+            let is_result = event["type"] == "result";
+            let error_kind = event["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
+            if is_result && (event["is_error"] == true || error_kind) {
+                return Err(self.result_trouble(&event));
+            }
+            // Not before: the answer to a conversation it can't find carries an id too.
+            ctrl.set_conversation(event["session_id"].as_str().unwrap_or_default(), on_event);
+            if is_result {
+                self.resuming = false;
+                return Ok(());
+            }
+            match event["type"].as_str() {
+                Some("stream_event") => heard.stream_event(&event["event"], on_event),
+                Some("assistant") => heard.assistant(&event, on_event),
+                Some("user") => heard.tool_results(&event, on_event),
+                Some("error") => {
+                    let error = &event["error"];
+                    let detail = error["message"].as_str().or(error.as_str()).unwrap_or("the connection failed");
+                    return Err(Trouble::Failed(self.failed(detail)));
                 }
-
-                match val.get("type").and_then(Value::as_str) {
-                    Some("stream_event") => {
-                        handle_stream_event(
-                            &val,
-                            on_event,
-                            &mut saw_stream_text,
-                            &mut saw_stream_thinking,
-                        );
-                    }
-                    Some("assistant") => {
-                        handle_assistant_event(
-                            &val,
-                            on_event,
-                            saw_stream_text,
-                            saw_stream_thinking,
-                            &mut seen_tool_starts,
-                        );
-                    }
-                    Some("user") => {
-                        handle_user_event(&val, on_event, &mut seen_tool_finishes);
-                    }
-                    Some("result") => {
-                        let is_error = val.get("is_error").and_then(Value::as_bool).unwrap_or(false)
-                            || val
-                                .get("subtype")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| s.starts_with("error"));
-                        if is_error {
-                            let detail = val
-                                .get("result")
-                                .and_then(Value::as_str)
-                                .or_else(|| val.get("error").and_then(Value::as_str))
-                                .unwrap_or("turn returned an error");
-                            let stderr = conn.proc.lock().map(|p| p.stderr_tail()).unwrap_or_default();
-                            outcome = Err(format_failure(config.kind, detail, &stderr));
-                        }
-                        keep_alive = !ctrl.is_stopping() && conn.is_alive();
-                        break;
-                    }
-                    Some("error") => {
-                        let detail = val
-                            .get("error")
-                            .and_then(|e| e.get("message").and_then(Value::as_str).or_else(|| e.as_str()))
-                            .unwrap_or("stream error");
-                        let stderr = conn.proc.lock().map(|p| p.stderr_tail()).unwrap_or_default();
-                        outcome = Err(format_failure(config.kind, detail, &stderr));
-                        break;
-                    }
-                    _ => {}
-                }
+                _ => {}
             }
         }
     }
 
-    if keep_alive {
-        *ctrl.claude_conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn);
-    } else {
-        ctrl.set_active_proc(None);
-        drop(conn);
+    fn result_trouble(&self, result: &Value) -> Trouble {
+        let errors = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let all = errors.collect::<Vec<_>>().join(" ");
+        let detail = [&result["result"], &result["error"]].into_iter().find_map(|v| v.as_str().filter(|s| !s.is_empty()));
+        let detail = detail.or((!all.is_empty()).then_some(all.as_str())).unwrap_or("the turn ended with an error");
+        if result["startup_failure_reason"] == "resume_target_not_found" {
+            return Trouble::ConversationGone(self.failed(detail));
+        }
+        self.trouble(detail)
     }
 
-    outcome
-}
-
-fn handle_stream_event(
-    val: &Value,
-    on_event: &EventSink,
-    saw_stream_text: &mut bool,
-    saw_stream_thinking: &mut bool,
-) {
-    let Some(event) = val.get("event") else {
-        return;
-    };
-    if event.get("type").and_then(Value::as_str) != Some("content_block_delta") {
-        return;
-    }
-    let Some(delta) = event.get("delta") else {
-        return;
-    };
-    match delta.get("type").and_then(Value::as_str) {
-        Some("text_delta") => {
-            if let Some(text) = delta.get("text").and_then(Value::as_str)
-                && !text.is_empty()
-            {
-                *saw_stream_text = true;
-                on_event(AgentEvent::Text(text.to_string()));
-            }
-        }
-        Some("thinking_delta") => {
-            if let Some(text) = delta.get("thinking").and_then(Value::as_str)
-                && !text.is_empty()
-            {
-                *saw_stream_thinking = true;
-                on_event(AgentEvent::Thinking(text.to_string()));
-            }
-        }
-        _ => {}
+    fn trouble(&self, detail: &str) -> Trouble {
+        let said = format!("{detail}\n{}", locked(&self.process).stderr_tail());
+        let gone = self.resuming && said.contains("No conversation found");
+        let failure = self.failed(detail);
+        if gone { Trouble::ConversationGone(failure) } else { Trouble::Failed(failure) }
     }
 }
 
-fn handle_assistant_event(
-    val: &Value,
-    on_event: &EventSink,
-    saw_stream_text: bool,
-    saw_stream_thinking: bool,
-    seen_tool_starts: &mut BTreeSet<String>,
-) {
-    let Some(content) = val
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    for block in content {
-        match block.get("type").and_then(Value::as_str) {
-            Some("text") if !saw_stream_text => {
-                if let Some(text) = block.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    on_event(AgentEvent::Text(text.to_string()));
+impl Connection for Claude {
+    fn turn(&mut self, message: &str, ctrl: &TurnControl, on_event: &EventSink) -> Result<(), String> {
+        let gone = match self.one_turn(message, ctrl, on_event) {
+            Ok(()) => return Ok(()),
+            Err(Trouble::Failed(why)) => return Err(why),
+            Err(Trouble::ConversationGone(why)) => why,
+        };
+        if ctrl.is_stopping() {
+            return Ok(());
+        }
+        // The message matters more than what was said before it: the video is as it was left.
+        *self = Self::start_with(&self.config, None, ctrl).map_err(|_| gone)?;
+        match self.one_turn(message, ctrl, on_event) {
+            Err(Trouble::Failed(why) | Trouble::ConversationGone(why)) => Err(why),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        matches!(locked(&self.process).try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Claude {
+    fn drop(&mut self) {
+        locked(&self.process).terminate_and_wait(Duration::from_millis(250));
+    }
+}
+
+/// What a turn has brought so far. The same things come twice: in pieces, then whole.
+#[derive(Default)]
+struct Heard {
+    text: bool,
+    thinking: bool,
+    started: HashSet<String>,
+    finished: HashSet<String>,
+}
+
+impl Heard {
+    fn stream_event(&mut self, event: &Value, on_event: &EventSink) {
+        if event["type"] != "content_block_delta" {
+            return;
+        }
+        let delta = &event["delta"];
+        let piece = |key: &str| delta[key].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+        match delta["type"].as_str() {
+            Some("text_delta") => {
+                if let Some(text) = piece("text") {
+                    self.text = true;
+                    on_event(AgentEvent::Text(text));
                 }
             }
-            Some("thinking") if !saw_stream_thinking => {
-                if let Some(text) = block.get("thinking").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    on_event(AgentEvent::Thinking(text.to_string()));
-                }
-            }
-            Some("tool_use") => {
-                let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                if !id.is_empty() && seen_tool_starts.insert(id.clone()) {
-                    let arguments = block
-                        .get("input")
-                        .map(|v| serde_json::to_string(v).unwrap_or_default())
-                        .unwrap_or_default();
-                    on_event(AgentEvent::ToolStarted { id, name, arguments });
+            Some("thinking_delta") => {
+                if let Some(text) = piece("thinking") {
+                    self.thinking = true;
+                    on_event(AgentEvent::Thinking(text));
                 }
             }
             _ => {}
         }
     }
-}
 
-fn handle_user_event(val: &Value, on_event: &EventSink, seen_tool_finishes: &mut BTreeSet<String>) {
-    let Some(content) = val
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_array)
-    else {
-        return;
-    };
-    for block in content {
-        if block.get("type").and_then(Value::as_str) == Some("tool_result") {
-            let id = block
-                .get("tool_use_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if !id.is_empty() && seen_tool_finishes.insert(id.clone()) {
-                let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-                on_event(AgentEvent::ToolFinished { id, ok: !is_error });
+    fn assistant(&mut self, event: &Value, on_event: &EventSink) {
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            let whole = |key: &str| block[key].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+            match block["type"].as_str() {
+                Some("text") if !self.text => whole("text").into_iter().for_each(|t| on_event(AgentEvent::Text(t))),
+                Some("thinking") if !self.thinking => {
+                    whole("thinking").into_iter().for_each(|t| on_event(AgentEvent::Thinking(t)));
+                }
+                Some("tool_use") => {
+                    let (Some(id), Some(name)) = (whole("id"), whole("name")) else { continue };
+                    if self.started.insert(id.clone()) {
+                        on_event(AgentEvent::ToolStarted { id, name, arguments: arguments(&block["input"]) });
+                    }
+                }
+                _ => {}
             }
         }
     }
+
+    fn tool_results(&mut self, event: &Value, on_event: &EventSink) {
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            let id = block["tool_use_id"].as_str().unwrap_or_default();
+            if block["type"] == "tool_result" && !id.is_empty() && self.finished.insert(id.into()) {
+                on_event(AgentEvent::ToolFinished { id: id.into(), ok: block["is_error"] != true });
+            }
+        }
+    }
+}
+
+/// A tool's arguments as text.
+pub(crate) fn arguments(input: &Value) -> String {
+    if input.is_null() { String::new() } else { input.to_string() }
 }

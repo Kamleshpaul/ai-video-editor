@@ -20,8 +20,41 @@ use crate::projects::Screen;
 use crate::state::{AppState, ContextMenuKind};
 use crate::theme::GenshortsTokens;
 use genshorts_core::{EditCommand, TrackKind, Transition};
-use rune::{Color, Cx, Drag, El, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, KitCx, Toast, ToastRegion};
+use rune::{Color, Cx, Drag, El, Icon, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, KitCx, Toast, ToastRegion};
+
+/// What is asked before something that can't be taken back.
+struct Ask {
+    title: &'static str,
+    why: String,
+    yes: &'static str,
+    picture: &'static Icon,
+}
+
+fn ask_first(
+    ask: Ask,
+    go: impl Fn(&mut AppState) + 'static,
+    leave: impl Fn(&mut AppState) + Copy + 'static,
+    k: &Kit,
+    t: GenshortsTokens,
+    overlays: &mut Vec<El>,
+) {
+    let why = text(ask.why).font(TextStyle::new(13.0, 400.0)).color(t.text_secondary).wrap();
+    let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(leave);
+    let yes = Button::new(ask.yes)
+        .leading(icon(ask.picture, 13.0).color(t.danger))
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Regular)
+        .on_press(go);
+    Dialog::new("ask", ask.title)
+        .open(true)
+        .width(400.0)
+        .fit()
+        .child(col().w_full().px(16.0).pt(2.0).pb(18.0).child(why))
+        .footer(row().w_full().gap(8.0).justify_end().child(cancel.build(k).key("ask-cancel")).child(yes.build(k).key("ask-yes")))
+        .on_close(leave)
+        .build(k, overlays);
+}
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();

@@ -63,6 +63,8 @@ pub enum JobEvent {
         path: PathBuf,
         result: Result<String, String>,
     },
+    /// One of them, as far as it is known by now.
+    AgentFound(AgentInfo),
     AgentsDetected(Vec<AgentInfo>),
     /// A sound the AI asked for is in a file; it still has to join the project.
     SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
@@ -677,7 +679,17 @@ pub fn spawn_register_font(sender: JobSender, path: PathBuf) {
 pub fn spawn_detect_agents(sender: JobSender) {
     spawn_guarded(sender, "Finding agents", move |s| {
         let _ = std::fs::create_dir_all(agent_dir());
-        let agents = genshorts_agent::detect();
+        // They take seconds to answer. Until then, what they said last time is good enough.
+        let file = support_dir().join("agents.json");
+        let known: Vec<AgentInfo> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for agent in known.iter().filter(|a| a.path.as_ref().is_some_and(|p| p.is_file())) {
+            s.send(JobEvent::AgentFound(agent.clone()));
+        }
+        let agents = genshorts_agent::detect_with(&known, |agent| s.send(JobEvent::AgentFound(agent.clone())));
+        if agents != known && let Ok(text) = serde_json::to_vec(&agents) {
+            // Without it the next launch is only a little slower.
+            let _ = write_whole(&file, &text);
+        }
         s.send(JobEvent::AgentsDetected(agents));
     });
 }

@@ -4,7 +4,7 @@ use crate::scenes;
 use crate::state::{AppState, ChatRole, DropPlacement, TimelineDrag};
 use crate::views;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
-use genshorts_agent::AgentEvent;
+use genshorts_agent::{AgentEvent, AgentKind};
 use genshorts_core::{EditCommand, Frame, Project};
 use std::path::PathBuf;
 
@@ -736,7 +736,6 @@ fn a_project_cannot_be_left_during_an_export() {
 
 #[test]
 fn the_model_choice_is_kept_and_always_named() {
-    use genshorts_agent::AgentKind;
     let mut s = working_state();
     s.settings.agent = Some(AgentKind::Claude);
     s.settings.model = Some("claude-sonnet-5-6".into());
@@ -938,10 +937,10 @@ fn live_start_screen_then_comments() {
         }
         println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
     };
-    wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
-    s.choose_model(genshorts_agent::AgentKind::Claude, None);
+    wait(&mut s, "agents", &|s| !s.detecting_agents);
+    s.choose_model(AgentKind::Claude, None);
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
-    s.choose_model(genshorts_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_model(AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
 
     s.brief.open = true;
@@ -1175,6 +1174,7 @@ fn a_conversation_is_still_there_after_a_restart() {
     open(&mut s);
     wait(&mut s, &|s| s.project_path.as_deref() == Some(path.as_path()));
     s.send_message("Cut the pauses", "");
+    s.session_ai.0 = Some(AgentKind::Claude);
     s.handle_agent_event(AgentEvent::Started { session_id: "one".into() });
     s.handle_agent_event(AgentEvent::Text("Done.".into()));
     s.handle_agent_event(AgentEvent::Finished);
@@ -1185,12 +1185,14 @@ fn a_conversation_is_still_there_after_a_restart() {
     wait(&mut again, &|s| s.project_path.as_deref() == Some(path.as_path()));
     let texts: Vec<&str> = again.messages.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(texts, ["Cut the pauses", "Done."]);
-    assert!(again.old_conversation);
-    // An agent that no longer knows the conversation gets a new one next time.
-    again.handle_agent_event(AgentEvent::Failed("No conversation found".into()));
-    assert!(again.conversation.is_none());
+    let conversation = Some((AgentKind::Claude, "one".to_string()));
+    assert_eq!(again.conversation, conversation);
+    again.handle_agent_event(AgentEvent::Failed("Usage limit reached until 5 pm".into()));
+    assert_eq!(again.conversation, conversation, "it can go on from there at 5 pm");
 
-    crate::jobs::spawn_save_chat(again.jobs_sender().unwrap(), path.clone(), None);
+    again.keep_settings = true;
+    again.new_chat();
+    assert!(again.messages.is_empty() && again.conversation.is_none());
     std::thread::sleep(std::time::Duration::from_millis(300));
     let mut fresh = working_state();
     open(&mut fresh);
@@ -1218,10 +1220,10 @@ fn live_the_ai_asks_and_goes_on_with_the_answer() {
         }
         println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
     };
-    wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
-    s.choose_model(genshorts_agent::AgentKind::Claude, None);
+    wait(&mut s, "agents", &|s| !s.detecting_agents);
+    s.choose_model(AgentKind::Claude, None);
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
-    s.choose_model(genshorts_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_model(AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
     s.send_prompt("Add a title with my shop's name at the start. You don't know the name or which look I want, so ask me first.");
     wait(&mut s, "questions", &|s| !s.questions.is_empty());
@@ -1679,6 +1681,56 @@ fn how_long_frames_take() {
 }
 
 #[test]
+fn a_new_chat_asks_first_and_leaves_the_video_alone() {
+    let mut rt = test_runtime(scenes::scene_editing);
+    rt.frame(0.016);
+    let before = (rt.state.messages.len(), rt.state.history.project().clone());
+    assert!(before.0 > 0);
+    rt.click("agent-new-chat");
+    rt.frame(0.016);
+    press(&mut rt, Key::Backspace, Mods::default());
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.frame(0.016);
+    assert!(!rt.state.ending_chat);
+    assert_eq!((rt.state.messages.len(), rt.state.history.project()), (before.0, &before.1));
+
+    rt.click("agent-new-chat");
+    rt.frame(0.016);
+    rt.click("ask-yes");
+    rt.frame(0.016);
+    assert!(rt.state.messages.is_empty() && !rt.state.ending_chat);
+    assert_eq!(rt.state.history.project(), &before.1);
+}
+
+#[test]
+fn a_signed_out_agent_makes_way_for_one_that_works() {
+    let mut s = working_state();
+    let agent = |kind, signed_in| genshorts_agent::AgentInfo {
+        kind,
+        label: "Agent",
+        path: Some("/bin/agent".into()),
+        checked: true,
+        version: None,
+        models: vec![genshorts_agent::AgentModel::new("m", "M")],
+        signed_in: Some(signed_in),
+        plan: None,
+        setup_hint: "",
+    };
+    // As it was at the last launch.
+    s.agent_found(agent(AgentKind::Codex, true));
+    s.agent_found(agent(AgentKind::Claude, true));
+    s.choose_model(AgentKind::Claude, Some("m".into()));
+    assert!(s.agent_ready(), "nobody has to wait for the others");
+    let order: Vec<_> = s.detected_agents.iter().map(|a| a.kind).collect();
+    assert_eq!(order, [AgentKind::Claude, AgentKind::Codex]);
+    let first = s.chosen_ai();
+
+    s.agents_detected(vec![agent(AgentKind::Claude, false), agent(AgentKind::Codex, true)]);
+    assert_eq!(s.settings.agent, Some(AgentKind::Codex));
+    assert_ne!(s.chosen_ai(), first, "so the next message starts the other one");
+}
+
+#[test]
 fn deleting_a_project_asks_first() {
     let mut rt = test_runtime(scenes::scene_home);
     rt.frame(0.016);
@@ -1687,7 +1739,7 @@ fn deleting_a_project_asks_first() {
     rt.click("project-trash-1");
     rt.frame(0.016);
     assert_eq!(names(&rt), before);
-    rt.click("delete-cancel-btn");
+    rt.click("ask-cancel");
     rt.frame(0.016);
     assert!(rt.state.shelf.deleting.is_none());
     assert_eq!(names(&rt), before);
@@ -1701,7 +1753,7 @@ fn deleting_a_project_asks_first() {
 
     rt.click("project-trash-1");
     rt.frame(0.016);
-    rt.click("delete-confirm-btn");
+    rt.click("ask-yes");
     rt.frame(0.016);
     assert_eq!(names(&rt), [before[0].clone(), before[2].clone()]);
 }

@@ -19,11 +19,15 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         return true;
     }
-    // The export window lies over everything: nothing under it may change unseen.
+    // These lie over everything: nothing under them may change unseen.
     if s.export.open {
         let closes = ev.key == Key::Escape && s.export.phase != ExportPhase::Running;
         s.export.open = !closes;
         return closes;
+    }
+    if s.ending_chat {
+        s.ending_chat = ev.key != Key::Escape;
+        return !s.ending_chat;
     }
     if s.watching && !works_in_full_screen(&ev.key) {
         return false;

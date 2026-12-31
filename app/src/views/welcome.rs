@@ -101,6 +101,8 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El
     let using = !s.settings.by_hand && s.settings.welcomed && s.settings.agent == Some(kind) && agent.ready();
     let status = if !installed {
         agent.setup_hint.replace('`', "")
+    } else if !agent.checked {
+        "Checking…".to_string()
     } else {
         let mut parts = vec![match agent.signed_in {
             Some(true) => agent.plan.clone().unwrap_or_else(|| "Signed in".into()),
@@ -115,7 +117,7 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El
     };
 
     let mut right = row().gap(6.0).center_y();
-    if let Some(program) = agent.path.clone().filter(|_| agent.signed_in != Some(true)) {
+    if let Some(program) = agent.path.clone().filter(|_| agent.checked && agent.signed_in != Some(true)) {
         right = right.child(
             Button::new("Sign in…")
                 .leading(icon(&glyphs::SIGN_IN, 12.0).color(if agent.signed_in == Some(false) { Color::WHITE } else { t.text_secondary }))

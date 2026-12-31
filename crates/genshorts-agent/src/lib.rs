@@ -13,12 +13,14 @@ mod claude;
 mod codex;
 pub mod detect;
 pub mod mcp;
+mod path;
 mod proc;
 pub mod prompt;
+mod rpc;
 pub mod server;
 pub mod session;
 pub mod tools;
 
-pub use detect::{AgentEffort, AgentInfo, AgentKind, AgentModel, detect};
+pub use detect::{AgentEffort, AgentInfo, AgentKind, AgentModel, detect, detect_with};
 pub use server::{ToolContent, ToolHost, ToolReply, ToolServer};
 pub use session::{AgentEvent, Session, SessionConfig};

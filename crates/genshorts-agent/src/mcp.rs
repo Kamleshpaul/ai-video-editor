@@ -9,7 +9,8 @@ use std::time::Duration;
 
 const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_VERSION: &str = "2025-03-26";
-const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Writing captions for a long recording takes a while. The agents are told to wait as long.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(65 * 60);
 
 /// *Blocking* until stdin closes.
 pub fn run_stdio(socket: &Path) -> std::io::Result<()> {

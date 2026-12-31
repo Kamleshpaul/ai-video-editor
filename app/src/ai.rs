@@ -25,6 +25,9 @@ pub struct Settings {
     pub spoken: Option<String>,
 }
 
+/// An agent, its model and how hard it thinks.
+pub type AiChoice = (Option<AgentKind>, Option<String>, Option<String>);
+
 /// Spoken languages to offer, all recognised on the Mac itself. Indian English writes the Hindi in
 /// mixed speech in Latin letters; "hi-IN-translit" does the opposite, English in Devanagari.
 pub const LANGUAGES: [(Option<&str>, &str); 4] = [
@@ -82,6 +85,10 @@ impl<'a> PickerRow<'a> {
 }
 
 impl AppState {
+    pub fn chosen_ai(&self) -> AiChoice {
+        (self.settings.agent, self.settings.model.clone(), self.settings.effort.clone())
+    }
+
     pub fn current_agent(&self) -> Option<&AgentInfo> {
         let kind = self.settings.agent?;
         self.detected_agents.iter().find(|a| a.kind == kind && a.ready())
@@ -106,6 +113,13 @@ impl AppState {
             Some(effort) => format!("{} {}", model.label, effort.label()),
             None => model.label.clone(),
         })
+    }
+
+    /// One agent, while the others are still being asked. The choice waits until all have answered.
+    pub fn agent_found(&mut self, agent: AgentInfo) {
+        self.detected_agents.retain(|a| a.kind != agent.kind);
+        self.detected_agents.push(agent);
+        self.detected_agents.sort_by_key(AgentInfo::place);
     }
 
     /// Keeps the saved choice if it still exists, else picks the first agent that can be used.

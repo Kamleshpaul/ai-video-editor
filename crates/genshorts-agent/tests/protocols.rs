@@ -44,6 +44,7 @@ fn base_config(kind: AgentKind, program: PathBuf, cwd: &Path) -> SessionConfig {
     SessionConfig {
         kind,
         program,
+        version: None,
         model: Some("test-model".into()),
         effort: Some("high".into()),
         cwd: cwd.to_path_buf(),
@@ -71,329 +72,475 @@ fn done_count(events: &[AgentEvent]) -> usize {
         .count()
 }
 
-#[test]
-fn claude_streaming_tools_resume_and_failure() {
-    let dir = TempDir::new("claude");
-    let script = write_script(
-        dir.path(),
-        "fake-claude",
-        r#"
-import sys, json, time
+/// A session and all it reported.
+struct Talk {
+    session: Session,
+    events: Arc<Mutex<Vec<AgentEvent>>>,
+}
+
+impl Talk {
+    fn new(config: SessionConfig) -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        Self { session: Session::new(config, Arc::new(move |ev| sink.lock().unwrap().push(ev))), events }
+    }
+
+    /// Runs one turn and gives what it brought.
+    fn turn(&self, message: &str) -> Vec<AgentEvent> {
+        self.events.lock().unwrap().clear();
+        self.session.send(message).unwrap();
+        self.finished()
+    }
+
+    fn finished(&self) -> Vec<AgentEvent> {
+        wait_until(&self.events, |ev| done_count(ev) == 1, Duration::from_secs(8));
+        self.events.lock().unwrap().clone()
+    }
+
+    /// Starts a turn, stops it once `begun` shows in the log, and says how long that took.
+    fn stopped(&self, message: &str, log: &Path, begun: &str) -> (Vec<AgentEvent>, Duration) {
+        self.events.lock().unwrap().clear();
+        let before = lines(log).iter().filter(|l| l.contains(begun)).count();
+        self.session.send(message).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lines(log).iter().filter(|l| l.contains(begun)).count() == before {
+            assert!(Instant::now() < deadline, "it never began: {:?}", lines(log));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = Instant::now();
+        self.session.stop();
+        let events = self.finished();
+        (events, asked.elapsed())
+    }
+}
+
+fn said(events: &[AgentEvent]) -> String {
+    let text = |e: &AgentEvent| if let AgentEvent::Text(t) = e { Some(t.clone()) } else { None };
+    events.iter().filter_map(text).collect()
+}
+
+fn why(events: &[AgentEvent]) -> &str {
+    match events.last() {
+        Some(AgentEvent::Failed(why)) => why,
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+fn lines(log: &Path) -> Vec<String> {
+    fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+fn count(log: &Path, what: &str) -> usize {
+    lines(log).iter().filter(|l| l.starts_with(what)).count()
+}
+
+/// What every fake agent begins with: it keeps a log of what it was told.
+const FAKE: &str = r#"
+import json, os, sys, threading, time
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
+LOCK = threading.Lock()
+def log(text):
+    with open(LOG, "a") as f:
+        f.write(text + "\n")
+def send(message):
+    with LOCK:
+        sys.stdout.write(json.dumps(message) + "\n")
+        sys.stdout.flush()
 args = sys.argv[1:]
+log("START " + " ".join(args[:3]))
+"#;
+
+fn fake(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
+    (write_script(dir, "fake-agent", &format!("{FAKE}{body}")), dir.join("log"))
+}
+
+const FAKE_CLAUDE: &str = r#"
 resumed = args[args.index("--resume") + 1] if "--resume" in args else None
 sid = resumed or "claude-sess-1"
-print(json.dumps({"type":"system","subtype":"init","session_id":sid}), flush=True)
+assert os.environ["MCP_CONNECTION_NONBLOCKING"] == "0"
+server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["genshorts"]
+assert server["alwaysLoad"] and server["timeout"] > 600000
+def result(**more):
+    send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": sid, **more})
+def text(piece):
+    send({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": piece}}})
+if resumed == "forgotten":
+    send({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "another-id",
+          "errors": ["No conversation found with session ID: forgotten"], "startup_failure_reason": "resume_target_not_found"})
+    sys.stderr.write("No conversation found with session ID: forgotten\n")
+    sys.exit(1)
+send({"type": "system", "subtype": "init", "session_id": sid})
 for line in sys.stdin:
-    msg = json.loads(line)
-    text = msg["message"]["content"]
-    if text == "fail-auth":
-        sys.stderr.write("Error: Invalid API key\n")
-        sys.stderr.flush()
-        print(json.dumps({"type":"result","subtype":"error_during_execution","is_error":True,"result":"Unauthorized","session_id":sid}), flush=True)
+    message = json.loads(line)
+    if message["type"] == "control_request":
+        log("STOP " + message["request"]["subtype"])
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"]}})
+        result(subtype="error_during_execution", is_error=True, terminal_reason="aborted_streaming")
         continue
-    if text == "fail-boom":
-        sys.stderr.write("boom detail on stderr\n")
-        sys.stderr.flush()
-        print(json.dumps({"type":"result","subtype":"error_during_execution","is_error":True,"result":"model exploded","session_id":sid}), flush=True)
-        continue
-    if text == "hang":
+    asked = message["message"]["content"]
+    log("ASKED " + asked)
+    if asked == "fail-auth":
+        sys.stderr.write("Error: Invalid API key\n"); sys.stderr.flush()
+        result(subtype="error_during_execution", is_error=True, result="Unauthorized")
+    elif asked == "fail-boom":
+        sys.stderr.write("boom detail on stderr\n"); sys.stderr.flush()
+        result(subtype="error_during_execution", is_error=True, result="", errors=["model exploded"])
+    elif "tidy" in asked and "new one" not in asked:
+        result(subtype="success", is_error=True, result="Prompt is too long")
+    elif asked == "hang":
+        pass
+    elif asked == "hang-deaf":
         time.sleep(30)
-        continue
-    print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan..."}}}), flush=True)
-    print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi "}}}), flush=True)
-    print(json.dumps({"type":"assistant","message":{"content":[
-        {"type":"text","text":"Hi there"},
-        {"type":"tool_use","id":"tu1","name":"mcp__genshorts__get_project","input":{}}
-    ]}}), flush=True)
-    print(json.dumps({"type":"user","message":{"content":[
-        {"type":"tool_result","tool_use_id":"tu1","is_error":False}
-    ]}}), flush=True)
-    assert args[args.index("--model") + 1] == "test-model" and args[args.index("--effort") + 1] == "high"
-    tag = f"resumed={resumed}" if resumed else "fresh"
-    print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":tag}}}), flush=True)
-    print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":"done","session_id":sid}), flush=True)
-"#,
+    else:
+        send({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "plan..."}}})
+        text("Hi ")
+        text("there")
+        send({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "Hi there"},
+            {"type": "tool_use", "id": "tu1", "name": "mcp__genshorts__get_project", "input": {}}]}})
+        send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "is_error": False}]}})
+        assert args[args.index("--model") + 1] == "test-model" and args[args.index("--effort") + 1] == "high"
+        text(f"resumed={resumed}" if resumed else "fresh")
+        result()
+"#;
+
+#[test]
+fn claude_streams_tools_and_failures() {
+    let dir = TempDir::new("claude");
+    let (program, log) = fake(dir.path(), FAKE_CLAUDE);
+    let talk = Talk::new(base_config(AgentKind::Claude, program.clone(), dir.path()));
+    let tool = |id: &str| AgentEvent::ToolStarted { id: id.into(), name: "get_project".into(), arguments: "{}".into() };
+    assert_eq!(
+        talk.turn("hello"),
+        [
+            AgentEvent::Started { session_id: "claude-sess-1".into() },
+            AgentEvent::Thinking("plan...".into()),
+            AgentEvent::Text("Hi ".into()),
+            AgentEvent::Text("there".into()),
+            tool("tu1"),
+            AgentEvent::ToolFinished { id: "tu1".into(), ok: true },
+            AgentEvent::Text("\n\nfresh".into()),
+            AgentEvent::Finished,
+        ],
+        "each thing once, in order"
     );
+    assert!(why(&talk.turn("fail-auth")).contains("not signed in"));
+    let failed = talk.turn("fail-boom");
+    assert!(why(&failed).contains("model exploded") && why(&failed).contains("boom detail on stderr"), "{failed:?}");
+    assert_eq!(said(&talk.turn("again")), "Hi there\n\nfresh");
+    assert_eq!(count(&log, "START"), 1, "one process for the whole conversation");
 
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = {
-        let e = Arc::clone(&events);
-        Arc::new(move |ev| e.lock().unwrap().push(ev))
-    };
-    let sess = Session::new(base_config(AgentKind::Claude, script.clone(), dir.path()), sink);
-    sess.send("hello").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 1, Duration::from_secs(5));
-    {
-        let ev = events.lock().unwrap();
-        assert!(ev.contains(&AgentEvent::Started { session_id: "claude-sess-1".into() }));
-        assert!(ev.contains(&AgentEvent::Thinking("plan...".into())));
-        assert!(ev.contains(&AgentEvent::Text("Hi ".into())));
-        assert!(ev.contains(&AgentEvent::Text("fresh".into())));
-        assert!(!ev.contains(&AgentEvent::Text("Hi there".into())), "should not duplicate text from assistant block");
-        assert!(ev.contains(&AgentEvent::ToolStarted {
-            id: "tu1".into(),
-            name: "get_project".into(),
-            arguments: "{}".into()
-        }));
-        assert!(ev.contains(&AgentEvent::ToolFinished { id: "tu1".into(), ok: true }));
-        assert_eq!(ev.last(), Some(&AgentEvent::Finished));
-    }
-
-    // Auth failure produces friendly sign-in hint
-    sess.send("fail-auth").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 2, Duration::from_secs(5));
-    match events.lock().unwrap().last() {
-        Some(AgentEvent::Failed(msg)) => assert!(msg.contains("not signed in"), "got: {msg}"),
-        other => panic!("expected Failed, got {other:?}"),
-    }
-
-    // Non-auth failure includes detail and stderr tail
-    sess.send("fail-boom").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 3, Duration::from_secs(5));
-    match events.lock().unwrap().last() {
-        Some(AgentEvent::Failed(msg)) => {
-            assert!(msg.contains("model exploded"), "got: {msg}");
-            assert!(msg.contains("boom detail on stderr"), "got: {msg}");
-        }
-        other => panic!("expected Failed, got {other:?}"),
-    }
-
-    // Stop interrupts a hung turn cleanly and emits Finished
-    sess.send("hang").unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(sess.is_busy());
-    sess.stop();
-    wait_until(&events, |ev| done_count(ev) == 4, Duration::from_secs(5));
-    assert!(!sess.is_busy());
-    assert_eq!(events.lock().unwrap().last(), Some(&AgentEvent::Finished));
-
-    // New Session with resume passes --resume
-    let events2 = Arc::new(Mutex::new(Vec::new()));
-    let sink2 = {
-        let e = Arc::clone(&events2);
-        Arc::new(move |ev| e.lock().unwrap().push(ev))
-    };
-    let mut cfg2 = base_config(AgentKind::Claude, script, dir.path());
-    cfg2.resume = Some("claude-sess-1".into());
-    let sess2 = Session::new(cfg2, sink2);
-    sess2.send("follow up").unwrap();
-    wait_until(&events2, |ev| done_count(ev) == 1, Duration::from_secs(5));
-    assert!(events2.lock().unwrap().contains(&AgentEvent::Text("resumed=claude-sess-1".into())));
+    // Another session goes on with the conversation.
+    let mut config = base_config(AgentKind::Claude, program, dir.path());
+    config.resume = Some("claude-sess-1".into());
+    assert_eq!(said(&Talk::new(config).turn("follow up")), "Hi there\n\nresumed=claude-sess-1");
 }
 
 #[test]
-fn acp_streaming_permissions_tools_stop_and_resume() {
-    let dir = TempDir::new("acp");
-    let log_path = dir.path().join("acp.log");
-    let script = write_script(
-        dir.path(),
-        "fake-acp",
-        &format!(
-            r#"
-import sys, json, time, threading, os
-log_path = {:?}
-write_lock = threading.Lock()
-cancel_event = threading.Event()
-def send(obj):
-    with write_lock:
-        sys.stdout.write(json.dumps(obj) + "\n")
-        sys.stdout.flush()
-def log(msg):
-    with open(log_path, "a") as f:
-        f.write(msg + "\n")
+fn claude_stops_and_stays() {
+    let dir = TempDir::new("claude-stop");
+    let (program, log) = fake(dir.path(), FAKE_CLAUDE);
+    let talk = Talk::new(base_config(AgentKind::Claude, program, dir.path()));
+    let (events, took) = talk.stopped("hang", &log, "ASKED hang");
+    assert_eq!(events.last(), Some(&AgentEvent::Finished), "{events:?}");
+    assert!(took < Duration::from_millis(900), "{took:?}");
+    assert!(!talk.session.is_busy());
+    assert_eq!(said(&talk.turn("go on")), "Hi there\n\nfresh");
+    assert_eq!((count(&log, "STOP interrupt"), count(&log, "START")), (1, 1), "the same process answers");
 
-log("OPENCODE_CONFIG=" + os.environ.get("OPENCODE_CONFIG_CONTENT", ""))
-pending_perms = {{}}
-sid = "acp-sess-99"
-selected_model = None
-def handle_prompt(rid, text):
-    cancel_event.clear()
+    // One that doesn't listen is ended, and the next message starts another with the conversation.
+    let (events, took) = talk.stopped("hang-deaf", &log, "ASKED hang-deaf");
+    assert_eq!(events.last(), Some(&AgentEvent::Finished), "{events:?}");
+    assert!(took > Duration::from_millis(1500) && took < Duration::from_secs(4), "{took:?}");
+    assert_eq!(said(&talk.turn("and now")), "Hi there\n\nresumed=claude-sess-1");
+    assert_eq!(count(&log, "START"), 2);
+}
+
+#[test]
+fn a_conversation_claude_no_longer_has_begins_anew() {
+    let dir = TempDir::new("claude-gone");
+    let (program, log) = fake(dir.path(), FAKE_CLAUDE);
+    let mut config = base_config(AgentKind::Claude, program, dir.path());
+    config.resume = Some("forgotten".into());
+    let events = Talk::new(config).turn("hello");
+    assert!(said(&events).starts_with("The AI no longer has our earlier messages"), "{events:?}");
+    assert!(said(&events).ends_with("Hi there\n\nfresh"));
+    let started: Vec<&AgentEvent> = events.iter().filter(|e| matches!(e, AgentEvent::Started { .. })).collect();
+    assert_eq!(started, [&AgentEvent::Started { session_id: "claude-sess-1".into() }]);
+    assert_eq!((count(&log, "START"), count(&log, "ASKED hello")), (2, 1));
+}
+
+#[test]
+fn a_chat_that_has_grown_too_long_goes_on_in_a_new_one() {
+    let dir = TempDir::new("claude-long");
+    let (program, log) = fake(dir.path(), FAKE_CLAUDE);
+    let talk = Talk::new(base_config(AgentKind::Claude, program, dir.path()));
+    assert!(why(&talk.turn("tidy it up")).contains("too long"), "with nothing before it, a new one wouldn't help");
+    talk.turn("hello");
+    let events = talk.turn("tidy it up");
+    assert_eq!(events.last(), Some(&AgentEvent::Finished), "{events:?}");
+    assert!(said(&events).starts_with("Our chat had grown too long") && said(&events).ends_with("fresh"), "{events:?}");
+    assert_eq!(count(&log, "START"), 2);
+    assert!(lines(&log).iter().any(|l| l.contains("look at it before you change anything")), "{:?}", lines(&log));
+}
+
+const FAKE_ACP: &str = r#"
+log("SETTINGS " + os.environ.get("OPENCODE_CONFIG_CONTENT", ""))
+asked, stop = {}, threading.Event()
+sid, model = "acp-sess-99", None
+MODELS = [{"id": "model", "category": "model", "type": "select", "currentValue": "default", "options": []}]
+def reply(rid, result):
+    send({"jsonrpc": "2.0", "id": rid, "result": result})
+def fail(rid, code, message, **data):
+    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message, "data": data}})
+def update(kind, **more):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": kind, **more}}})
+def permission(rid, call):
+    asked[rid] = threading.Event()
+    send({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": call,
+          "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]}})
+    asked[rid].wait(timeout=5)
+def prompt(rid, text):
+    log("PROMPT " + text.splitlines()[-1] + (" WITH INSTRUCTIONS" if len(text) > 500 else ""))
     if text.endswith("fail"):
-        send({{"jsonrpc":"2.0","id":rid,"error":{{"code":-32000,"message":"Authentication required"}}}})
-        return
+        return fail(rid, -32000, "Something it wants first")
+    if text.endswith("broken"):
+        return fail(rid, -32603, "Internal error", details="the provider is down")
     if text.endswith("hang"):
-        cancel_event.wait(timeout=30)
-        send({{"jsonrpc":"2.0","id":rid,"result":{{"stopReason":"cancelled"}}}})
-        return
-    send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking"}}}}}}}})
-    # Ask permission for a genshorts tool (must be allowed)
-    ev1 = threading.Event()
-    pending_perms[100] = ev1
-    send({{"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{{"sessionId":sid,"toolCall":{{"title":"genshorts_get_project","kind":"other"}},"options":[{{"optionId":"allow1","kind":"allow_once"}},{{"optionId":"deny1","kind":"reject_once"}}]}}}} )
-    ev1.wait(timeout=5)
-    # Ask permission for bash (must be denied!)
-    ev2 = threading.Event()
-    pending_perms[101] = ev2
-    send({{"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{{"sessionId":sid,"toolCall":{{"title":"bash","kind":"execute"}},"options":[{{"optionId":"allow2","kind":"allow_once"}},{{"optionId":"deny2","kind":"reject_once"}}]}}}} )
-    ev2.wait(timeout=5)
-    send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"genshorts_get_project","rawInput":{{}}}}}}}})
-    send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc1","status":"completed"}}}}}})
-    send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":f"model={{selected_model}}"}}}}}}}})
-    send({{"jsonrpc":"2.0","id":rid,"result":{{"stopReason":"end_turn"}}}})
-
+        stop.wait(timeout=30)
+        stop.clear()
+        return reply(rid, {"stopReason": "cancelled"})
+    update("agent_thought_chunk", content={"type": "text", "text": "thinking"})
+    permission(100, {"title": "genshorts_get_project", "kind": "other"})
+    permission(101, {"title": "bash", "kind": "execute"})
+    update("tool_call", toolCallId="tc1", title="genshorts_get_project", rawInput={})
+    update("tool_call_update", toolCallId="tc1", status="completed")
+    update("agent_message_chunk", content={"type": "text", "text": f"model={model}"})
+    reply(rid, {"stopReason": "end_turn"})
 for line in sys.stdin:
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if method is None and mid in pending_perms:
-        log(f"PERM:{{mid}}:{{json.dumps(msg.get('result'))}}")
-        pending_perms.pop(mid).set()
+    m = json.loads(line)
+    rid, method, params = m.get("id"), m.get("method"), m.get("params", {})
+    if method is None:
+        log(f"ANSWER {rid} {m['result']['outcome'].get('optionId')}")
+        asked.pop(rid).set()
+    elif method == "initialize":
+        log("ABLE " + json.dumps(params["clientCapabilities"]))
+        reply(rid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}})
+    elif method == "session/new":
+        if os.path.exists(os.path.join(os.path.dirname(LOG), "slow")):
+            log("SLOW")
+            time.sleep(30)
+        reply(rid, {"sessionId": sid, "configOptions": MODELS})
+    elif method in ("session/resume", "session/load"):
+        log(f"{method} {params['sessionId']}")
+        if params["sessionId"] == "forgotten":
+            fail(rid, -32602, "no such session")
+        else:
+            reply(rid, {"configOptions": MODELS})
+    elif method == "session/set_config_option":
+        if params["value"] == "gone-model":
+            fail(rid, -32602, "unknown model")
+            continue
+        model = params["value"]
+        reply(rid, {})
+    elif method == "session/prompt":
+        threading.Thread(target=prompt, args=(rid, params["prompt"][0]["text"]), daemon=True).start()
+    elif method == "session/cancel":
+        log("CANCEL")
+        stop.set()
+"#;
+
+#[test]
+fn acp_streams_and_lets_only_our_tools_through() {
+    let dir = TempDir::new("acp");
+    let (program, log) = fake(dir.path(), FAKE_ACP);
+    let talk = Talk::new(base_config(AgentKind::OpenCode, program.clone(), dir.path()));
+    assert_eq!(
+        talk.turn("hello"),
+        [
+            AgentEvent::Started { session_id: "acp-sess-99".into() },
+            AgentEvent::Thinking("thinking".into()),
+            AgentEvent::ToolStarted { id: "tc1".into(), name: "get_project".into(), arguments: "{}".into() },
+            AgentEvent::ToolFinished { id: "tc1".into(), ok: true },
+            AgentEvent::Text("model=test-model".into()),
+            AgentEvent::Finished,
+        ]
+    );
+    let heard = lines(&log);
+    assert!(heard.contains(&"ABLE {}".into()), "it is offered no files and no terminal: {heard:?}");
+    assert!(heard.contains(&"ANSWER 100 allow".into()) && heard.contains(&"ANSWER 101 deny".into()), "{heard:?}");
+    assert!(heard.iter().any(|l| l.starts_with("SETTINGS") && l.contains("deny")), "{heard:?}");
+
+    // It stops when asked and answers the next message; what it is here for is said only once.
+    let (events, took) = talk.stopped("hang", &log, "PROMPT hang");
+    assert_eq!(events.last(), Some(&AgentEvent::Finished));
+    assert!(took < Duration::from_millis(900), "{took:?}");
+    assert_eq!(said(&talk.turn("go on")), "model=test-model");
+    assert_eq!((count(&log, "CANCEL"), count(&log, "START")), (1, 1));
+    let told: Vec<String> = lines(&log).into_iter().filter(|l| l.starts_with("PROMPT")).collect();
+    assert_eq!(told, ["PROMPT hello WITH INSTRUCTIONS", "PROMPT hang", "PROMPT go on"]);
+
+    assert!(why(&talk.turn("fail")).contains("opencode auth login"));
+    assert!(why(&talk.turn("broken")).contains("the provider is down"));
+}
+
+#[test]
+fn acp_goes_on_with_a_conversation_or_begins_another() {
+    let dir = TempDir::new("acp-resume");
+    let (program, log) = fake(dir.path(), FAKE_ACP);
+    let mut config = base_config(AgentKind::OpenCode, program, dir.path());
+    config.resume = Some("acp-sess-7".into());
+    assert_eq!(said(&Talk::new(config.clone()).turn("next")), "model=test-model");
+    assert_eq!((count(&log, "session/resume acp-sess-7"), count(&log, "session/load")), (1, 0));
+    assert_eq!(count(&log, "PROMPT next WITH"), 0, "it knows what it is here for");
+
+    config.resume = Some("forgotten".into());
+    let events = Talk::new(config.clone()).turn("next");
+    assert_eq!(events[0], AgentEvent::Started { session_id: "acp-sess-99".into() });
+    assert_eq!(count(&log, "PROMPT next WITH"), 1);
+
+    // Another model than the one chosen would be a surprise.
+    config.model = Some("gone-model".into());
+    let events = Talk::new(config).turn("next");
+    assert_eq!(why(&events), "OpenCode can't use the model gone-model: unknown model");
+}
+
+#[test]
+fn stopping_works_while_an_agent_is_still_starting() {
+    let dir = TempDir::new("acp-slow");
+    let (program, log) = fake(dir.path(), FAKE_ACP);
+    fs::write(dir.path().join("slow"), "").unwrap();
+    let talk = Talk::new(base_config(AgentKind::Copilot, program, dir.path()));
+    let (events, took) = talk.stopped("hello", &log, "SLOW");
+    assert_eq!(events, [AgentEvent::Finished]);
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    fs::remove_file(dir.path().join("slow")).unwrap();
+    assert_eq!(said(&talk.turn("hello")), "model=test-model");
+}
+
+const FAKE_CODEX: &str = r#"
+assert args[0] == "app-server"
+def reply(rid, result):
+    send({"id": rid, "result": result})
+def notice(method, **params):
+    send({"method": method, "params": {"threadId": thread, **params}})
+def item(kind, **item):
+    notice("item/" + kind, item=item)
+def done(turn, status, error=None):
+    notice("turn/completed", turn={"id": turn, "status": status, "error": error})
+thread, turns, initialized = None, 0, False
+for line in sys.stdin:
+    m = json.loads(line)
+    rid, method, params = m.get("id"), m.get("method"), m.get("params", {})
+    if method is None:
+        log("ANSWER " + json.dumps(m.get("result")))
         continue
     if method == "initialize":
-        log("CAPS=" + json.dumps(msg["params"].get("clientCapabilities")))
-        send({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":True}}}}}})
-    elif method == "session/new":
-        send({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":sid,"configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"default","options":[{{"value":"test-model","name":"Test"}}]}}]}}}})
-    elif method == "session/load":
-        sid = msg["params"]["sessionId"]
-        log("LOADED=" + sid)
-        send({{"jsonrpc":"2.0","id":mid,"result":{{"configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"default","options":[]}}]}}}})
-    elif method == "session/set_config_option":
-        selected_model = msg["params"]["value"]
-        send({{"jsonrpc":"2.0","id":mid,"result":{{}}}})
-    elif method == "session/prompt":
-        txt = msg["params"]["prompt"][0]["text"]
-        threading.Thread(target=handle_prompt, args=(mid, txt), daemon=True).start()
-    elif method == "session/cancel":
-        log("CANCELLED")
-        cancel_event.set()
-"#,
-            log_path.to_string_lossy()
-        ),
+        assert params["capabilities"]["experimentalApi"] and params["clientInfo"]["name"] == "genshorts"
+        reply(rid, {"userAgent": "fake"})
+    elif method == "initialized":
+        initialized = True
+    elif method == "account/read":
+        assert initialized
+        out = os.path.exists(os.path.join(os.path.dirname(LOG), "signed-out"))
+        reply(rid, {"account": None if out else {"type": "chatgpt", "planType": "plus"}, "requiresOpenaiAuth": True})
+    elif method == "config/read":
+        reply(rid, {"config": {"mcp_servers": {"github.tools": {"command": "x"}}}})
+    elif method in ("thread/start", "thread/resume"):
+        servers = params["config"]["mcp_servers"]
+        ours = servers["genshorts"]
+        assert ours["default_tools_approval_mode"] == "approve" and ours["args"][:2] == ["mcp", "--socket"]
+        assert servers["github.tools"] == {"enabled": False}
+        assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"
+        assert len(params["developerInstructions"]) > 500
+        log(f"{method} {params.get('threadId')} model={params['model']}")
+        if params.get("threadId") == "forgotten":
+            send({"id": rid, "error": {"code": -32600, "message": "no rollout found for thread id forgotten"}})
+            continue
+        thread = params.get("threadId") or "codex-thread-7"
+        reply(rid, {"thread": {"id": thread}, "model": params["model"]})
+    elif method == "turn/interrupt":
+        log("INTERRUPT " + params["turnId"])
+        reply(rid, {})
+        done(params["turnId"], "interrupted")
+    elif method == "turn/start":
+        turns += 1
+        turn, text = f"turn-{turns}", params["input"][0]["text"]
+        assert params["effort"] == "high"
+        reply(rid, {"turn": {"id": turn, "status": "inProgress"}})
+        log("ASKED " + text)
+        if text == "hang":
+            continue
+        if text == "crash":
+            sys.stderr.write("thread 'main' panicked\n"); sys.stderr.flush()
+            os._exit(101)
+        if text == "fail":
+            done(turn, "failed", {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"})
+            continue
+        if text == "signed out":
+            done(turn, "failed", {"message": "401", "codexErrorInfo": "unauthorized"})
+            continue
+        send({"method": "item/agentMessage/delta", "params": {"threadId": "a-helper", "itemId": "x", "delta": "not for you"}})
+        notice("item/reasoning/summaryTextDelta", itemId="r1", delta="planning")
+        notice("item/agentMessage/delta", itemId="a1", delta="Let me ")
+        notice("item/agentMessage/delta", itemId="a1", delta="look.")
+        item("completed", type="agentMessage", id="a1", text="Let me look.")
+        send({"id": 900 + turns, "method": "mcpServer/elicitation/request", "params": {"threadId": thread, "serverName": "genshorts", "mode": "form", "message": "ok?"}})
+        item("started", type="mcpToolCall", id="m1", server="genshorts", tool="get_project", arguments={}, status="inProgress")
+        item("completed", type="mcpToolCall", id="m1", server="genshorts", tool="get_project", arguments={}, status="completed", error=None)
+        item("completed", type="agentMessage", id="a2", text="It is empty.")
+        item("completed", type="agentMessage", id="a3", text="Shall I begin?")
+        done("another-turn", "completed")
+        done(turn, "completed")
+"#;
+
+#[test]
+fn codex_streams_through_its_app_server() {
+    let dir = TempDir::new("codex");
+    let (program, log) = fake(dir.path(), FAKE_CODEX);
+    let talk = Talk::new(base_config(AgentKind::Codex, program.clone(), dir.path()));
+    let events = talk.turn("hello");
+    assert_eq!(
+        events,
+        [
+            AgentEvent::Started { session_id: "codex-thread-7".into() },
+            AgentEvent::Thinking("planning".into()),
+            AgentEvent::Text("Let me ".into()),
+            AgentEvent::Text("look.".into()),
+            AgentEvent::ToolStarted { id: "m1".into(), name: "get_project".into(), arguments: "{}".into() },
+            AgentEvent::ToolFinished { id: "m1".into(), ok: true },
+            AgentEvent::Text("\n\nIt is empty.".into()),
+            AgentEvent::Text("\n\nShall I begin?".into()),
+            AgentEvent::Finished,
+        ]
     );
+    assert!(lines(&log).iter().any(|l| l.starts_with("ANSWER") && l.contains("accept")), "{:?}", lines(&log));
 
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = {
-        let e = Arc::clone(&events);
-        Arc::new(move |ev| e.lock().unwrap().push(ev))
-    };
-    let sess = Session::new(base_config(AgentKind::OpenCode, script.clone(), dir.path()), sink);
-    sess.send("hello").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 1, Duration::from_secs(5));
-    {
-        let ev = events.lock().unwrap();
-        assert!(ev.contains(&AgentEvent::Started { session_id: "acp-sess-99".into() }));
-        assert!(ev.contains(&AgentEvent::Thinking("thinking".into())));
-        assert!(ev.contains(&AgentEvent::ToolStarted {
-            id: "tc1".into(),
-            name: "get_project".into(),
-            arguments: "{}".into()
-        }));
-        assert!(ev.contains(&AgentEvent::ToolFinished { id: "tc1".into(), ok: true }));
-        assert!(ev.contains(&AgentEvent::Text("model=test-model".into())));
-        assert_eq!(ev.last(), Some(&AgentEvent::Finished));
-    }
+    let (events, took) = talk.stopped("hang", &log, "ASKED hang");
+    assert_eq!(events.last(), Some(&AgentEvent::Finished));
+    assert!(took < Duration::from_millis(900), "{took:?}");
+    assert_eq!(why(&talk.turn("fail")), "Codex failed: You've hit your usage limit.");
+    assert!(why(&talk.turn("signed out")).contains("codex login"));
+    assert_eq!((count(&log, "INTERRUPT turn-2"), count(&log, "START")), (1, 1), "one process for all of it");
 
-    let log = fs::read_to_string(&log_path).unwrap();
-    assert!(log.contains("CAPS={}"), "must advertise no fs/terminal capabilities: {log}");
-    assert!(log.contains("OPENCODE_CONFIG="), "must pass OPENCODE_CONFIG_CONTENT: {log}");
-    assert!(log.contains("\"allow1\""), "must allow genshorts tool: {log}");
-    assert!(log.contains("\"deny2\""), "must deny bash tool: {log}");
-
-    // Stop cancels cooperatively
-    sess.send("hang").unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    sess.stop();
-    wait_until(&events, |ev| done_count(ev) == 2, Duration::from_secs(5));
-    assert_eq!(events.lock().unwrap().last(), Some(&AgentEvent::Finished));
-    assert!(fs::read_to_string(&log_path).unwrap().contains("CANCELLED"));
-
-    // Auth failure
-    sess.send("fail").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 3, Duration::from_secs(5));
-    match events.lock().unwrap().last() {
-        Some(AgentEvent::Failed(msg)) => assert!(msg.contains("opencode auth login"), "got: {msg}"),
-        other => panic!("expected Failed, got {other:?}"),
-    }
-
-    // Resume calls session/load
-    let events2 = Arc::new(Mutex::new(Vec::new()));
-    let sink2 = {
-        let e = Arc::clone(&events2);
-        Arc::new(move |ev| e.lock().unwrap().push(ev))
-    };
-    let mut cfg2 = base_config(AgentKind::OpenCode, script, dir.path());
-    cfg2.resume = Some("acp-sess-99".into());
-    let sess2 = Session::new(cfg2, sink2);
-    sess2.send("next").unwrap();
-    wait_until(&events2, |ev| done_count(ev) == 1, Duration::from_secs(5));
-    assert!(fs::read_to_string(&log_path).unwrap().contains("LOADED=acp-sess-99"));
+    // One that breaks down is started again with the same conversation.
+    let failed = talk.turn("crash");
+    assert!(why(&failed).contains("101") && why(&failed).contains("panicked"), "{failed:?}");
+    assert!(said(&talk.turn("hello")).ends_with("Shall I begin?"));
+    assert_eq!(count(&log, "thread/resume codex-thread-7"), 1);
 }
 
 #[test]
-fn codex_streaming_tools_resume_failure_and_stop() {
-    let dir = TempDir::new("codex");
-    let script = write_script(
-        dir.path(),
-        "fake-codex",
-        r#"
-import sys, json, time
-args = sys.argv[1:]
-prompt = sys.stdin.read()
-assert "--json" in args
-assert "--sandbox" in args and "read-only" in args
-assert "--skip-git-repo-check" in args
-is_resume = "resume" in args
-tid = args[args.index("resume") + 1] if False else "codex-thread-7"
-if is_resume:
-    for a in args:
-        if a.startswith("codex-thread-"):
-            tid = a
-if prompt.strip().endswith("fail"):
-    sys.stderr.write("not logged in\n")
-    sys.stderr.flush()
-    print(json.dumps({"type":"turn.failed","error":{"message":"401 unauthorized"}}), flush=True)
-    sys.exit(1)
-if prompt.strip().endswith("hang"):
-    print(json.dumps({"type":"thread.started","thread_id":tid}), flush=True)
-    time.sleep(30)
-    sys.exit(0)
-print(json.dumps({"type":"thread.started","thread_id":tid}), flush=True)
-print(json.dumps({"type":"item.started","item":{"id":"m1","type":"mcp_tool_call","tool":"get_project","arguments":{}}}), flush=True)
-print(json.dumps({"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","tool":"get_project","arguments":{},"status":"completed"}}), flush=True)
-print(json.dumps({"type":"item.completed","item":{"id":"a1","type":"agent_message","text":"resumed" if is_resume else "fresh"}}), flush=True)
-print(json.dumps({"type":"turn.completed","usage":{}}), flush=True)
-"#,
-    );
+fn codex_says_when_nobody_is_signed_in_and_forgets_lost_conversations() {
+    let dir = TempDir::new("codex-out");
+    let (program, log) = fake(dir.path(), FAKE_CODEX);
+    let mut config = base_config(AgentKind::Codex, program, dir.path());
+    config.resume = Some("forgotten".into());
+    let events = Talk::new(config.clone()).turn("hello");
+    assert_eq!(events[0], AgentEvent::Started { session_id: "codex-thread-7".into() });
+    assert_eq!((count(&log, "thread/resume forgotten"), count(&log, "thread/start")), (1, 1));
 
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = {
-        let e = Arc::clone(&events);
-        Arc::new(move |ev| e.lock().unwrap().push(ev))
-    };
-    let sess = Session::new(base_config(AgentKind::Codex, script.clone(), dir.path()), sink);
-    sess.send("hello").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 1, Duration::from_secs(5));
-    {
-        let ev = events.lock().unwrap();
-        assert!(ev.contains(&AgentEvent::Started { session_id: "codex-thread-7".into() }));
-        assert!(ev.contains(&AgentEvent::ToolStarted {
-            id: "m1".into(),
-            name: "get_project".into(),
-            arguments: "{}".into()
-        }));
-        assert!(ev.contains(&AgentEvent::ToolFinished { id: "m1".into(), ok: true }));
-        assert!(ev.contains(&AgentEvent::Text("fresh".into())));
-        assert_eq!(ev.last(), Some(&AgentEvent::Finished));
-    }
-
-    // Resume passes previous thread id
-    sess.send("again").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 2, Duration::from_secs(5));
-    assert!(events.lock().unwrap().contains(&AgentEvent::Text("resumed".into())));
-
-    // Failure gives friendly login hint
-    sess.send("fail").unwrap();
-    wait_until(&events, |ev| done_count(ev) == 3, Duration::from_secs(5));
-    match events.lock().unwrap().last() {
-        Some(AgentEvent::Failed(msg)) => assert!(msg.contains("codex login"), "got: {msg}"),
-        other => panic!("expected Failed, got {other:?}"),
-    }
-
-    // Stop kills hung turn and emits Finished
-    sess.send("hang").unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    sess.stop();
-    wait_until(&events, |ev| done_count(ev) == 4, Duration::from_secs(5));
-    assert_eq!(events.lock().unwrap().last(), Some(&AgentEvent::Finished));
+    fs::write(dir.path().join("signed-out"), "").unwrap();
+    let events = Talk::new(config).turn("hello");
+    assert_eq!(why(&events), "Codex is not signed in: run `codex login` in Terminal.");
 }

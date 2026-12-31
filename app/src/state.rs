@@ -1,7 +1,7 @@
 //! Application state owned by the UI thread. Every mutation to the project goes through
 //! `History::apply` via `AppState::apply_edit`.
 
-use crate::ai::{Picker, Settings};
+use crate::ai::{AiChoice, Picker, Settings};
 use crate::brief::Brief;
 use crate::comments::CommentDraft;
 use crate::projects::{Screen, Shelf};
@@ -442,8 +442,8 @@ pub struct AppState {
     /// Nobody is watching: a command-line run.
     pub unattended: bool,
     pub ai_turn: AiTurn,
-    /// The conversation came from an earlier run of the app; the agent may have forgotten it.
-    pub old_conversation: bool,
+    /// The user wants a new chat and is asked whether they're sure.
+    pub ending_chat: bool,
     /// Assets whose file isn't where it was.
     pub missing: std::collections::HashSet<Id>,
 
@@ -511,6 +511,8 @@ pub struct AppState {
     player_error: Option<String>,
     pub tool_server: Option<ToolServer>,
     pub session: Option<Session>,
+    /// What `session` was started with.
+    pub session_ai: AiChoice,
 }
 
 impl AppState {
@@ -578,7 +580,7 @@ impl AppState {
             answer_waiting: None,
             unattended: false,
             ai_turn: AiTurn::default(),
-            old_conversation: false,
+            ending_chat: false,
             missing: Default::default(),
 
             aspect_menu_open: false,
@@ -631,6 +633,7 @@ impl AppState {
             player_error: None,
             tool_server: None,
             session: None,
+            session_ai: Default::default(),
         }
     }
 
@@ -1301,7 +1304,10 @@ impl AppState {
             full_message.push_str(&format!("\n\n{details}"));
         }
 
-        // If a session is already running (including fake sessions in tests), reuse it.
+        // The choice can change on its own, when an AI turns out to be signed out.
+        if self.session.is_some() && self.session_ai != self.chosen_ai() {
+            self.end_session();
+        }
         if let Some(session) = &self.session {
             self.agent_busy = true;
             if let Err(e) = session.send(&full_message) {
@@ -1311,7 +1317,7 @@ impl AppState {
         }
 
         // Otherwise start one with the chosen agent.
-        let Some((kind, program)) = self.current_agent().and_then(|a| Some((a.kind, a.path.clone()?))) else {
+        let Some((kind, program, version)) = self.current_agent().and_then(|a| Some((a.kind, a.path.clone()?, a.version.clone()))) else {
             return;
         };
         let Some(sender) = self.jobs_sender() else {
@@ -1331,6 +1337,7 @@ impl AppState {
         let config = SessionConfig {
             kind,
             program,
+            version,
             model: own_model.or_else(|| self.settings.model.clone()),
             effort,
             cwd: jobs::agent_dir(),
@@ -1338,6 +1345,7 @@ impl AppState {
             socket: server.socket().to_path_buf(),
             resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
         };
+        self.session_ai = self.chosen_ai();
         let cb_sender = sender.clone();
         let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Session::new(
@@ -1375,11 +1383,6 @@ impl AppState {
         let id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage { id, role: ChatRole::Assistant, text: format!("**Couldn't finish.** {why}"), sent_to: None });
-        if std::mem::take(&mut self.old_conversation) {
-            // The next message starts a new conversation instead of failing the same way.
-            self.end_session();
-            self.conversation = None;
-        }
         self.save_chat();
     }
 
@@ -1644,6 +1647,7 @@ impl AppState {
                 }
                 Err(e) => self.push_toast(format!("Couldn't add font: {e}"), true),
             },
+            JobEvent::AgentFound(agent) => self.agent_found(agent),
             JobEvent::AgentsDetected(agents) => self.agents_detected(agents),
             JobEvent::AgentEvent(ae) => self.handle_agent_event(ae),
             JobEvent::ExportProgress(p) => {
@@ -1742,7 +1746,7 @@ impl AppState {
         match ev {
             AgentEvent::Started { session_id } => {
                 self.agent_busy = true;
-                self.conversation = self.settings.agent.map(|kind| (kind, session_id));
+                self.conversation = self.session_ai.0.map(|kind| (kind, session_id));
             }
             AgentEvent::Text(chunk) => {
                 if let Some(last) = self.messages.last_mut()
@@ -1750,12 +1754,17 @@ impl AppState {
                         last.text.push_str(&chunk);
                         return;
                     }
+                // What sets it apart from the message before is of no use at the top of its own.
+                let chunk = chunk.trim_start();
+                if chunk.is_empty() {
+                    return;
+                }
                 let id = self.next_msg_id;
                 self.next_msg_id += 1;
                 self.messages.push(ChatMessage {
                     id,
                     role: ChatRole::Assistant,
-                    text: chunk,
+                    text: chunk.to_string(),
                     sent_to: None,
                 });
             }
@@ -1790,7 +1799,6 @@ impl AppState {
             }
             AgentEvent::Finished => {
                 self.turn_over();
-                self.old_conversation = false;
                 self.save_chat();
                 if let Some(answer) = self.answer_waiting.take() {
                     self.send_message(&answer, "");
