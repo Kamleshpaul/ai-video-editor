@@ -54,7 +54,8 @@ Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/gen
 2. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
    Privacy & Security, and press "Open Anyway".
 
-**Windows** (64-bit Windows 10 or 11). This version is new and less tested than the Mac one.
+**Windows** (64-bit Windows 10 or 11, on a PC from 2013 or later). This version is new and less
+tested than the Mac one.
 
 1. Right-click the zip, choose "Extract All", and open Genshorts in the new folder.
 2. The app isn't signed yet, so Windows may warn you. Press "More info", then "Run anyway".
@@ -86,6 +87,9 @@ On Windows use Ctrl for ⌘ and Alt for ⌥. Right-click a clip for more, such a
 To change where a person sits in the picture, select the clip and choose a layout in the clip panel: full,
 one half, a corner or a framed card. There you can also set its size, choose which part of the picture is
 seen, and turn on "Glide here from the last clip".
+
+The sun or moon at the top right switches the window between light and dark, or lets it follow your
+computer.
 
 ## Build it yourself
 
