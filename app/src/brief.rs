@@ -48,7 +48,11 @@ impl AppState {
     pub fn files_sorted(&mut self, sorted: Sorted) {
         self.brief.reading = self.brief.reading.saturating_sub(1);
         let Some(sender) = self.jobs_sender() else { return };
-        if sorted.is_empty() {
+        if let [first, rest @ ..] = sorted.unreadable.as_slice() {
+            let name = first.file_name().unwrap_or_default().to_string_lossy();
+            let what = if rest.is_empty() { name.into_owned() } else { format!("{name} and {} more", rest.len()) };
+            self.push_toast(format!("Can't read {what}. Use MP4 or MOV for video, JPG or PNG for pictures, MP3 or WAV for sound."), true);
+        } else if sorted.is_empty() {
             self.push_toast("No videos, pictures, audio or fonts in there", true);
         }
         if sorted.left_out > 0 {

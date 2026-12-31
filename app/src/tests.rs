@@ -136,6 +136,11 @@ fn transcript_cut_removes_spoken_words() {
 
     let before_dur = v1_duration(&rt);
     rt.state.selected_word_range = Some(("a_talk".into(), 0, 3));
+    rt.state.selected_clips.clear();
+    rt.state.delete_selected();
+    assert_eq!(v1_duration(&rt), before_dur, "words nobody can see aren't cut");
+    rt.state.inspector_tab = crate::state::InspectorTab::Captions;
+    rt.state.selected_word_range = Some(("a_talk".into(), 0, 3));
     rt.state.delete_selected();
     let after_dur = v1_duration(&rt);
     assert!(after_dur < before_dur, "cutting transcript words should shorten v1 storyline");
@@ -194,10 +199,11 @@ fn export_window_sets_quality_and_never_overwrites() {
     let dir = temp_dir("export");
     rt.state.export.folder = dir.clone();
     rt.state.export.filename = rune::TextEdit::new("My reel");
-    assert_eq!(rt.state.export.free_output_path(), dir.join("My reel.mp4"));
+    let goes_to = |rt: &Runtime<AppState>| crate::jobs::free_path(&rt.state.export.full_output_path());
+    assert_eq!(goes_to(&rt), dir.join("My reel.mp4"));
     std::fs::write(dir.join("My reel.mp4"), "first").unwrap();
     std::fs::write(dir.join("My reel 2.mp4"), "second").unwrap();
-    assert_eq!(rt.state.export.free_output_path(), dir.join("My reel 3.mp4"));
+    assert_eq!(goes_to(&rt), dir.join("My reel 3.mp4"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -875,17 +881,11 @@ fn the_start_screen_becomes_one_message() {
 }
 
 #[test]
-fn choosing_a_language_writes_the_captions_again() {
+fn the_spoken_language_is_chosen_on_the_start_screen() {
     let mut rt = test_runtime(scene("start"));
     rt.frame(0.016);
-    let running = rt.state.track_transcription();
     rt.click("start-language-hi-IN");
     assert_eq!(rt.state.settings.spoken.as_deref(), Some("hi-IN"));
-    assert!(running.is_cancelled(), "captions in the old language must not arrive later");
-
-    let still = rt.state.track_transcription();
-    rt.click("start-language-hi-IN");
-    assert!(!still.is_cancelled(), "choosing the same language again changes nothing");
     rt.click("start-language-mac");
     assert_eq!(rt.state.settings.spoken, None);
 }
@@ -1778,4 +1778,351 @@ fn a_title_can_go_behind_the_person_from_the_inspector() {
     rt.click("clip-behind");
     rt.frame(0.016);
     assert!(!rt.state.selected_clip().unwrap().behind);
+}
+
+fn press(rt: &mut Runtime<AppState>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    rt.frame(0.016);
+}
+
+fn letter(c: &str) -> Key {
+    Key::Text(c.into())
+}
+
+/// A clip of a frame or two can be trimmed like any other. It used to bring the app down.
+#[test]
+fn the_smallest_clips_can_be_pulled_at_both_ends() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    let mut p = Project::clone(rt.state.history.project());
+    let overlay = p.tracks.iter_mut().find(|t| t.id == "v2").unwrap();
+    (overlay.clips[0].start, overlay.clips[0].duration) = (0, 1);
+    overlay.clips.truncate(1);
+    let id = overlay.clips[0].id.clone();
+    rt.state.history = genshorts_core::History::new(p);
+    (rt.state.zoom_ppf, rt.state.snap_enabled) = (20.0, false);
+    rt.state.seek(0);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let length = |rt: &Runtime<AppState>| rt.state.history.project().clip(&id).map(|(_, c)| (c.start, c.duration)).unwrap();
+    for (handle, by) in [("trim-l", 60.0), ("trim-l", -60.0), ("trim-r", -60.0), ("trim-r", 3.0)] {
+        let edge = centre(rect_of(&rt, &format!("{handle}-{id}")));
+        drag_pointer(&mut rt, edge, (edge.0 + by, edge.1), 3);
+        rt.pointer_up(edge.0 + by, edge.1);
+        rt.frame(0.016);
+        assert_eq!(length(&rt), (0, 1), "{handle} {by}: it is as short as it gets, and there is nothing before the start");
+    }
+    let edge = centre(rect_of(&rt, &format!("trim-r-{id}")));
+    drag_pointer(&mut rt, edge, (edge.0 + 200.0, edge.1), 3);
+    rt.pointer_up(edge.0 + 200.0, edge.1);
+    rt.frame(0.016);
+    assert_eq!(length(&rt), (0, 11));
+}
+
+#[test]
+fn a_title_is_added_wherever_there_is_room_and_ready_to_type_in() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    let lock = EditCommand::UpdateTrack { track: "t1".into(), muted: None, hidden: None, locked: Some(true), name: None };
+    rt.state.apply_edit("Lock", &[lock]).unwrap();
+    rt.state.toasts.clear();
+    rt.state.seek(40);
+    rt.frame(0.016);
+    rt.click("tl-add-title-btn");
+    let p = rt.state.history.project();
+    let (track, title) = p.clip(&rt.state.selected_clips[0]).unwrap();
+    assert_ne!(track.id, "t1");
+    assert_eq!((title.start, title.duration), (40, 3 * Frame::from(p.canvas.fps)));
+    assert!(rt.state.toasts.is_empty(), "{:?}", rt.state.toasts.iter().map(|t| &t.message).collect::<Vec<_>>());
+}
+
+/// What lies under the export window, or isn't on a full screen, must not change unseen.
+#[test]
+fn keys_only_reach_what_can_be_seen() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.selected_clips = vec!["c2".into()];
+    rt.state.seek(60);
+    rt.frame(0.016);
+    let revision = rt.state.history.revision();
+    let editing = [(letter("b"), Mods::NONE), (letter("q"), Mods::NONE), (Key::Backspace, Mods::NONE), (Key::Command('z'), Mods::CMD), (Key::Command('d'), Mods::CMD)];
+
+    press(&mut rt, Key::Command('e'), Mods::CMD);
+    assert!(rt.state.export.open);
+    for (key, mods) in editing.clone() {
+        press(&mut rt, key, mods);
+    }
+    assert_eq!(rt.state.history.revision(), revision);
+    press(&mut rt, Key::Escape, Mods::NONE);
+    assert!(!rt.state.export.open);
+
+    press(&mut rt, letter("f"), Mods::NONE);
+    assert!(rt.state.watching);
+    for (key, mods) in editing {
+        press(&mut rt, key, mods);
+    }
+    assert_eq!(rt.state.history.revision(), revision);
+    assert!(rt.state.watching);
+    press(&mut rt, Key::Right, Mods::NONE);
+    assert_eq!(rt.state.playhead, 61, "playing it works");
+    press(&mut rt, letter("c"), Mods::NONE);
+    assert!(!rt.state.watching && rt.state.comment_draft.is_some(), "a comment is written beside the video");
+}
+
+fn click_with(rt: &mut Runtime<AppState>, key: &str, mods: Mods) {
+    let (x, y) = centre(rect_of(rt, key));
+    rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::NONE));
+    rt.frame(1.0);
+}
+
+#[test]
+fn a_spoken_word_leads_to_where_it_is_heard() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.inspector_tab = crate::state::InspectorTab::Captions;
+    // The second half of the talk starts at frame 300 with second 7.5 of the file.
+    rt.frame(0.016);
+    rt.frame(0.016);
+    click_with(&mut rt, "word-a_talk-20", Mods::NONE);
+    let (words, fps) = (rt.state.history.project().asset("a_talk").unwrap().transcript.clone().unwrap().words, 30.0);
+    let there = |i: usize, start: Frame, from: f64| start + ((words[i].start - from) * fps).round() as Frame;
+    assert_eq!(rt.state.playhead, there(20, 300, 7.5));
+    assert_eq!(rt.state.selected_word_range, Some(("a_talk".into(), 20, 20)));
+
+    // Another click is another word; with Shift it's all up to there.
+    click_with(&mut rt, "word-a_talk-3", Mods::NONE);
+    assert_eq!(rt.state.playhead, there(3, 0, 0.0));
+    assert_eq!(rt.state.selected_word_range, Some(("a_talk".into(), 3, 3)));
+    click_with(&mut rt, "word-a_talk-6", Mods::SHIFT);
+    assert_eq!(rt.state.selected_word_range, Some(("a_talk".into(), 3, 6)));
+    assert_eq!(rt.state.playhead, there(3, 0, 0.0), "selecting more doesn't go anywhere");
+    let before = v1_duration(&rt);
+    press(&mut rt, Key::Backspace, Mods::NONE);
+    assert!(v1_duration(&rt) < before);
+
+    // The words that were cut are still in the file, but no longer lead anywhere.
+    let at = rt.state.playhead;
+    click_with(&mut rt, "word-a_talk-4", Mods::NONE);
+    assert_eq!(rt.state.playhead, at);
+}
+
+#[test]
+fn a_field_that_opens_takes_the_keyboard() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.inspector_tab = crate::state::InspectorTab::Captions;
+    rt.state.seek(60);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let cuts = |rt: &Runtime<AppState>| rt.state.history.project().track("v1").unwrap().clips.len();
+    let had = cuts(&rt);
+
+    rt.click("title-name-btn");
+    rt.frame(0.016);
+    for c in ["b", "i", "g"] {
+        press(&mut rt, letter(c), Mods::NONE);
+    }
+    assert_eq!(cuts(&rt), had, "typing a name must not split clips");
+    assert_eq!(rt.state.rename_edit.text, "big", "what was there is typed over");
+    // Leaving the field keeps the name.
+    click_with(&mut rt, "word-a_talk-2", Mods::NONE);
+    assert_eq!(rt.state.history.project().name, "big");
+    assert!(!rt.state.renaming_project);
+
+    let word = |rt: &Runtime<AppState>| rt.state.history.project().asset("a_talk").unwrap().transcript.as_ref().unwrap().words[2].text.clone();
+    for (typed, wanted) in [("50", "50"), ("", "")] {
+        rt.state.selected_word_range = None;
+        rt.frame(1.0);
+        let (x, y) = centre(rect_of(&rt, "word-a_talk-2"));
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+        }
+        press(&mut rt, Key::Backspace, Mods::NONE);
+        for c in typed.chars() {
+            press(&mut rt, letter(&c.to_string()), Mods::NONE);
+        }
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(word(&rt), wanted);
+        rt.frame(1.0);
+        assert!(rt.find("word-a_talk-2").is_some(), "a hidden word can still be found, to bring it back");
+    }
+    assert_eq!(cuts(&rt), had);
+}
+
+#[test]
+fn the_edges_between_panes_follow_the_pointer() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let wide = |rt: &Runtime<AppState>, pane: &str| rect_of(rt, pane)[2];
+    let was = wide(&rt, "inspector-pane");
+    let edge = centre(rect_of(&rt, "resize-inspector"));
+    // Far past where it stops, and back: the edge is under the pointer again at once.
+    drag_pointer(&mut rt, edge, (edge.0 - 300.0, edge.1), 10);
+    assert_eq!(wide(&rt, "inspector-pane"), 360.0);
+    let (x, y) = (edge.0 - (360.0 - was) + 20.0, edge.1);
+    drag_on(&mut rt, (edge.0 - 300.0, edge.1), (x, y), 40);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!((wide(&rt, "inspector-pane") - 340.0).abs() < 8.0, "{}", wide(&rt, "inspector-pane"));
+}
+
+/// The rest of a drag that has begun.
+fn drag_on(rt: &mut Runtime<AppState>, from: (f32, f32), to: (f32, f32), steps: usize) {
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        rt.frame(0.016);
+    }
+}
+
+#[test]
+fn an_ais_failed_edit_is_the_ais_to_read() {
+    use serde_json::json;
+    let mut s = working_state();
+    let wrong = json!({ "label": "Trim", "edits": [{ "op": "delete_clips", "clips": ["c99"] }] });
+    let reply = use_tool(&mut s, "edit_timeline", wrong);
+    assert!(reply.is_error);
+    assert!(s.toasts.is_empty(), "{:?}", s.toasts.iter().map(|t| &t.message).collect::<Vec<_>>());
+    assert!(s.apply_edit("Delete", &[EditCommand::DeleteClips { clips: vec!["c99".into()], ripple: false }]).is_err());
+    assert_eq!(s.toasts.len(), 1, "a person is told");
+}
+
+#[test]
+fn an_ai_only_takes_back_its_own_work() {
+    use serde_json::json;
+    let mut s = working_state();
+    let rename = |name: &str| json!({ "label": name, "edits": [{ "op": "rename", "name": name }] });
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Mine".into() }]).unwrap();
+    for name in ["One", "Two"] {
+        assert!(!use_tool(&mut s, "edit_timeline", rename(name)).is_error);
+    }
+    assert!(!use_tool(&mut s, "undo", json!({})).is_error);
+    assert_eq!(s.history.project().name, "One");
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Mine again".into() }]).unwrap();
+    assert!(use_tool(&mut s, "undo", json!({})).is_error);
+    assert_eq!(s.history.project().name, "Mine again");
+}
+
+#[test]
+fn files_that_cannot_be_read_are_named() {
+    let mut s = working_state();
+    let sorted = crate::jobs::Sorted::sort(&["/a/holiday.mkv".into(), "/a/song.ogg".into()], crate::jobs::Zone::Footage);
+    s.files_sorted(sorted);
+    assert_eq!(s.toasts.len(), 1);
+    assert!(s.toasts[0].message.contains("holiday.mkv and 1 more"), "{}", s.toasts[0].message);
+}
+
+#[test]
+fn a_song_given_with_a_message_is_not_a_style_to_copy() {
+    let mut s = working_state();
+    s.attach_paths(&["/a/look.png".into(), "/a/song.mp3".into(), "/a/reel.mov".into()]);
+    let labels: Vec<_> = s.attachments.iter().map(|a| a.label.clone()).collect();
+    assert_eq!(labels, ["look.png", "reel.mov"]);
+    assert_eq!(s.history.project().references.len(), 2);
+    assert_eq!(s.brief.reading, 1, "the song goes to the library");
+    let look = s.attachments[0].id.clone();
+    s.detach(&look);
+    assert_eq!((s.attachments.len(), s.history.project().references.len()), (1, 1));
+}
+
+#[test]
+fn opening_the_open_project_loses_nothing() {
+    let dir = temp_dir("again");
+    let path = dir.join("a.genshorts");
+    named("On disk").save(&path).unwrap();
+    let mut s = working_state();
+    s.open_loaded_project(named("On disk"), path.clone());
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Newer".into() }]).unwrap();
+    s.open_project_file(path);
+    for i in 0..20 {
+        s.poll(f64::from(i) * 0.01);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(s.history.project().name, "Newer");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn quitting_saves_what_was_just_done() {
+    let dir = temp_dir("quit");
+    let path = dir.join("a.genshorts");
+    let mut s = working_state();
+    s.open_loaded_project(named("A"), path.clone());
+    for i in 0..40 {
+        s.apply_edit("Rename", &[EditCommand::Rename { name: format!("A {i}") }]).unwrap();
+        s.save_now();
+    }
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "The last thing".into() }]).unwrap();
+    s.close();
+    assert_eq!(Project::load(&path).unwrap().name, "The last thing");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["a.genshorts"], "nothing half-written stays behind");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn quitting_during_an_export_asks_first() {
+    let mut s = working_state();
+    assert!(s.may_close());
+    s.export.phase = crate::state::ExportPhase::Running;
+    assert!(!s.may_close());
+    assert!(s.may_close(), "the second time it means it");
+}
+
+#[test]
+fn a_save_that_fails_shows_and_is_tried_again() {
+    let dir = temp_dir("full");
+    let folder = dir.join("projects");
+    // A file where the folder should be: nothing can be saved in there.
+    std::fs::write(&folder, "").unwrap();
+    let path = folder.join("a.genshorts");
+    let mut s = working_state();
+    s.open_loaded_project(named("A"), path.clone());
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Kept".into() }]).unwrap();
+    let mut now = 0.0;
+    let mut wait = |s: &mut AppState, done: &dyn Fn(&AppState) -> bool| {
+        for _ in 0..400 {
+            now += 0.5;
+            s.poll(now);
+            if done(s) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("gave up waiting");
+    };
+    wait(&mut s, &|s| s.save_failed);
+    assert_eq!(s.saving_status(), Some("Not saved"));
+    let told = |s: &AppState| s.toasts.iter().filter(|t| t.message.contains("Couldn't save")).count();
+    assert_eq!(told(&s), 1);
+    std::fs::remove_file(&folder).unwrap();
+    wait(&mut s, &|s| !s.save_failed && !s.autosave_dirty);
+    assert_eq!(s.saving_status(), Some("Saved"));
+    assert_eq!(Project::load(&path).unwrap().name, "Kept");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_export_is_named_after_the_project_in_any_script() {
+    let dir = temp_dir("names");
+    let mut s = working_state();
+    s.open_loaded_project(named("मेरी शादी: दिन 1/2"), dir.join("a.genshorts"));
+    s.open_export();
+    s.export.folder = dir.clone();
+    let name = |s: &AppState| s.export.full_output_path().file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name(&s), "मेरी-शादी-दिन-1-2.mp4");
+    // Renaming the project renames the suggestion, but never what someone typed.
+    s.export.open = false;
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Wedding".into() }]).unwrap();
+    s.open_export();
+    assert_eq!(name(&s), "wedding.mp4");
+    s.export.filename = rune::TextEdit::new("For mum");
+    s.export.open = false;
+    s.apply_edit("Rename", &[EditCommand::Rename { name: "Wedding day".into() }]).unwrap();
+    s.open_export();
+    assert_eq!(name(&s), "For mum.mp4");
+    let _ = std::fs::remove_dir_all(dir);
 }

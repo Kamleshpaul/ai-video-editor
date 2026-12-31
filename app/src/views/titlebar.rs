@@ -2,7 +2,7 @@
 //! recent projects menu, inspector toggle, and prominent Export button.
 
 use crate::glyphs;
-use crate::projects::Screen;
+use crate::projects::{RENAME_KEY, Screen};
 use crate::state::{AppState, AspectPreset};
 use crate::theme::{GenshortsTokens, icons};
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
@@ -50,19 +50,10 @@ pub fn view(
             .child(
                 TextInput::new(&s.rename_edit)
                     .on_edit(|st: &mut AppState| &mut st.rename_edit)
-                    .on_submit(|st: &mut AppState, _| {
-                        let next = st.rename_edit.text.trim().to_string();
-                        if !next.is_empty() && next != st.history.project().name {
-                            let _ = st.apply_edit("Rename project", &[EditCommand::Rename { name: next.clone() }]);
-                            st.export.filename = rune::TextEdit::new(format!(
-                                "{}.mp4",
-                                next.replace(' ', "-").to_lowercase()
-                            ));
-                        }
-                        st.renaming_project = false;
-                    })
+                    .on_submit(|st: &mut AppState, _| st.finish_renaming())
+                    .on_blur(|st: &mut AppState, _| st.finish_renaming())
                     .build(k)
-                    .key("title-rename-input")
+                    .key(RENAME_KEY)
                     .w_full(),
             )
     } else {
@@ -76,10 +67,7 @@ pub fn view(
             .radius(6.0)
             .center_y()
             .hover(k.c.hover)
-            .on_press(|st: &mut AppState| {
-                st.rename_edit = rune::TextEdit::new(&st.history.project().name);
-                st.renaming_project = true;
-            })
+            .on_press(|st: &mut AppState, tx: &mut Tx| st.start_renaming(tx))
             .child(icon(&icons::MARK, 14.0).color(t.text_secondary))
             .child(
                 text(proj.name.clone())
@@ -138,10 +126,9 @@ pub fn view(
             menu = menu.child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline));
             for p in s.recent_projects.iter().filter(|p| s.project_path.as_ref() != Some(*p)).take(6) {
                 let path = p.clone();
-                let name = p
-                    .file_stem()
-                    .map(|x| x.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Project".into());
+                // Its own name, which the file's may no longer be.
+                let card = s.shelf.cards.iter().find(|c| c.path == *p);
+                let name = card.map_or_else(|| p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), |c| c.name.clone());
                 menu = menu.child(
                     row()
                         .w_full()
@@ -221,13 +208,7 @@ pub fn view(
         .key("btn-redo");
 
     let captioning = s.transcription_status();
-    let saved_hint = if captioning.is_some() {
-        captioning.as_deref()
-    } else if s.autosave_dirty {
-        Some("Saving…")
-    } else {
-        s.last_saved_text.as_deref()
-    };
+    let saved_hint = captioning.as_deref().filter(|_| !s.save_failed).or(s.saving_status());
 
     let mut center = row()
         .key("titlebar-center")
@@ -351,10 +332,7 @@ pub fn view(
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Small)
         .leading(icon(&icons::EXPORT, 13.0).color(Color::WHITE))
-        .on_press(|st: &mut AppState| {
-            st.export.open = true;
-            st.export.phase = crate::state::ExportPhase::Configure;
-        })
+        .on_press(|st: &mut AppState| st.open_export())
         .build(k)
         .key("btn-export");
 

@@ -164,7 +164,7 @@ impl AppState {
         self.agent_busy = false;
         if let Some(session) = self.session.take() {
             // Dropping it waits for the process to leave.
-            std::thread::spawn(move || drop(session));
+            jobs::spawn_to_the_end(move || drop(session));
         }
     }
 
@@ -283,26 +283,6 @@ impl AppState {
             Screen::Welcome | Screen::Home => {
                 self.screen = Screen::Home;
                 self.refresh_projects();
-            }
-        }
-    }
-
-    /// Captions already written, or being written, in another language are written again.
-    pub fn choose_language(&mut self, language: Option<&str>) {
-        if self.settings.spoken.as_deref() == language {
-            return;
-        }
-        self.settings.spoken = language.map(str::to_string);
-        self.save_settings();
-        for cancel in self.transcribing.drain(..) {
-            cancel.cancel();
-        }
-        self.transcription_progress.clear();
-        if self.transcription_unavailable.is_none() {
-            for a in self.history.project().assets.clone() {
-                if a.has_audio {
-                    self.start_transcribing(a.id, a.path);
-                }
             }
         }
     }

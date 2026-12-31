@@ -3,6 +3,7 @@
 
 mod ai;
 mod brief;
+mod captioning;
 #[cfg(target_os = "macos")]
 mod bundle;
 mod cli;
@@ -27,7 +28,7 @@ mod views;
 mod tests;
 
 use cli::LaunchMode;
-use rune::{App, AppSpec, Titlebar, Tx, Waker};
+use rune::{App, AppSpec, QuitReason, QuitResponse, Titlebar, Tx, Waker};
 use state::AppState;
 
 fn main() {
@@ -52,6 +53,11 @@ fn main() {
                 .on_open_files(|s: &mut AppState, paths, _| {
                     s.import_paths(paths);
                 })
+                .on_quit_request_with_reason(|s, why, _| {
+                    let close = why == QuitReason::SessionEnd || s.may_close();
+                    if close { QuitResponse::Quit } else { QuitResponse::Defer }
+                })
+                .on_quit(|s, _| s.close())
                 .standard_menus()
                 .run();
         }
@@ -78,7 +84,7 @@ fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs_f64((due - secs).clamp(0.01, 60.0)));
     }
     // Whether it's waiting for permission or writing captions isn't an event, so look each second.
-    let captioning = !s.transcription_progress.is_empty();
+    let captioning = !s.listening.is_empty();
     if captioning {
         tx.wake_after(std::time::Duration::from_secs(1));
     }

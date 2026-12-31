@@ -362,6 +362,9 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
     for toast in &state.toasts {
         println!("  ! {}", toast.message);
     }
+    // An older save still on its way would replace this one.
+    state.end_session();
+    crate::jobs::finish(Duration::from_secs(30));
     state.history.project().save(path).map_err(|e| anyhow::anyhow!("{e}"))
 }
 

@@ -1,8 +1,8 @@
 //! Keyboard shortcuts. Text fields keep their own keys (`tx.text_focused()`).
 
-use crate::jobs::Zone;
+use crate::jobs::{Zone, endings};
 use crate::projects::Screen;
-use crate::state::AppState;
+use crate::state::{AppState, ExportPhase};
 use genshorts_core::Frame;
 use rune::{Key, KeyEvent, Tx};
 
@@ -18,6 +18,15 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
             _ => return false,
         }
         return true;
+    }
+    // The export window lies over everything: nothing under it may change unseen.
+    if s.export.open {
+        let closes = ev.key == Key::Escape && s.export.phase != ExportPhase::Running;
+        s.export.open = !closes;
+        return closes;
+    }
+    if s.watching && !works_in_full_screen(&ev.key) {
+        return false;
     }
     if s.agent_picker_open
         && let Key::Command(c) = ev.key
@@ -65,7 +74,7 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                     return true;
                 }
                 'e' => {
-                    s.export.open = true;
+                    s.open_export();
                     return true;
                 }
                 's' => {
@@ -114,10 +123,6 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         if s.word_edit_target.is_some() {
             s.word_edit_target = None;
-            return true;
-        }
-        if s.export.open && s.export.phase != crate::state::ExportPhase::Running {
-            s.export.open = false;
             return true;
         }
         if s.context_menu.is_some()
@@ -225,9 +230,17 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     }
 }
 
+/// The video is all there is to see then, so only what plays it works, and leaving to comment.
+fn works_in_full_screen(key: &Key) -> bool {
+    match key {
+        Key::Escape | Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => true,
+        Key::Text(typed) => matches!(typed.to_lowercase().as_str(), " " | "j" | "k" | "l" | "f" | "c"),
+        _ => false,
+    }
+}
+
 pub fn open_import_dialog(tx: &mut Tx) {
-    let mut opts = rune::FileDialogOptions::new()
-        .filter("Media", &["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aiff", "jpg", "jpeg", "png", "heic", "webp", "gif"]);
+    let mut opts = rune::FileDialogOptions::new().filter("Media", &endings(true));
     opts.title = "Import media".into();
     tx.open_files(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(paths)) = res {
@@ -248,12 +261,7 @@ pub fn open_zone_dialog(zone: Zone, folder: bool, tx: &mut Tx) {
         });
         return;
     }
-    let kinds: &[&str] = if zone == Zone::References {
-        &["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "webp"]
-    } else {
-        &["mp4", "mov", "m4v", "mp3", "m4a", "wav", "aiff", "jpg", "jpeg", "png", "heic", "webp", "gif"]
-    };
-    tx.open_files(opts.filter("Media", kinds), move |s: &mut AppState, res, _| {
+    tx.open_files(opts.filter("Media", &endings(zone != Zone::References)), move |s: &mut AppState, res, _| {
         if let Ok(Some(paths)) = res {
             s.add_files(&paths, zone);
         }
@@ -273,7 +281,7 @@ pub fn open_project_dialog(tx: &mut Tx) {
 
 pub fn open_attach_dialog(tx: &mut Tx) {
     let mut opts = rune::FileDialogOptions::new()
-        .filter("References & Fonts", &["png", "jpg", "jpeg", "webp", "mp4", "mov", "ttf", "otf", "ttc"]);
+        .filter("References & Fonts", &[endings(false), vec!["ttf", "otf", "ttc"]].concat());
     opts.title = "Attach style reference or font".into();
     tx.open_files(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(paths)) = res {

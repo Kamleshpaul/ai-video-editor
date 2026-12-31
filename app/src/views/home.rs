@@ -154,7 +154,7 @@ fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: Gens
 /// Asks before a project goes to the Trash.
 pub fn confirm_delete(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
     let Some(card) = &s.shelf.deleting else { return };
-    let path = card.path.clone();
+    let going = card.clone();
     let body = text(format!(
         "“{}” moves to the {} and its chat is deleted. Your videos and photos stay where they are.",
         card.name,
@@ -182,7 +182,7 @@ pub fn confirm_delete(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut 
                 .control_size(ControlSize::Regular)
                 .on_press(move |st: &mut AppState| {
                     st.shelf.deleting = None;
-                    st.trash_project(&path);
+                    st.trash_project(going.clone());
                 })
                 .build(k)
                 .key("delete-confirm-btn"),

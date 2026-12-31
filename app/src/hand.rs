@@ -278,6 +278,17 @@ impl AppState {
         }
     }
 
+    /// A title to type into, on screen for three seconds.
+    pub fn add_title(&mut self, at: Frame) {
+        let duration = Frame::from(self.history.project().canvas.fps.max(1)) * 3;
+        let title = EditCommand::AddText { text: "Title".into(), at, duration, track: None, style: None };
+        if let Ok(done) = self.apply_edit("Add title", &[title])
+            && let Some(id) = done.into_iter().flat_map(|o| o.created).next()
+        {
+            self.select_clip(id, false);
+        }
+    }
+
     // Copies
 
     pub fn copy_selected(&mut self) -> bool {

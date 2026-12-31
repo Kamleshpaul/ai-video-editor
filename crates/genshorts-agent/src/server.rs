@@ -11,12 +11,14 @@ use std::time::Duration;
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone)]
 pub enum ToolContent {
     Text(String),
     /// PNG or JPEG bytes.
     Image { mime: &'static str, data: Vec<u8> },
 }
 
+#[derive(Clone)]
 pub struct ToolReply {
     pub content: Vec<ToolContent>,
     pub is_error: bool,

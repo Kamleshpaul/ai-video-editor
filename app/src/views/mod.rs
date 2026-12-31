@@ -146,22 +146,13 @@ fn editor_shell(
     let win_size = cx.layout_size("genshorts-root").unwrap_or([1360.0, 860.0]);
     let narrow = win_size[0] < 1120.0;
 
-    let agent_w = if narrow {
-        s.agent_width.clamp(260.0, 310.0)
-    } else {
-        s.agent_width.clamp(260.0, 480.0)
-    };
-    let inspector_w = if narrow {
-        s.inspector_width.clamp(240.0, 268.0)
-    } else {
-        s.inspector_width.clamp(240.0, 360.0)
-    };
-    let tallest = (win_size[1] * 0.6).max(420.0);
-    let timeline_h = if win_size[1] < 720.0 {
-        s.timeline_height.clamp(198.0, 206.0)
-    } else {
-        s.timeline_height.clamp(248.0, tallest)
-    };
+    // Dragging an edge stops where the pane does, or it would seem stuck on the way back.
+    let widest_agent = if narrow { 310.0 } else { 480.0 };
+    let widest_inspector = if narrow { 268.0 } else { 360.0 };
+    let (shortest, tallest) = if win_size[1] < 720.0 { (198.0, 206.0) } else { (248.0, (win_size[1] * 0.6).max(420.0)) };
+    let agent_w = s.agent_width.clamp(260.0, widest_agent);
+    let inspector_w = s.inspector_width.clamp(240.0, widest_inspector);
+    let timeline_h = s.timeline_height.clamp(shortest, tallest);
 
     let beside = if s.inspector_open { agent_w + inspector_w } else { agent_w };
     let center_pane = preview::view(s, win_size[0] - beside, k, t);
@@ -175,8 +166,8 @@ fn editor_shell(
         upper = upper.child(agent::view(s, k, t, agent_w, overlays)).child(v_resize_handle(
             "resize-agent",
             t,
-            |st: &mut AppState, dx: f32| {
-                st.agent_width = (st.agent_width + dx).clamp(260.0, 480.0);
+            move |st: &mut AppState, dx: f32| {
+                st.agent_width = (agent_w + dx).clamp(260.0, widest_agent);
             },
         ));
     }
@@ -184,8 +175,8 @@ fn editor_shell(
 
     if s.inspector_open {
         upper = upper
-            .child(v_resize_handle("resize-inspector", t, |st: &mut AppState, dx: f32| {
-                st.inspector_width = (st.inspector_width - dx).clamp(240.0, 380.0);
+            .child(v_resize_handle("resize-inspector", t, move |st: &mut AppState, dx: f32| {
+                st.inspector_width = (inspector_w - dx).clamp(240.0, widest_inspector);
             }))
             .child(inspector::view(s, k, t, inspector_w, overlays));
     }
@@ -199,7 +190,7 @@ fn editor_shell(
         .min_h(0.0)
         .child(upper)
         .child(h_resize_handle("resize-timeline", t, move |st: &mut AppState, dy: f32| {
-            st.timeline_height = (st.timeline_height - dy).clamp(180.0, tallest);
+            st.timeline_height = (timeline_h - dy).clamp(shortest, tallest);
         }))
         .child(bottom)
 }
@@ -223,7 +214,7 @@ pub fn v_rule(key: &str, t: GenshortsTokens) -> El {
 fn v_resize_handle(
     key: &'static str,
     t: GenshortsTokens,
-    on_dx: fn(&mut AppState, f32),
+    on_dx: impl Fn(&mut AppState, f32) + 'static,
 ) -> El {
     el().key(key)
         .w(5.0)
@@ -368,16 +359,7 @@ fn context_menu_overlay(
                     st.context_menu = None;
                 }))
                 .child(ctx_item(&icons::TYPE_T, "Add title", "", k, t, move |st, _| {
-                    let _ = st.apply_edit(
-                        "Add title",
-                        &[genshorts_core::EditCommand::AddText {
-                            text: "New title".into(),
-                            at: f,
-                            duration: 90,
-                            track: Some("t1".into()),
-                            style: None,
-                        }],
-                    );
+                    st.add_title(f);
                     st.context_menu = None;
                 }))
                 .child(ctx_item(&icons::UPLOAD, "Import media…", crate::os::shortcut("I"), k, t, |st, tx| {

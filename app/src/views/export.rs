@@ -48,10 +48,7 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
                         .justify_between()
                         .center_y()
                         .child(
-                            text(format!(
-                                "{}",
-                                s.export.output_path.as_ref().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy()
-                            ))
+                            text(s.export.full_output_path().file_name().unwrap_or_default().to_string_lossy().into_owned())
                             .font(k.ty.ui_medium)
                             .color(t.text_primary),
                         )

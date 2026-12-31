@@ -69,7 +69,7 @@ pub fn view(
     } else {
         for msg in &s.messages {
             let newest = s.undoable_message() == Some(msg.id);
-            thread = thread.child(memo(format!("message-{}", msg.id), (msg, newest), || message_row(msg, newest, k, t)));
+            thread = thread.child(memo(format!("msg-{}", msg.id), (msg, newest), || message_row(msg, newest, k, t)));
         }
         if let Some(edits) = s.undoable_turn() {
             thread = thread.child(
@@ -346,9 +346,7 @@ fn composer_box(
                         el().role("button")
                             .label("Remove attachment")
                             .hover(k.c.hover)
-                            .on_press(move |st: &mut AppState| {
-                                st.attachments.retain(|a| a.id != aid);
-                            })
+                            .on_press(move |st: &mut AppState| st.detach(&aid))
                             .child(icon(&icons::CLOSE, 10.0).color(t.text_muted)),
                     ),
             );

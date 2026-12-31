@@ -4,6 +4,7 @@
 use crate::glyphs;
 use crate::filmstrip::{TILE, tiles};
 use crate::hand::{LANES, Look, Strip, is_cut};
+use crate::jobs;
 use crate::state::{
     AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
     TimelineFileDropPreview, format_secs,
@@ -149,17 +150,9 @@ fn media_strip(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .opacity(if is_dragged_src { 0.55 } else { 1.0 })
                 .hover(k.c.hover)
                 .on_press(move |st: &mut AppState| {
-                    let track = if kind == AssetKind::Audio { "a1" } else { "v1" };
                     let _ = st.apply_edit(
                         "Add clip",
-                        &[EditCommand::AddClip {
-                            asset: aid.clone(),
-                            track: Some(track.into()),
-                            at: None,
-                            source_in: 0.0,
-                            source_out: None,
-                            fit: None,
-                        }],
+                        &[EditCommand::AddClip { asset: aid.clone(), track: None, at: None, source_in: 0.0, source_out: None, fit: None }],
                     );
                 })
                 .drag_threshold(5.0)
@@ -365,19 +358,7 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: GenshortsTokens, compact_h: bool) 
         .radius(5.0)
         .center_y()
         .hover(k.c.hover)
-        .on_press(|st: &mut AppState| {
-            let at = st.playhead;
-            let _ = st.apply_edit(
-                "Add title",
-                &[EditCommand::AddText {
-                    text: "Title".into(),
-                    at,
-                    duration: 90,
-                    track: Some("t1".into()),
-                    style: None,
-                }],
-            );
-        })
+        .on_press(|st: &mut AppState| st.add_title(st.playhead))
         .child(icon(&icons::TYPE_T, 12.0).color(t.text_secondary))
         .child(text("Title").font(k.ty.small).color(t.text_primary));
 
@@ -840,9 +821,7 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTo
             if tr.locked {
                 return false;
             }
-            paths.iter().all(|p| {
-                path_asset_kind(p).is_some_and(|k| want_track_kind(k) == tr.kind)
-            })
+            paths.iter().all(|p| path_track_kind(p) == Some(tr.kind))
         })
         .on_drop_hover(move |st: &mut AppState, over: bool, tx: &mut Tx| {
             if over {
@@ -1393,14 +1372,9 @@ fn want_track_kind(kind: AssetKind) -> TrackKind {
     }
 }
 
-fn path_asset_kind(path: &Path) -> Option<AssetKind> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "mp4" | "mov" | "m4v" => Some(AssetKind::Video),
-        "jpg" | "jpeg" | "png" | "heic" | "webp" | "gif" => Some(AssetKind::Image),
-        "mp3" | "m4a" | "wav" | "aiff" | "aif" => Some(AssetKind::Audio),
-        _ => None,
-    }
+fn path_track_kind(path: &Path) -> Option<TrackKind> {
+    let ext = jobs::ending(path);
+    if jobs::is_sound(&ext) { Some(TrackKind::Audio) } else { jobs::is_picture(&ext).then_some(TrackKind::Video) }
 }
 
 fn asset_duration_frames(project: &Project, asset: &Asset) -> Frame {
@@ -2287,7 +2261,8 @@ fn handle_trim_head(st: &mut AppState, clip_id: &str, origin_start: Frame, origi
         start = line;
     }
     // Only the story can give back what was cut before its first frame: it moves right for it.
-    let start = start.clamp(if story { origin_start - 100_000 } else { 0 }, origin_end - 3);
+    let first = if story { origin_start - 100_000 } else { 0 };
+    let start = start.clamp(first, origin_end - shortest(origin_end - origin_start));
     let command = EditCommand::Trim { clip: clip_id.into(), start: Some(start), end: None, ripple: story };
     let id = clip_id.to_string();
     finish_or_try(st, "Trim clip start", command, start != origin_start, drag, move |p| p.clip(&id).map(|(_, c)| c.start));
@@ -2302,12 +2277,18 @@ fn handle_trim_tail(st: &mut AppState, clip_id: &str, origin_end: Frame, drag: D
     } else if let Some(line) = st.snap_line_frame {
         end = line;
     }
-    let first = st.history.project().clip(clip_id).map_or(0, |(_, c)| c.start) + 3;
-    let end = end.max(first);
+    let Some((_, clip)) = st.history.project().clip(clip_id) else { return };
+    let end = end.max(clip.start + shortest(clip.duration));
     let command = EditCommand::Trim { clip: clip_id.into(), start: None, end: Some(end), ripple: story };
     let id = clip_id.to_string();
     finish_or_try(st, "Trim clip end", command, end != origin_end, drag, move |p| p.clip(&id).map(|(_, c)| (c.end() - 1).max(0)));
     tx.instant();
+}
+
+/// How short trimming by hand makes a clip of `duration`: below this it could hardly be grabbed
+/// again. One that is shorter already can stay as it is.
+fn shortest(duration: Frame) -> Frame {
+    duration.clamp(1, 3)
 }
 
 /// The story stays without gaps, so what follows a trim there moves with it.

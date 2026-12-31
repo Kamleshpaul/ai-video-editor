@@ -6,7 +6,7 @@ use crate::brief::Brief;
 use crate::comments::CommentDraft;
 use crate::projects::{Screen, Shelf};
 use crate::jobs::{
-    self, JobBridge, JobEvent, JobSender, Zone, load_recent_projects, record_recent_project, thumb_to_pixels,
+    self, JobBridge, JobEvent, JobSender, Zone, thumb_to_pixels,
 };
 use crate::surface;
 use crate::theme::genshorts_theme;
@@ -15,7 +15,7 @@ use rune::{NativeSurface, Pixels, TextEdit, Tx, Waker};
 use rune_kit::KitTheme;
 use genshorts_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolServer};
 use genshorts_core::{
-    AssetKind, Clip, ClipContent, EditCommand, EditOutcome, Fit, Frame, History, Id, Project,
+    AssetKind, Clip, ClipContent, EditCommand, EditError, EditOutcome, Fit, Frame, History, Id, Project,
     TrackKind,
 };
 use genshorts_media::{CancelToken, ExportCodec, ExportSettings, FontInfo, PreviewPlayer};
@@ -127,6 +127,8 @@ pub struct ExportState {
     pub phase: ExportPhase,
     pub preset: ExportPreset,
     pub filename: TextEdit,
+    /// The name made from the project's, to tell whether another has been typed.
+    suggested: String,
     pub folder: PathBuf,
     pub short_side: u32,
     pub fps: u32,
@@ -139,16 +141,13 @@ pub struct ExportState {
 
 impl ExportState {
     pub fn new(project_name: &str) -> Self {
-        let name = if project_name.trim().is_empty() {
-            "reel".to_string()
-        } else {
-            project_name.trim().replace(' ', "-").to_lowercase()
-        };
+        let suggested = Self::name_for(project_name);
         Self {
             open: false,
             phase: ExportPhase::Configure,
             preset: ExportPreset::Reels,
-            filename: TextEdit::new(format!("{name}.mp4")),
+            filename: TextEdit::new(&suggested),
+            suggested,
             folder: crate::os::videos_dir(),
             short_side: 1080,
             fps: 30,
@@ -160,15 +159,28 @@ impl ExportState {
         }
     }
 
+    fn name_for(project: &str) -> String {
+        let name = jobs::file_name(project).to_lowercase();
+        let words: Vec<&str> = name.split([' ', '-']).filter(|w| !w.is_empty()).collect();
+        format!("{}.mp4", if words.is_empty() { "reel".into() } else { words.join("-") })
+    }
+
+    /// Follows the project's name, which the AI may have changed, unless another was typed.
+    fn suggest_name(&mut self, project: &str) {
+        let name = Self::name_for(project);
+        if self.filename.text == self.suggested {
+            self.filename = TextEdit::new(&name);
+        }
+        self.suggested = name;
+    }
+
+    /// Where the video goes, unless there is one by that name already.
     pub fn full_output_path(&self) -> PathBuf {
-        let mut raw = self.filename.text.trim().to_string();
-        if raw.is_empty() {
-            raw = "reel.mp4".to_string();
-        }
-        if !raw.to_lowercase().ends_with(".mp4") {
-            raw.push_str(".mp4");
-        }
-        self.folder.join(raw)
+        let typed = self.filename.text.trim();
+        let ending = typed.len().saturating_sub(4);
+        let stem = if typed.get(ending..).is_some_and(|e| e.eq_ignore_ascii_case(".mp4")) { &typed[..ending] } else { typed };
+        let name = jobs::file_name(stem);
+        self.folder.join(format!("{}.mp4", if name.is_empty() { "reel" } else { &name }))
     }
 
     /// The platforms all take the same file; Custom starts from it and shows every setting.
@@ -179,19 +191,6 @@ impl ExportState {
             self.fps = 30;
             self.codec = ExportCodec::H264;
         }
-    }
-
-    /// Never writes over an earlier export: "reel.mp4", then "reel 2.mp4".
-    pub fn free_output_path(&self) -> PathBuf {
-        let wanted = self.full_output_path();
-        let stem = wanted.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut path = wanted.clone();
-        let mut n = 2;
-        while path.exists() {
-            path = wanted.with_file_name(format!("{stem} {n}.mp4"));
-            n += 1;
-        }
-        path
     }
 }
 
@@ -361,10 +360,10 @@ pub struct Placement {
 pub struct AiTurn {
     /// Steps that could be undone when the turn began.
     from: usize,
-    edits: usize,
+    /// The row in the thread of each of its edits.
+    rows: Vec<u64>,
     /// The project right after its last edit.
     revision: u64,
-    last_message: u64,
 }
 
 pub struct AppState {
@@ -377,7 +376,7 @@ pub struct AppState {
     pub shelf: Shelf,
     /// Counts project switches, so late results of the last one can be told apart.
     pub epoch: u64,
-    pub transcribing: Vec<CancelToken>,
+    pub listening: Vec<crate::captioning::Listening>,
     pub pending_open_paths: Vec<PathBuf>,
     pub open_empty_window: bool,
 
@@ -485,7 +484,7 @@ pub struct AppState {
     pub clip_thumbs: HashMap<Id, Vec<Option<Pixels>>>,
     pub filmstrip: crate::filmstrip::Filmstrip,
     pub waveforms: HashMap<Id, Vec<f32>>,
-    pub transcription_progress: HashMap<Id, f32>,
+    /// Why this computer can't write captions.
     pub transcription_unavailable: Option<String>,
 
     // Toasts
@@ -496,6 +495,8 @@ pub struct AppState {
     // Autosave
     pub autosave_dirty: bool,
     pub autosave_due: Option<f64>,
+    /// The last save didn't work, and the person knows.
+    pub save_failed: bool,
     pub last_saved_text: Option<String>,
 
     // Headless scene flag
@@ -516,17 +517,16 @@ impl AppState {
     pub fn new(pending_open_paths: Vec<PathBuf>) -> Self {
         let project = Project::default();
         let name = project.name.clone();
-        let (_, recent_projects) = load_recent_projects();
         Self {
             theme: genshorts_theme(),
             history: History::new(project),
             project_path: None,
-            recent_projects,
+            recent_projects: Vec::new(),
             screen: Screen::Editor,
             welcome_from: Screen::Home,
             shelf: Shelf::default(),
             epoch: 0,
-            transcribing: Vec::new(),
+            listening: Vec::new(),
             pending_open_paths,
             open_empty_window: false,
 
@@ -611,7 +611,6 @@ impl AppState {
             clip_thumbs: HashMap::new(),
             filmstrip: Default::default(),
             waveforms: HashMap::new(),
-            transcription_progress: HashMap::new(),
             transcription_unavailable: None,
 
             toasts: Vec::new(),
@@ -620,6 +619,7 @@ impl AppState {
 
             autosave_dirty: false,
             autosave_due: None,
+            save_failed: false,
             last_saved_text: None,
 
             scene_mode: false,
@@ -682,10 +682,11 @@ impl AppState {
             if let Some(p) = proj_files.first() {
                 jobs::spawn_load_project(sender.clone(), p.clone());
             } else {
+                self.brief.reading += media_files.len();
                 jobs::spawn_probe(sender.clone(), media_files, true);
             }
+            jobs::spawn_load_recent_projects(sender);
         } else if !self.open_empty_window {
-            self.recent_projects = load_recent_projects().1;
             self.screen = if self.settings.welcomed { Screen::Home } else { Screen::Welcome };
             self.refresh_projects();
         }
@@ -719,11 +720,8 @@ impl AppState {
         self.toasts.retain(|t| t.id != id);
     }
 
-    pub fn apply_edit(
-        &mut self,
-        label: &str,
-        commands: &[EditCommand],
-    ) -> Result<Vec<EditOutcome>, String> {
+    /// Edits the project, or says on screen why it can't be done.
+    pub fn apply_edit(&mut self, label: &str, commands: &[EditCommand]) -> Result<Vec<EditOutcome>, String> {
         if self.trying {
             if let Ok(project) = self.history.preview(commands)
                 && let Some(player) = &self.player
@@ -732,30 +730,15 @@ impl AppState {
             }
             return Ok(Vec::new());
         }
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.history.apply(label, commands)
-        }));
-        match res {
-            Ok(Ok(outcomes)) => {
-                self.after_project_change();
-                Ok(outcomes)
-            }
-            Ok(Err(err)) => {
-                let msg = err.to_string();
-                self.push_toast(msg.clone(), true);
-                Err(msg)
-            }
-            Err(payload) => {
-                let msg = jobs::panic_message(payload);
-                let friendly = if msg.contains("not yet implemented") {
-                    format!("Editing engine isn't ready yet ({msg})")
-                } else {
-                    format!("Edit failed: {msg}")
-                };
-                self.push_toast(friendly.clone(), true);
-                Err(friendly)
-            }
-        }
+        self.edit(label, commands).inspect_err(|why| self.push_toast(why.clone(), true))
+    }
+
+    fn edit(&mut self, label: &str, commands: &[EditCommand]) -> Result<Vec<EditOutcome>, String> {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.history.apply(label, commands)))
+            .unwrap_or_else(|e| Err(EditError::new(format!("Edit failed: {}", jobs::panic_message(e)))));
+        let outcomes = done.map_err(|e| e.to_string())?;
+        self.after_project_change();
+        Ok(outcomes)
     }
 
     pub fn apply_edit_from_agent(
@@ -764,7 +747,8 @@ impl AppState {
         commands: &[EditCommand],
     ) -> Result<Vec<EditOutcome>, String> {
         self.sync_title();
-        let outcomes = self.apply_edit(label, commands)?;
+        // What went wrong is for the AI to read: it puts it right and tries again.
+        let outcomes = self.edit(label, commands)?;
         let summary = outcomes
             .iter()
             .map(|o| o.summary.as_str())
@@ -790,10 +774,41 @@ impl AppState {
             text: String::new(),
             sent_to: None,
         });
-        self.ai_turn.edits += 1;
+        self.ai_turn.rows.push(msg_id);
         self.ai_turn.revision = self.history.revision();
-        self.ai_turn.last_message = msg_id;
         Ok(outcomes)
+    }
+
+    /// The AI takes back its own last edit, or an older step the person asked it to, but never
+    /// what they did while it was working.
+    pub fn undo_by_agent(&mut self) -> Result<String, String> {
+        self.sync_title();
+        if !self.ai_turn.rows.is_empty() && self.ai_turn.revision != self.history.revision() {
+            return Err("The person has edited since your last edit, and undo would take that back. Change what you did with `edit_timeline` instead.".into());
+        }
+        let label = self.history.undo().ok_or("Nothing to undo.")?;
+        self.after_project_change();
+        self.ai_turn.rows.pop();
+        self.ai_turn.revision = self.history.revision();
+        Ok(label)
+    }
+
+    /// Takes in what was found out about a file. Not an edit: undoing something else must not lose
+    /// it, nor does it end a title being typed.
+    pub fn learn(&mut self, fact: &EditCommand) -> bool {
+        let ai_was_last = self.undoable_message().is_some();
+        let typing = self.title_revision == Some(self.history.revision());
+        if self.history.learn(fact).is_err() {
+            return false;
+        }
+        self.after_project_change();
+        if ai_was_last {
+            self.ai_turn.revision = self.history.revision();
+        }
+        if typing {
+            self.title_revision = Some(self.history.revision());
+        }
+        true
     }
 
     /// Writes a title being typed into the project, or shows one that was changed elsewhere.
@@ -841,14 +856,14 @@ impl AppState {
 
     /// The row whose edit is the newest thing that happened, so "Undo" there means it.
     pub fn undoable_message(&self) -> Option<u64> {
-        (self.ai_turn.edits > 0 && self.ai_turn.revision == self.history.revision()).then_some(self.ai_turn.last_message)
+        self.ai_turn.rows.last().copied().filter(|_| self.ai_turn.revision == self.history.revision())
     }
 
     /// How many edits the AI's finished turn made, while nothing else has happened since.
     pub fn undoable_turn(&self) -> Option<usize> {
-        let turn = &self.ai_turn;
-        let untouched = self.undoable_message().is_some() && self.history.depth() == turn.from + turn.edits;
-        (!self.agent_busy && turn.edits > 1 && untouched).then_some(turn.edits)
+        let edits = self.ai_turn.rows.len();
+        let untouched = self.undoable_message().is_some() && self.history.depth() == self.ai_turn.from + edits;
+        (!self.agent_busy && edits > 1 && untouched).then_some(edits)
     }
 
     pub fn undo_ai_turn(&mut self) {
@@ -911,7 +926,44 @@ impl AppState {
         self.project_path = Some(path.clone());
         self.autosave_dirty = false;
         self.autosave_due = None;
-        jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path);
+        jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path, self.keep_settings);
+    }
+
+    /// The last thing before the app closes: nothing that was done is lost. *Blocking.*
+    pub fn close(&mut self) {
+        self.sync_title();
+        if self.autosave_dirty {
+            self.save_now();
+        }
+        if !self.messages.is_empty() {
+            self.save_chat();
+        }
+        if let Some(export) = &self.export.cancel {
+            export.cancel();
+        }
+        self.end_session();
+        jobs::finish(std::time::Duration::from_secs(5));
+    }
+
+    /// Whether to close now. A video that is being written is worth asking twice for.
+    pub fn may_close(&mut self) -> bool {
+        const ASK: &str = "Still exporting. Quit again to stop it.";
+        if self.export.phase != ExportPhase::Running || self.toasts.iter().any(|t| t.message == ASK) {
+            return true;
+        }
+        self.push_toast(ASK, true);
+        false
+    }
+
+    /// How saving is going, for the title bar.
+    pub fn saving_status(&self) -> Option<&str> {
+        if self.save_failed {
+            Some("Not saved")
+        } else if self.autosave_dirty {
+            Some("Saving…")
+        } else {
+            self.last_saved_text.as_deref()
+        }
     }
 
     pub fn seek(&mut self, frame: Frame) {
@@ -994,8 +1046,9 @@ impl AppState {
     }
 
     pub fn delete_selected(&mut self) {
-        // If transcript words are selected, cut them out of the video!
-        if let Some((asset_id, start_i, end_i)) = self.selected_word_range.take() {
+        // Selected words are cut out of the video, while they are what is being looked at.
+        let words_shown = self.inspector_open && self.inspector_tab == InspectorTab::Captions;
+        if let Some((asset_id, start_i, end_i)) = self.selected_word_range.take().filter(|_| words_shown) {
             let (lo, hi) = if start_i <= end_i {
                 (start_i, end_i)
             } else {
@@ -1083,16 +1136,8 @@ impl AppState {
     pub fn import_paths_at(&mut self, paths: &[PathBuf], track_id: &str, frame: Frame) {
         let target_frame = frame.max(0);
         for path in paths {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            if matches!(
-                ext.as_str(),
-                "mp4" | "mov" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" | "aif" | "jpg" | "jpeg"
-                    | "png" | "heic" | "webp" | "gif"
-            ) {
+            let ext = jobs::ending(path);
+            if jobs::is_picture(&ext) || jobs::is_sound(&ext) {
                 self.pending_file_drops
                     .insert(path.clone(), (track_id.to_string(), target_frame));
             }
@@ -1110,53 +1155,52 @@ impl AppState {
         self.add_files(paths, Zone::Footage);
     }
 
+    /// Files given to the AI with a message: pictures and videos to edit like, and fonts. Anything
+    /// else, such as a song, is something to use in the video.
     pub fn attach_paths(&mut self, paths: &[PathBuf]) {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
+        let mut others = Vec::new();
         for path in paths {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
+            let ext = jobs::ending(path);
             let is_font = matches!(ext.as_str(), "ttf" | "otf" | "ttc");
-            let label = path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".into());
-            if is_font {
+            let id = if is_font {
                 jobs::spawn_register_font(sender.clone(), path.clone());
-                self.attachments.push(Attachment {
-                    id: format!("att-{}", self.next_msg_id),
-                    label,
-                    path: path.clone(),
-                    is_font: true,
-                });
-                self.next_msg_id += 1;
+                format!("att-{}", self.next_msg_id)
+            } else if jobs::is_picture(&ext) {
+                let add = EditCommand::AddReference { path: Some(path.clone()), note: String::new() };
+                let Ok(added) = self.apply_edit("Add style reference", &[add]) else { continue };
+                let Some(id) = added.into_iter().flat_map(|o| o.created).next() else { continue };
+                jobs::spawn_poster(sender.clone(), id.clone(), path.clone());
+                id
             } else {
-                let res = self.apply_edit(
-                    "Add style reference",
-                    &[EditCommand::AddReference {
-                        path: Some(path.clone()),
-                        note: String::new(),
-                    }],
-                );
-                if let Ok(out) = res {
-                    let id = out
-                        .first()
-                        .and_then(|o| o.created.first())
-                        .cloned()
-                        .unwrap_or_else(|| format!("ref-{}", self.next_msg_id));
-                    self.attachments.push(Attachment {
-                        id,
-                        label,
-                        path: path.clone(),
-                        is_font: false,
-                    });
-                    self.next_msg_id += 1;
-                }
-            }
+                others.push(path.clone());
+                continue;
+            };
+            self.next_msg_id += 1;
+            let label = path.file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
+            self.attachments.push(Attachment { id, label, path: path.clone(), is_font });
+        }
+        if !others.is_empty() {
+            self.import_paths(&others);
+        }
+    }
+
+    /// Takes a file off the message. A reference leaves the project with it; a font can stay.
+    pub fn detach(&mut self, id: &str) {
+        let Some(at) = self.attachments.iter().position(|a| a.id == id) else { return };
+        if !self.attachments.remove(at).is_font {
+            let _ = self.apply_edit("Remove reference", &[EditCommand::RemoveReference { reference: id.to_string() }]);
+        }
+    }
+
+    pub fn open_export(&mut self) {
+        self.export.open = true;
+        if self.export.phase != ExportPhase::Running {
+            self.export.phase = ExportPhase::Configure;
+            self.export.error = None;
+            self.export.suggest_name(&self.history.project().name);
         }
     }
 
@@ -1164,10 +1208,6 @@ impl AppState {
         let Some(sender) = self.jobs_sender() else {
             return;
         };
-        let out_path = self.export.free_output_path();
-        if let Some(parent) = out_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let cancel = CancelToken::default();
         let settings = ExportSettings {
             short_side: self.export.short_side,
@@ -1178,12 +1218,12 @@ impl AppState {
         self.export.phase = ExportPhase::Running;
         self.export.progress = 0.0;
         self.export.error = None;
-        self.export.output_path = Some(out_path.clone());
+        self.export.output_path = None;
         self.export.cancel = Some(cancel.clone());
         jobs::spawn_export(
             sender,
             Arc::clone(self.history.project()),
-            out_path,
+            self.export.full_output_path(),
             settings,
             cancel,
         );
@@ -1274,29 +1314,26 @@ impl AppState {
         let Some((kind, program)) = self.current_agent().and_then(|a| Some((a.kind, a.path.clone()?))) else {
             return;
         };
+        let Some(sender) = self.jobs_sender() else {
+            return;
+        };
         // Some agents sell each effort as a model of its own.
         let effort = self.current_effort().cloned();
         let own_model = effort.as_ref().and_then(|e| e.model.clone());
         let effort = effort.filter(|e| e.model.is_none()).map(|e| e.id);
         let Some(server) = &self.tool_server else {
-            self.push_toast("Tool bridge isn't running yet", true);
-            return;
-        };
-        let Some(sender) = self.jobs_sender() else {
-            return;
+            return self.agent_failed("The AI can't reach the timeline. Quit Genshorts and open it again.".into());
         };
         let mcp_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("genshorts"));
         // Tests run in a binary of their own, which has no `mcp` command.
         #[cfg(test)]
         let mcp_exe = mcp_exe.ancestors().nth(2).unwrap_or(&mcp_exe).join("genshorts");
-        let cwd = jobs::support_dir().join("agent");
-        let _ = std::fs::create_dir_all(&cwd);
         let config = SessionConfig {
             kind,
             program,
             model: own_model.or_else(|| self.settings.model.clone()),
             effort,
-            cwd,
+            cwd: jobs::agent_dir(),
             mcp_exe,
             socket: server.socket().to_path_buf(),
             resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
@@ -1319,35 +1356,8 @@ impl AppState {
                     Err(e) => self.agent_failed(jobs::panic_message(e)),
                 }
             }
-            Err(payload) => {
-                self.push_toast(
-                    format!("Agent isn't ready yet ({})", jobs::panic_message(payload)),
-                    true,
-                );
-            }
+            Err(payload) => self.agent_failed(jobs::panic_message(payload)),
         }
-    }
-
-    pub fn start_transcribing(&mut self, asset: Id, path: PathBuf) {
-        let Some(sender) = self.jobs_sender() else { return };
-        if self.transcription_progress.contains_key(&asset) {
-            return;
-        }
-        self.transcription_progress.insert(asset.clone(), 0.0);
-        let cancel = self.track_transcription();
-        jobs::spawn_transcribe(sender, asset, path, self.settings.spoken.clone(), cancel);
-    }
-
-    /// What transcription is doing right now, in words, or None when idle.
-    pub fn transcription_status(&self) -> Option<String> {
-        if self.transcription_progress.is_empty() {
-            return None;
-        }
-        if genshorts_media::awaiting_speech_permission() {
-            return Some("Allow speech recognition to get captions".into());
-        }
-        let left = self.transcription_progress.len();
-        Some(if left == 1 { "Writing captions…".into() } else { format!("Writing captions for {left} clips…") })
     }
 
     pub fn stop_agent(&mut self) {
@@ -1486,6 +1496,7 @@ impl AppState {
                     if self.reconnect(&path, duration) {
                         return;
                     }
+                    let dropped = self.pending_file_drops.remove(&path);
                     let asset = info.into_asset(&path);
                     let asset_name = asset.name.clone();
                     let kind = asset.kind;
@@ -1497,9 +1508,7 @@ impl AppState {
                         && let Some(asset_id) =
                             outcomes.first().and_then(|o| o.created.first()).cloned()
                         {
-                            if let Some((drop_track, drop_at)) =
-                                self.pending_file_drops.remove(&path)
-                            {
+                            if let Some((drop_track, drop_at)) = dropped {
                                 let want_kind = match kind {
                                     AssetKind::Audio => TrackKind::Audio,
                                     AssetKind::Video | AssetKind::Image => TrackKind::Video,
@@ -1566,26 +1575,25 @@ impl AppState {
                                     }],
                                 );
                             }
-                            if let Some(sender) = self.jobs_sender() {
+                            // A file that was in the library already has all this.
+                            let seen = self.asset_posters.contains_key(&asset_id) || self.waveforms.contains_key(&asset_id);
+                            if let Some(sender) = self.jobs_sender().filter(|_| !seen) {
                                 let thumb_count = if is_image {
                                     1
                                 } else {
                                     (duration.ceil() as usize).clamp(4, 16)
                                 };
                                 jobs::spawn_asset_analysis(
-                                    sender.clone(),
+                                    sender,
                                     asset_id.clone(),
-                                    path.clone(),
+                                    path,
                                     is_image,
                                     has_audio,
                                     duration,
                                     thumb_count,
                                 );
-                                if has_audio && !is_image && self.transcription_unavailable.is_none()
-                                {
-                                    self.start_transcribing(asset_id, path);
-                                }
                             }
+                            self.write_captions_for(&asset_id);
                         }
                 }
                 Err(e) => {
@@ -1620,34 +1628,9 @@ impl AppState {
             JobEvent::Waveform { asset_id, peaks } => {
                 self.waveforms.insert(asset_id, peaks);
             }
-            JobEvent::TranscribeProgress { asset_id, progress } => {
-                self.transcription_progress.insert(asset_id, progress);
-            }
-            JobEvent::Transcribed { asset_id, result } => {
-                self.transcription_progress.remove(&asset_id);
-                match result {
-                    Ok(transcript) => {
-                        let ai_was_last = self.undoable_message().is_some();
-                        let typing = self.title_revision == Some(self.history.revision());
-                        if self.history.learn(&EditCommand::SetTranscript { asset: asset_id, transcript }).is_ok() {
-                            self.after_project_change();
-                            if ai_was_last {
-                                self.ai_turn.revision = self.history.revision();
-                            }
-                            if typing {
-                                self.title_revision = Some(self.history.revision());
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        self.push_toast(format!("Transcription unavailable: {e}"), false);
-                    }
-                }
-            }
-            JobEvent::TranscribeUnavailable(reason) => {
-                self.transcription_unavailable = Some(reason.clone());
-                self.push_toast(reason, false);
-            }
+            JobEvent::TranscribeProgress { asset_id, progress } => self.listened(&asset_id, progress),
+            JobEvent::Transcribed { asset_id, result, song } => self.heard(&asset_id, result, song),
+            JobEvent::TranscribeUnavailable(reason) => self.cannot_listen(reason),
             JobEvent::FontsLoaded(list) => {
                 self.fonts = list;
             }
@@ -1685,9 +1668,7 @@ impl AppState {
                 Ok(()) => {
                     // It may have been saved on the way out.
                     if self.project_path.as_ref() == Some(&path) {
-                        if self.keep_settings {
-                            record_recent_project(&path);
-                        }
+                        self.save_failed = false;
                         self.last_saved_text = Some("Saved".into());
                     }
                     self.recent_projects.retain(|p| p != &path);
@@ -1696,7 +1677,17 @@ impl AppState {
                         self.refresh_projects();
                     }
                 }
-                Err(e) => self.push_toast(format!("Couldn't save project: {e}"), true),
+                Err(e) => {
+                    let open = self.project_path.as_ref() == Some(&path);
+                    if !open || !std::mem::replace(&mut self.save_failed, true) {
+                        self.push_toast(format!("Couldn't save project: {e}"), true);
+                    }
+                    if open {
+                        // The disk may have room again, or the folder be back.
+                        self.autosave_dirty = true;
+                        self.autosave_due.get_or_insert(self.now_secs + 5.0);
+                    }
+                }
             },
             JobEvent::SoundMade { path, seconds, credit, about, reply_tx } => {
                 crate::toolhost::sound_made(self, &path, seconds, credit, about, &reply_tx);
@@ -1719,6 +1710,7 @@ impl AppState {
                     let _ = req.reply_tx.send(genshorts_agent::ToolReply::error("This edit was stopped."));
                 }
             }
+            JobEvent::Recent(paths) => self.recent_projects = paths,
             JobEvent::ProjectsListed(cards) => {
                 self.shelf.cards = cards;
                 self.shelf.loaded = true;
@@ -1809,6 +1801,10 @@ impl AppState {
     }
 
     pub fn open_project_file(&mut self, path: PathBuf) {
+        // Reading it again would lose what was done since it was last saved.
+        if self.screen == Screen::Editor && self.project_path.as_ref() == Some(&path) {
+            return;
+        }
         if let Some(sender) = self.jobs_sender() {
             jobs::spawn_load_project(sender, path);
         }

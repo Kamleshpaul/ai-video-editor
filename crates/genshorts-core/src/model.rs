@@ -482,6 +482,13 @@ impl Project {
         }
     }
 
+    /// The timeline frame where `clip` shows second `source` of its file, if it does.
+    pub fn frame_showing(&self, clip: &Clip, source: f64) -> Option<Frame> {
+        let ClipContent::Media { source_in, speed, .. } = &clip.content else { return None };
+        let into = (source - source_in) / f64::from(speed.max(0.01));
+        Some(clip.start + self.frames(into)).filter(|frame| clip.contains(*frame))
+    }
+
     /// The clip a comment made at `frame` is about: the topmost footage showing, else what's heard.
     pub fn clip_at(&self, frame: Frame) -> Option<&Clip> {
         let on = |kind| {
@@ -501,13 +508,7 @@ impl Project {
                 .iter()
                 .flat_map(|t| &t.clips)
                 .filter(|c| c.asset_id() == Some(asset))
-                .filter_map(|c| match &c.content {
-                    ClipContent::Media { source_in, speed, .. } => {
-                        let into = (comment.source - source_in) / f64::from(speed.max(0.01));
-                        Some(c.start + self.frames(into)).filter(|f| c.contains(*f))
-                    }
-                    ClipContent::Text { .. } => None,
-                })
+                .filter_map(|c| self.frame_showing(c, comment.source))
                 .min_by_key(|f| (f - comment.at).abs())
         });
         followed.unwrap_or(comment.at).clamp(0, (self.duration() - 1).max(0))

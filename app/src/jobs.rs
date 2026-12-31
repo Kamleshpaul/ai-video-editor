@@ -4,16 +4,16 @@
 use crate::ai::Settings;
 use rune::Waker;
 use genshorts_agent::{AgentEvent, AgentInfo, ToolReply};
-use genshorts_core::{Frame, Id, Project, Transcript};
+use genshorts_core::{Id, Project, Transcript};
 use genshorts_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// A tool call forwarded from the MCP `ToolServer` thread to the UI thread.
 pub struct ToolRequest {
@@ -54,6 +54,8 @@ pub enum JobEvent {
     Transcribed {
         asset_id: Id,
         result: Result<Transcript, String>,
+        /// The words are sung: nobody wants them as captions unless they asked for them.
+        song: bool,
     },
     TranscribeUnavailable(String),
     FontsLoaded(Vec<FontInfo>),
@@ -82,6 +84,8 @@ pub enum JobEvent {
         result: Result<LoadedProject, String>,
     },
     ProjectsListed(Vec<ProjectCard>),
+    /// The projects opened last, newest first.
+    Recent(Vec<PathBuf>),
     ProjectPoster {
         path: PathBuf,
         modified: SystemTime,
@@ -112,6 +116,9 @@ impl JobEvent {
                 | Self::TranscribeProgress { .. }
                 | Self::Transcribed { .. }
                 | Self::FontRegistered { .. }
+                | Self::SoundMade { .. }
+                | Self::GraphicMade { .. }
+                | Self::SoundLevelled { .. }
                 | Self::AgentEvent(_)
         )
     }
@@ -232,6 +239,74 @@ fn guarded(sender: JobSender, label: &'static str, f: impl FnOnce(JobSender)) {
     }
 }
 
+/// Work that closing the app waits for, however it ends.
+struct Unfinished;
+
+static UNFINISHED: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+impl Unfinished {
+    fn begin() -> Self {
+        *UNFINISHED.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Self
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        *UNFINISHED.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        UNFINISHED.1.notify_all();
+    }
+}
+
+/// *Blocking.* Waits for work that must not be cut short, but no longer than `most`.
+pub fn finish(most: Duration) {
+    let left = UNFINISHED.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = UNFINISHED.1.wait_timeout_while(left, most, |left| *left > 0);
+}
+
+/// Runs `f` on a thread that closing the app waits for.
+pub fn spawn_to_the_end(f: impl FnOnce() + Send + 'static) {
+    let unfinished = Unfinished::begin();
+    thread::spawn(move || {
+        let _unfinished = unfinished;
+        f();
+    });
+}
+
+/// Runs `write` for the file at `path`, unless something newer is in it by then: threads start in
+/// any order, but the last thing asked for is what stays.
+fn spawn_write(sender: JobSender, label: &'static str, path: PathBuf, write: impl FnOnce(&JobSender, &Path) + Send + 'static) {
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    /// The newest request each file holds.
+    static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+    let turn = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+    let unfinished = Unfinished::begin();
+    spawn_guarded(sender, label, move |s| {
+        let _unfinished = unfinished;
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let last = written.entry(path.clone()).or_default();
+        if *last < turn {
+            *last = turn;
+            write(&s, &path);
+        }
+    });
+}
+
+/// Puts `bytes` in a file whole: whatever happens meanwhile, it holds either these or what it did.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let beside = path.with_file_name(name);
+    let done = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    done
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Work on files that waits its turn. A folder of a hundred photos read all at once would take
@@ -326,6 +401,31 @@ pub struct Sorted {
     pub fonts: Vec<PathBuf>,
     /// Files past the most that are taken at once.
     pub left_out: usize,
+    /// Media in a format that can't be read.
+    pub unreadable: Vec<PathBuf>,
+}
+
+const PICTURES: [&str; 13] = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp"];
+const SOUNDS: [&str; 7] = ["mp3", "m4a", "wav", "aiff", "aif", "flac", "aac"];
+
+/// The endings a file dialog lets through.
+pub fn endings(sounds: bool) -> Vec<&'static str> {
+    if sounds { [&PICTURES[..], &SOUNDS[..]].concat() } else { PICTURES.to_vec() }
+}
+
+/// Whether a file with this ending, in small letters, has a picture that can be used.
+pub fn is_picture(ext: &str) -> bool {
+    PICTURES.contains(&ext)
+}
+
+/// Whether a file with this ending, in small letters, is sound that can be used.
+pub fn is_sound(ext: &str) -> bool {
+    SOUNDS.contains(&ext)
+}
+
+/// The ending of a file's name, in small letters.
+pub fn ending(path: &Path) -> String {
+    path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
 }
 
 impl Sorted {
@@ -367,18 +467,24 @@ impl Sorted {
             }
             return;
         }
-        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        let picture = matches!(
-            ext.as_str(),
-            "mp4" | "mov" | "m4v" | "jpg" | "jpeg" | "png" | "heic" | "webp" | "gif"
-        );
-        let sound = matches!(ext.as_str(), "mp3" | "m4a" | "wav" | "aiff" | "aif");
+        let ext = ending(path);
+        let (picture, sound) = (is_picture(&ext), is_sound(&ext));
         let list = match zone {
             _ if matches!(ext.as_str(), "ttf" | "otf" | "ttc") => &mut self.fonts,
             Zone::References if picture => &mut self.references,
             Zone::Broll if picture => &mut self.broll,
             Zone::Footage | Zone::Broll if picture || sound => &mut self.footage,
-            _ => return,
+            _ => {
+                // A folder also holds notes and such, which nobody expects to see.
+                let media = matches!(
+                    ext.as_str(),
+                    "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "mts" | "m2ts" | "3gp" | "ogg" | "opus" | "wma" | "avif" | "svg"
+                );
+                if media {
+                    self.unreadable.push(path.to_path_buf());
+                }
+                return;
+            }
         };
         if list.len() < Self::MOST { list.push(path.to_path_buf()) } else { self.left_out += 1 }
     }
@@ -464,7 +570,15 @@ pub fn spawn_asset_analysis(
 
 /// The pictures at `moments` of one file, in order of time.
 pub fn spawn_details(sender: JobSender, path: PathBuf, moments: Vec<crate::filmstrip::Moment>) {
+    /// Says so even when a file is so odd that reading it panics, or no more would be asked for.
+    struct Done(JobSender);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.send(JobEvent::DetailsDone);
+        }
+    }
     spawn_guarded(sender, "Loading thumbnails", move |s| {
+        let _done = Done(s.clone());
         let times: Vec<f64> = moments.iter().map(|m| m.seconds()).collect();
         let slack = moments.first().map_or(0.5, |m| m.step() / 2.0).min(0.5);
         let mut made = 0;
@@ -477,14 +591,15 @@ pub fn spawn_details(sender: JobSender, path: PathBuf, moments: Vec<crate::films
         for moment in &moments[made..] {
             s.send(JobEvent::Detail(moment.clone(), None));
         }
-        s.send(JobEvent::DetailsDone);
     });
 }
 
+/// `sound_only` is for a file without a picture, which may be a song.
 pub fn spawn_transcribe(
     sender: JobSender,
     asset_id: Id,
     path: PathBuf,
+    sound_only: bool,
     language: Option<String>,
     cancel: CancelToken,
 ) {
@@ -492,6 +607,10 @@ pub fn spawn_transcribe(
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     spawn_guarded(sender, "Transcription", move |s| {
         let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // Nobody is waiting for it any more.
+        if cancel.is_cancelled() {
+            return;
+        }
         if let Err(reason) = genshorts_media::transcription_available() {
             s.send(JobEvent::TranscribeUnavailable(reason));
             return;
@@ -510,11 +629,35 @@ pub fn spawn_transcribe(
             &cancel,
         )
         .map_err(|e| e.to_string());
+        let song = sound_only
+            && result.as_ref().is_ok_and(|t: &Transcript| {
+                genshorts_media::waveform(&path, 100).is_ok_and(|peaks| is_song(&t.words, &peaks, 100.0))
+            });
         // Whoever cancelled it has moved on, perhaps to another language.
         if !cancel.is_cancelled() {
-            s.send(JobEvent::Transcribed { asset_id, result });
+            s.send(JobEvent::Transcribed { asset_id, result, song });
         }
     });
+}
+
+/// Whether words are sung over music rather than spoken: a voice falls quiet between its words,
+/// a band plays on. `peaks` holds `rate` levels for each second.
+fn is_song(words: &[genshorts_core::Word], peaks: &[f32], rate: f64) -> bool {
+    let place = |seconds: f64| (seconds.max(0.0) * rate) as usize;
+    let mut in_words = vec![false; peaks.len()];
+    for word in words {
+        // The ends of words ring on a little.
+        let (from, to) = (place(word.start - 0.1), place(word.end + 0.15));
+        let to = to.min(peaks.len());
+        in_words[from.min(to)..to].fill(true);
+    }
+    let level = |inside: bool| {
+        let (sum, count) = peaks.iter().zip(&in_words).filter(|(_, w)| **w == inside).fold((0.0f64, 0usize), |(sum, n), (p, _)| (sum + f64::from(*p).powi(2), n + 1));
+        (sum / count.max(1) as f64, count as f64 / rate)
+    };
+    let ((sung, sung_for), (between, between_for)) = (level(true), level(false));
+    // Too little of either to tell by. A quarter of the power is 6 dB softer.
+    sung_for > 1.0 && between_for > 3.0 && between > sung / 4.0
 }
 
 pub fn spawn_load_fonts(sender: JobSender) {
@@ -533,46 +676,79 @@ pub fn spawn_register_font(sender: JobSender, path: PathBuf) {
 
 pub fn spawn_detect_agents(sender: JobSender) {
     spawn_guarded(sender, "Finding agents", move |s| {
+        let _ = std::fs::create_dir_all(agent_dir());
         let agents = genshorts_agent::detect();
         s.send(JobEvent::AgentsDetected(agents));
     });
 }
 
+/// The folder the AI is started in. It has nothing to read there: all it does goes through the app.
+pub fn agent_dir() -> PathBuf {
+    support_dir().join("agent")
+}
+
+/// Writes the video to `wanted`, or beside it when there is one by that name already.
 pub fn spawn_export(
     sender: JobSender,
     project: Arc<Project>,
-    out_path: PathBuf,
+    wanted: PathBuf,
     settings: ExportSettings,
     cancel: CancelToken,
 ) {
+    // Quitting gives it the time to clear away what it had made.
+    let unfinished = Unfinished::begin();
     spawn_guarded(sender, "Export", move |s| {
-        let s_prog = s.clone();
-        let result = genshorts_media::export(
-            &project,
-            &out_path,
-            &settings,
-            &|p| {
-                s_prog.send(JobEvent::ExportProgress(p));
-            },
-            &cancel,
-        )
-        .map(|()| out_path)
-        .map_err(|e| e.to_string());
-        s.send(JobEvent::ExportDone(result));
+        let _unfinished = unfinished;
+        // One that was cancelled is over for the window: another may be running by now.
+        let tell = |event| {
+            if !cancel.is_cancelled() {
+                s.send(event);
+            }
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let out_path = free_path(&wanted);
+            genshorts_media::export(&project, &out_path, &settings, &|p| tell(JobEvent::ExportProgress(p)), &cancel)
+                .map(|()| out_path)
+                .map_err(|e| e.to_string())
+        }))
+        .unwrap_or_else(|e| Err(panic_message(e)));
+        tell(JobEvent::ExportDone(result));
     });
 }
 
-pub fn spawn_save_project(sender: JobSender, project: Arc<Project>, path: PathBuf) {
-    spawn_guarded(sender, "Saving project", move |s| {
+/// `wanted`, or the first of "reel 2.mp4", "reel 3.mp4"… that isn't there: never over an earlier one.
+pub fn free_path(wanted: &Path) -> PathBuf {
+    let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = wanted.extension().unwrap_or_default().to_string_lossy();
+    std::iter::once(wanted.to_path_buf())
+        .chain((2..10_000).map(|n| wanted.with_file_name(format!("{stem} {n}.{ext}"))))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| wanted.to_path_buf())
+}
+
+/// Saves the project, and puts it first among the recent ones if `remember`.
+pub fn spawn_save_project(sender: JobSender, project: Arc<Project>, path: PathBuf, remember: bool) {
+    spawn_write(sender, "Saving project", path, move |s, path| {
         let result = (|| {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            project.save(&path)
+            project.save(path)
         })();
-        s.send(JobEvent::Saved { path, result });
+        if remember && result.is_ok() {
+            record_recent_project(path);
+        }
+        s.send(JobEvent::Saved { path: path.to_path_buf(), result });
     });
+}
+
+pub fn spawn_load_recent_projects(sender: JobSender) {
+    spawn_guarded(sender, "Listing projects", |s| s.send(JobEvent::Recent(load_recent_projects())));
+}
+
+pub fn spawn_record_recent_project(sender: JobSender, path: PathBuf) {
+    spawn_guarded(sender, "Remembering the project", move |_| record_recent_project(&path));
 }
 
 pub struct LoadedProject {
@@ -592,26 +768,13 @@ fn chat_path(project: &Path) -> PathBuf {
 
 /// Writes a project's conversation, or forgets it.
 pub fn spawn_save_chat(sender: JobSender, project: PathBuf, chat: Option<crate::projects::Chat>) {
-    static ORDER: AtomicU64 = AtomicU64::new(0);
-    static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
-    let turn = ORDER.fetch_add(1, Ordering::SeqCst) + 1;
-    spawn_guarded(sender, "Saving the conversation", move |_| {
-        let path = chat_path(&project);
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        let last = written.entry(path.clone()).or_default();
-        if *last > turn {
-            return;
-        }
-        *last = turn;
+    spawn_write(sender, "Saving the conversation", chat_path(&project), move |_, path| {
         // Losing a conversation is no reason to interrupt anyone.
-        let Some(chat) = chat else {
-            let _ = std::fs::remove_file(path);
-            return;
+        let _ = match chat.map(|chat| serde_json::to_vec(&chat)) {
+            Some(Ok(json)) => write_whole(path, &json),
+            Some(Err(_)) => Ok(()),
+            None => std::fs::remove_file(path),
         };
-        if let (Some(dir), Ok(json)) = (path.parent(), serde_json::to_vec(&chat)) {
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(&path, json);
-        }
     });
 }
 
@@ -632,7 +795,8 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
     static LATEST: AtomicU64 = AtomicU64::new(0);
     let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     spawn_guarded(sender, "Listing projects", move |s| {
-        let mut paths = load_recent_projects().1;
+        let mut paths = load_recent_projects();
+        s.send(JobEvent::Recent(paths.clone()));
         for dir in [projects_dir(), crate::os::videos_dir().join(crate::os::OLD_APP)] {
             paths.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
         }
@@ -667,10 +831,10 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
     });
 }
 
-pub fn spawn_trash_project(sender: JobSender, path: PathBuf) {
+pub fn spawn_trash_project(sender: JobSender, path: PathBuf, name: String) {
     spawn_guarded(sender, "Deleting", move |s| {
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let ok = crate::os::trash(&path);
+        // Where the person can still get it back.
+        let ok = rune::trash_paths([&path]).is_ok();
         s.send(JobEvent::Toast {
             message: if ok { format!("Moved “{name}” to the {}", crate::os::TRASH) } else { format!("Couldn't move “{name}” to the {}", crate::os::TRASH) },
             error: !ok,
@@ -687,20 +851,8 @@ pub fn load_settings() -> Settings {
 }
 
 pub fn spawn_save_settings(sender: JobSender, settings: Settings) {
-    // In the order they were made: the last choice is the one that stays.
-    static ORDER: AtomicU64 = AtomicU64::new(0);
-    static WRITTEN: Mutex<u64> = Mutex::new(0);
-    let turn = ORDER.fetch_add(1, Ordering::SeqCst) + 1;
-    spawn_guarded(sender, "Saving settings", move |s| {
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        if *written > turn {
-            return;
-        }
-        *written = turn;
-        let dir = support_dir();
-        let saved = serde_json::to_vec_pretty(&settings)
-            .map_err(std::io::Error::other)
-            .and_then(|json| std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("settings.json"), json)));
+    spawn_write(sender, "Saving settings", support_dir().join("settings.json"), move |s, path| {
+        let saved = serde_json::to_vec_pretty(&settings).map_err(std::io::Error::other).and_then(|json| write_whole(path, &json));
         if let Err(e) = saved {
             s.send(JobEvent::Toast { message: format!("Couldn't save settings: {e}"), error: true });
         }
@@ -738,29 +890,32 @@ pub fn projects_dir() -> PathBuf {
 }
 
 pub fn default_project_path(name: &str) -> PathBuf {
-    let slug: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim()
-        .to_string();
-    let file = if slug.is_empty() {
-        "Untitled reel.genshorts".to_string()
-    } else {
-        format!("{slug}.genshorts")
-    };
-    projects_dir().join(file)
+    let name = file_name(name);
+    projects_dir().join(format!("{}.genshorts", if name.is_empty() { "Untitled reel" } else { &name }))
+}
+
+/// `name` as a file may be called on a Mac and on Windows, in any script. Empty when nothing is left.
+pub fn file_name(name: &str) -> String {
+    let mut kept = String::new();
+    for c in name.chars() {
+        let c = if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c };
+        // A name has 255 bytes on most disks, and " 2" and an ending may follow. Hindi takes 3 a letter.
+        if kept.len() + c.len_utf8() > 180 {
+            break;
+        }
+        kept.push(c);
+    }
+    // One that starts with a dot is hidden; Windows drops those at the end.
+    let kept = kept.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    // Windows keeps these for itself, whatever comes after a dot.
+    let first = kept.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = first.strip_prefix("COM").or_else(|| first.strip_prefix("LPT")).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    if port || matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL") { format!("{kept} reel") } else { kept.to_string() }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct RecentFile {
-    last: Option<PathBuf>,
     recent: Vec<PathBuf>,
 }
 
@@ -770,34 +925,31 @@ fn recent_file_path() -> PathBuf {
     support_dir().join("recent.json")
 }
 
-pub fn load_recent_projects() -> (Option<PathBuf>, Vec<PathBuf>) {
-    let path = recent_file_path();
-    let Ok(bytes) = std::fs::read(&path) else {
-        return (None, Vec::new());
-    };
-    let Ok(data) = serde_json::from_slice::<RecentFile>(&bytes) else {
-        return (None, Vec::new());
-    };
-    let recent: Vec<PathBuf> = data.recent.into_iter().filter(|p| p.exists()).collect();
-    let last = data.last.filter(|p| p.exists());
-    (last, recent)
+/// The projects opened last, newest first, that are still there.
+fn load_recent_projects() -> Vec<PathBuf> {
+    let mut recent = recent_file();
+    recent.retain(|p| p.exists());
+    recent
 }
 
-pub fn record_recent_project(path: &Path) {
-    let rec_path = recent_file_path();
-    if let Some(parent) = rec_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+fn recent_file() -> Vec<PathBuf> {
+    std::fs::read(recent_file_path()).ok().and_then(|bytes| serde_json::from_slice::<RecentFile>(&bytes).ok()).unwrap_or_default().recent
+}
+
+/// *Blocking.* Puts a project first among the recent ones.
+fn record_recent_project(path: &Path) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut recent = recent_file();
+    // As after every save but the first.
+    if recent.first().is_some_and(|first| first == path) {
+        return;
     }
-    let (_, mut list) = load_recent_projects();
-    list.retain(|p| p != path);
-    list.insert(0, path.to_path_buf());
-    list.truncate(10);
-    let payload = RecentFile {
-        last: Some(path.to_path_buf()),
-        recent: list,
-    };
-    if let Ok(json) = serde_json::to_vec_pretty(&payload) {
-        let _ = std::fs::write(&rec_path, json);
+    recent.retain(|p| p != path && p.exists());
+    recent.insert(0, path.to_path_buf());
+    recent.truncate(10);
+    if let Ok(json) = serde_json::to_vec_pretty(&RecentFile { recent }) {
+        let _ = write_whole(&recent_file_path(), &json);
     }
 }
 
@@ -811,22 +963,6 @@ pub fn thumb_to_pixels(img: &ThumbImage) -> Option<rune::Pixels> {
         return None;
     }
     Some(rune::Pixels::from_rgba(img.width, img.height, img.rgba.clone()))
-}
-
-/// Helper used by `view_frame` / `view_asset` tool calls off the UI thread.
-#[allow(dead_code)]
-pub fn render_snapshot_png(project: &Arc<Project>, frame: Frame, max_side: u32) -> Result<Vec<u8>, String> {
-    genshorts_media::render_png(project, frame, max_side).map_err(|e| e.to_string())
-}
-
-/// Prevents unused warning while keeping shutdown coordination clean.
-#[allow(dead_code)]
-pub struct WorkerFlag(pub Arc<AtomicBool>);
-impl WorkerFlag {
-    #[allow(dead_code)]
-    pub fn stop(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]

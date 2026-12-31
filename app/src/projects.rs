@@ -1,14 +1,17 @@
 //! Many projects, one open at a time: listing, creating, switching and trashing them.
 
+use crate::captioning::all_selected;
 use crate::jobs::{self, ProjectCard};
 use crate::state::{AppState, ChatMessage, ExportPhase, ExportState};
-use rune::{Pixels, TextEdit};
+use rune::{Pixels, TextEdit, Tx};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use genshorts_agent::AgentKind;
 use genshorts_core::{AssetKind, EditCommand, History, Project};
-use genshorts_media::CancelToken;
+
+/// The field a project's name is typed in.
+pub const RENAME_KEY: &str = "title-rename-input";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -79,9 +82,7 @@ impl AppState {
             self.shelf.chats.insert(path, chat);
         }
         self.end_session();
-        for cancel in self.transcribing.drain(..) {
-            cancel.cancel();
-        }
+        self.stop_listening();
         // Whatever is still running was for this project; its results no longer count.
         self.epoch += 1;
         true
@@ -127,12 +128,10 @@ impl AppState {
             return false;
         };
         let relink = EditCommand::RelinkAsset { asset: id.clone(), path: path.to_path_buf() };
-        // Undoing something else must not lose the file again.
-        if self.history.learn(&relink).is_err() {
+        if !self.learn(&relink) {
             return false;
         }
         self.missing.remove(&id);
-        self.after_project_change();
         self.pending_file_drops.remove(path);
         if let Some(sender) = self.jobs_sender() {
             let thumbs = if image { 1 } else { (duration.ceil() as usize).clamp(4, 16) };
@@ -159,7 +158,6 @@ impl AppState {
         self.timeline_x = 0.0;
         self.copied.clear();
         self.waveforms.clear();
-        self.transcription_progress.clear();
         self.pending_file_drops.clear();
         self.file_drop_preview = None;
         self.attachments.clear();
@@ -168,6 +166,7 @@ impl AppState {
         self.active_tool_ids.clear();
         self.composer = TextEdit::new("");
         self.last_saved_text = None;
+        self.save_failed = false;
         self.cancel_timeline_drag();
         self.export = ExportState::new(&name);
         self.rename_edit = TextEdit::new(&name);
@@ -208,10 +207,12 @@ impl AppState {
         }
         self.show_project(project, Some(path.clone()));
         self.screen = Screen::Editor;
-        if self.keep_settings {
-            jobs::record_recent_project(&path);
-        }
+        self.recent_projects.retain(|p| *p != path);
+        self.recent_projects.insert(0, path.clone());
         let Some(sender) = self.jobs_sender() else { return };
+        if self.keep_settings {
+            jobs::spawn_record_recent_project(sender.clone(), path);
+        }
         for r in self.history.project().references.clone() {
             if let Some(path) = r.path {
                 jobs::spawn_poster(sender.clone(), r.id, path);
@@ -223,10 +224,22 @@ impl AppState {
             jobs::spawn_asset_analysis(
                 sender.clone(), a.id.clone(), a.path.clone(), image, a.has_audio, a.duration, thumbs,
             );
-            // Left before its captions were written.
-            if a.has_audio && a.transcript.is_none() && self.transcription_unavailable.is_none() {
-                self.start_transcribing(a.id, a.path);
-            }
+            // It may have been left before its captions were written.
+            self.write_captions_for(&a.id);
+        }
+    }
+
+    pub fn start_renaming(&mut self, tx: &mut Tx) {
+        self.rename_edit = all_selected(&self.history.project().name);
+        self.renaming_project = true;
+        tx.focus(RENAME_KEY, false);
+    }
+
+    /// Takes over the typed name. An empty one isn't a name.
+    pub fn finish_renaming(&mut self) {
+        let name = self.rename_edit.text.trim().to_string();
+        if std::mem::take(&mut self.renaming_project) && !name.is_empty() && name != self.history.project().name {
+            let _ = self.apply_edit("Rename project", &[EditCommand::Rename { name }]);
         }
     }
 
@@ -247,18 +260,13 @@ impl AppState {
         jobs::spawn_list_projects(sender, have);
     }
 
-    pub fn trash_project(&mut self, path: &Path) {
-        self.shelf.cards.retain(|c| c.path != path);
-        self.shelf.chats.remove(path);
+    pub fn trash_project(&mut self, card: ProjectCard) {
+        self.shelf.cards.retain(|c| c.path != card.path);
+        self.shelf.chats.remove(&card.path);
+        self.recent_projects.retain(|p| *p != card.path);
         let Some(sender) = self.jobs_sender() else { return };
         // The next project may get the same name.
-        jobs::spawn_save_chat(sender.clone(), path.to_path_buf(), None);
-        jobs::spawn_trash_project(sender, path.to_path_buf());
-    }
-
-    pub fn track_transcription(&mut self) -> CancelToken {
-        let cancel = CancelToken::default();
-        self.transcribing.push(cancel.clone());
-        cancel
+        jobs::spawn_save_chat(sender.clone(), card.path.clone(), None);
+        jobs::spawn_trash_project(sender, card.path, card.name);
     }
 }

@@ -5,13 +5,14 @@
 //! `view_asset`, `view_reference`, `transcribe`) capture an `Arc<Project>` snapshot and run off
 //! the UI thread with `catch_unwind`.
 
+use crate::captioning::transcript_reply;
 use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
 use crate::sounds;
 use crate::state::AppState;
 use genshorts_agent::{ToolContent, ToolHost, ToolReply};
-use genshorts_core::{Asset, AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
+use genshorts_core::{Asset, AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform};
 use genshorts_media::loudness::{self, Levels};
-use genshorts_media::{CancelToken, MediaInfo, synth};
+use genshorts_media::{MediaInfo, synth};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -56,8 +57,8 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             let _ = reply_tx.send(reply);
         }
         "get_transcript" => {
-            let reply = tool_get_transcript(state, &args);
-            let _ = reply_tx.send(reply);
+            let asset = args.get("asset").and_then(Value::as_str);
+            let _ = reply_tx.send(transcript_reply(state.history.project(), asset, &args));
         }
         "edit_timeline" => {
             let reply = tool_edit_timeline(state, &args);
@@ -83,7 +84,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         })
                     })
                     .collect();
-                ToolReply::text(serde_json::to_string_pretty(&summary).unwrap_or_default())
+                ToolReply::text(Value::from(summary).to_string())
             }))
             .unwrap_or_else(|e| ToolReply::error(format!("list_styles failed: {}", panic_message(e))));
             let _ = reply_tx.send(reply);
@@ -106,13 +107,14 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                     } else {
                         snapshot
                     };
-                    let filtered: Vec<Value> = list
-                        .into_iter()
-                        .filter(|f| query.is_empty() || f.family.to_lowercase().contains(&query))
-                        .take(120)
-                        .map(|f| json!({ "family": f.family, "weights": f.weights }))
-                        .collect();
-                    ToolReply::text(serde_json::to_string_pretty(&filtered).unwrap_or_default())
+                    // Every name fits in one reply; every weight of all of them wouldn't.
+                    let found: Vec<Value> = if query.is_empty() {
+                        list.into_iter().map(|f| f.family.into()).collect()
+                    } else {
+                        let matching = list.into_iter().filter(|f| f.family.to_lowercase().contains(&query));
+                        matching.map(|f| json!({ "family": f.family, "weights": f.weights })).collect()
+                    };
+                    ToolReply::text(Value::from(found).to_string())
                 }))
                 .unwrap_or_else(|e| ToolReply::error(format!("list_fonts failed: {}", panic_message(e))));
                 let _ = reply_tx.send(res);
@@ -234,42 +236,9 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             });
         }
         "transcribe" => {
-            let project = Arc::clone(state.history.project());
-            let asset_id = args.get("asset").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let language = args.get("language").and_then(|v| v.as_str()).map(str::to_string).or_else(|| state.settings.spoken.clone());
-            let Some(sender) = state.jobs_sender() else {
-                let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
-                return;
-            };
-            thread::spawn(move || {
-                let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let Some(asset) = project.asset(&asset_id) else {
-                        return ToolReply::error(format!("Unknown asset '{asset_id}'"));
-                    };
-                    if let Err(reason) = genshorts_media::transcription_available() {
-                        return ToolReply::error(reason);
-                    }
-                    let cancel = CancelToken::default();
-                    match genshorts_media::transcribe(&asset.path, language.as_deref(), &|_| {}, &cancel) {
-                        Ok(tr) => {
-                            let words: Vec<Value> = tr
-                                .words
-                                .iter()
-                                .enumerate()
-                                .map(|(i, w)| json!({"i": i, "text": w.text, "start": w.start, "end": w.end}))
-                                .collect();
-                            sender.send(JobEvent::Transcribed {
-                                asset_id: asset_id.clone(),
-                                result: Ok(tr),
-                            });
-                            ToolReply::text(serde_json::to_string_pretty(&words).unwrap_or_default())
-                        }
-                        Err(e) => ToolReply::error(format!("transcribe failed: {e}")),
-                    }
-                }))
-                .unwrap_or_else(|e| ToolReply::error(format!("transcribe failed: {}", panic_message(e))));
-                let _ = reply_tx.send(reply);
-            });
+            let asset = args.get("asset").and_then(Value::as_str).unwrap_or("").to_string();
+            let language = args.get("language").and_then(Value::as_str).map(str::to_string).or_else(|| state.settings.spoken.clone());
+            state.listen_to(&asset, language, true, Some(reply_tx));
         }
         "make_sound" => tool_make_sound(state, &args, reply_tx),
         "search_sounds" => tool_search_sounds(&args, reply_tx),
@@ -289,9 +258,9 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             let _ = reply_tx.send(reply);
         }
         "undo" => {
-            let reply = match state.undo() {
-                Some(label) => ToolReply::text(format!("Undid: {label}")),
-                None => ToolReply::error("Nothing to undo."),
+            let reply = match state.undo_by_agent() {
+                Ok(label) => ToolReply::text(format!("Undid: {label}")),
+                Err(why) => ToolReply::error(why),
             };
             let _ = reply_tx.send(reply);
         }
@@ -703,30 +672,6 @@ fn tool_listen(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
     });
 }
 
-fn tool_get_transcript(state: &AppState, args: &Value) -> ToolReply {
-    let p = state.history.project();
-    if let Some(asset_id) = args.get("asset").and_then(|v| v.as_str()) {
-        let Some(asset) = p.asset(asset_id) else {
-            return ToolReply::error(format!("Unknown asset '{asset_id}'"));
-        };
-        let Some(tr) = &asset.transcript else {
-            return ToolReply::error(format!("Asset '{asset_id}' has no transcript yet. Call transcribe first."));
-        };
-        let words: Vec<Value> = tr
-            .words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| json!({ "i": i, "text": w.text, "start": w.start, "end": w.end }))
-            .collect();
-        return ToolReply::text(serde_json::to_string_pretty(&words).unwrap_or_default());
-    }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| captions::timeline_words(p)));
-    match res {
-        Ok(words) => ToolReply::text(serde_json::to_string_pretty(&words).unwrap_or_default()),
-        Err(e) => ToolReply::error(format!("timeline_words failed: {}", panic_message(e))),
-    }
-}
-
 fn tool_edit_timeline(state: &mut AppState, args: &Value) -> ToolReply {
     let label = args
         .get("label")
@@ -740,9 +685,7 @@ fn tool_edit_timeline(state: &mut AppState, args: &Value) -> ToolReply {
         Err(e) => return ToolReply::error(format!("Invalid edits JSON: {e}")),
     };
     match state.apply_edit_from_agent(label, &cmds) {
-        Ok(outcomes) => {
-            ToolReply::text(serde_json::to_string_pretty(&outcomes).unwrap_or_default())
-        }
+        Ok(outcomes) => ToolReply::text(serde_json::to_string(&outcomes).unwrap_or_default()),
         Err(msg) => ToolReply::error(msg),
     }
 }
@@ -750,7 +693,7 @@ fn tool_edit_timeline(state: &mut AppState, args: &Value) -> ToolReply {
 fn tool_set_style(state: &mut AppState, args: &Value) -> ToolReply {
     let patch = args.get("patch").cloned().unwrap_or_else(|| args.clone());
     match state.apply_edit_from_agent("Update style", &[EditCommand::PatchStyle { patch }]) {
-        Ok(out) => ToolReply::text(serde_json::to_string_pretty(&out).unwrap_or_default()),
+        Ok(out) => ToolReply::text(serde_json::to_string(&out).unwrap_or_default()),
         Err(msg) => ToolReply::error(msg),
     }
 }
@@ -775,7 +718,7 @@ fn tool_apply_style(state: &mut AppState, args: &Value) -> ToolReply {
             style: Box::new(pack),
         }],
     ) {
-        Ok(out) => ToolReply::text(serde_json::to_string_pretty(&out).unwrap_or_default()),
+        Ok(out) => ToolReply::text(serde_json::to_string(&out).unwrap_or_default()),
         Err(msg) => ToolReply::error(msg),
     }
 }

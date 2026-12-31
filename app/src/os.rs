@@ -94,21 +94,6 @@ fn powershell(script: &str, path: &Path) -> bool {
     succeeds(command("powershell").args(["-NoProfile", "-NonInteractive", "-Sta", "-Command", script]).env("GENSHORTS_FILE", path))
 }
 
-/// *Blocking.* Moves a file where the person can still get it back.
-#[cfg(windows)]
-pub fn trash(path: &Path) -> bool {
-    let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; \
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:GENSHORTS_FILE, 'OnlyErrorDialogs', 'SendToRecycleBin')";
-    powershell(script, path)
-}
-
-/// *Blocking.* Moves a file where the person can still get it back.
-#[cfg(not(windows))]
-pub fn trash(path: &Path) -> bool {
-    // The system's own tool, so Finder can put it back.
-    succeeds(command("/usr/bin/trash").arg(path))
-}
-
 /// *Blocking.* Puts the file itself on the clipboard, to paste into a chat or a folder.
 #[cfg(windows)]
 pub fn copy_file(path: &Path) -> bool {

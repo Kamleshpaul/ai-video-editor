@@ -1,8 +1,9 @@
 //! Right collapsible inspector with tabs:
 //! - Style: preset cards in real fonts, font picker + search + Add font file…, caption controls, grade sliders
 //! - Clip: contextual media/text parameters
-//! - Captions: flowing transcript words (click seeks, Shift+click selects range, Delete cuts, double-click edits)
+//! - Captions: flowing transcript words (click seeks, Shift+click selects a range, Delete cuts, double-click edits)
 
+use crate::captioning::{WORD_KEY, has_words};
 use crate::glyphs;
 use crate::state::{AppState, InspectorTab};
 use crate::theme::{GenshortsTokens, icons, mono_style, section_label_style};
@@ -12,7 +13,7 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
 use genshorts_core::{
-    Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
+    Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Frame, Highlight, Motion, Project, Rgba,
     TrackKind, Transform, TransitionKind, Word,
 };
 use std::ops::Range;
@@ -578,9 +579,7 @@ fn effects_section(clip: &Clip, k: &Kit, t: GenshortsTokens) -> El {
         } else {
             next.push(Effect { kind, amount: 0.5 });
         }
-        if let Err(why) = st.apply_edit("Set effects", &[EditCommand::SetEffects { clip: id.clone(), effects: next }]) {
-            st.push_toast(why, true);
-        }
+        let _ = st.apply_edit("Set effects", &[EditCommand::SetEffects { clip: id.clone(), effects: next }]);
     }));
     for (label, kind) in EFFECTS {
         // Mirroring is all or nothing.
@@ -645,23 +644,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .leading(icon(&glyphs::MIC, 13.0).color(t.text_secondary))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
-                .on_press(|st: &mut AppState| {
-                    let assets: Vec<_> = st
-                        .history
-                        .project()
-                        .assets
-                        .iter()
-                        .filter(|a| a.has_audio)
-                        .cloned()
-                        .collect();
-                    if assets.is_empty() {
-                        st.push_toast("No audio clips to transcribe", false);
-                        return;
-                    }
-                    for a in assets {
-                        st.start_transcribing(a.id, a.path);
-                    }
-                })
+                .on_press(|st: &mut AppState| st.write_captions())
                 .build(k)
                 .key("btn-transcribe"),
         )
@@ -698,54 +681,10 @@ fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         )
         .child(actions);
 
-    if let Some((asset_id, lo, hi)) = &s.selected_word_range {
-        let a_id = asset_id.clone();
-        let (a, b) = if lo <= hi { (*lo, *hi) } else { (*hi, *lo) };
-        content = content.child(
-            row()
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(t.accent_soft)
-                .border(1.0, t.accent)
-                .center_y()
-                .justify_between()
-                .child(
-                    text(format!("{} words selected", b - a + 1))
-                        .font(TextStyle::new(11.5, 500.0))
-                        .color(t.text_primary),
-                )
-                .child(
-                    row()
-                        .role("button")
-                        .label("Cut selected words")
-                        .px(7.0)
-                        .h(22.0)
-                        .radius(4.0)
-                        .fill(t.accent)
-                        .gap(4.0)
-                        .center_y()
-                        .on_press(move |st: &mut AppState| {
-                            let _ = st.apply_edit(
-                                "Cut words",
-                                &[EditCommand::CutWords {
-                                    asset: a_id.clone(),
-                                    ranges: vec![(a, b)],
-                                }],
-                            );
-                            st.selected_word_range = None;
-                        })
-                        .child(icon(&icons::SCISSORS, 11.0).color(Color::WHITE))
-                        .child(text("Cut").font(TextStyle::new(11.0, 500.0)).color(Color::WHITE)),
-                ),
-        );
-    }
-
     let transcribed_assets: Vec<_> = p
         .assets
         .iter()
-        .filter(|a| a.transcript.is_some())
+        .filter(|a| has_words(a))
         .collect();
 
     if let Some(status) = s.transcription_status() {
@@ -760,7 +699,7 @@ fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .child(icon(&icons::CAPTIONS, 20.0).color(t.text_muted))
                 .child(text("No transcript yet").font(k.ty.ui_medium).color(t.text_primary))
                 .child(
-                    text("Click Transcribe to get word-timed captions you can click to seek or delete to cut.")
+                    text(s.transcription_unavailable.as_deref().unwrap_or("Click Transcribe to get word-timed captions you can click to seek or delete to cut.").to_string())
                         .font(k.ty.small)
                         .color(t.text_muted)
                         .wrap()
@@ -770,6 +709,9 @@ fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         return content;
     }
 
+    if !transcribed_assets.is_empty() {
+        content = content.child(words_bar(s, k, t));
+    }
     for asset in transcribed_assets {
         let Some(tr) = &asset.transcript else { continue };
         let parts = paragraphs(&tr.words);
@@ -781,19 +723,48 @@ fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             move |s: &AppState, i| paragraph(s, &id, parts.get(i).cloned().unwrap_or_default(), &kit, t),
         );
 
-        content = content.child(
-            section(&icons::FILM, &asset.name, t)
-                .child(word_flow)
-                .child(
-                    text("Click seeks · Select a range then Delete cuts · Double-click fixes a word")
-                        .font(TextStyle::new(10.5, 400.0))
-                        .color(t.text_muted)
-                        .wrap(),
-                ),
-        );
+        content = content.child(section(&icons::FILM, &asset.name, t).key(format!("transcript-{}", asset.id)).child(word_flow));
     }
 
     content
+}
+
+/// What can be done with the words, or with those selected. As tall either way: were the words to
+/// move at the first click, the second of a double click would land on another one.
+fn words_bar(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
+    let bar = row().key("words-bar").w_full().h(38.0).gap(6.0).center_y();
+    let Some((asset, from, to)) = s.selected_word_range.clone() else {
+        return bar.child(
+            text("Click a word to go there, Shift-click to select more. Double-click to fix or hide it.")
+                .font(TextStyle::new(10.5, 400.0).lh(15.0))
+                .color(t.text_muted)
+                .wrap(),
+        );
+    };
+    let range = (from.min(to), from.max(to));
+    let many = range.1 - range.0 + 1;
+    bar.px(8.0)
+        .radius(6.0)
+        .fill(t.accent_soft)
+        .border(1.0, t.accent)
+        .justify_between()
+        .child(
+            text(if many == 1 { "1 word selected".into() } else { format!("{many} words selected") })
+                .font(TextStyle::new(11.5, 500.0))
+                .color(t.text_primary),
+        )
+        .child(
+            Button::new("Cut")
+                .leading(icon(&icons::SCISSORS, 12.0))
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(move |st: &mut AppState| {
+                    let _ = st.apply_edit("Cut words", &[EditCommand::CutWords { asset: asset.clone(), ranges: vec![range] }]);
+                    st.selected_word_range = None;
+                })
+                .build(k)
+                .key("words-cut"),
+        )
 }
 
 /// Words in groups short enough to build only those in view, each ending with a sentence if it can.
@@ -813,12 +784,25 @@ fn paragraphs(words: &[Word]) -> Vec<Range<usize>> {
     parts
 }
 
+/// From when to when a word is heard on the timeline, or None if it isn't.
+fn heard(p: &Project, clips: &[&Clip], word: &Word) -> Option<(Frame, Frame)> {
+    clips.iter().find_map(|c| {
+        // The clip a word is cut through has it if its middle is there, as captions see it.
+        let middle = p.frame_showing(c, (word.start + word.end) / 2.0)?;
+        Some((p.frame_showing(c, word.start).map_or(c.start, |f| f.min(middle)), p.frame_showing(c, word.end).unwrap_or(c.end())))
+    })
+}
+
 fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: GenshortsTokens) -> El {
     let mut flow = row().w_full().gap(3.0).flex_wrap();
     let p = s.history.project();
     let Some(words) = p.asset(asset).and_then(|a| a.transcript.as_ref()).map(|tr| &tr.words) else { return flow };
+    let clips: Vec<&Clip> = p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.asset_id() == Some(asset)).collect();
+    let mut before = part.start.checked_sub(1).and_then(|i| heard(p, &clips, &words[i]));
     for (i, word) in words.iter().enumerate().take(part.end).skip(part.start) {
-        let pause = if i > 0 { word.start - words[i - 1].end } else { 0.0 };
+        let now = heard(p, &clips, word);
+        // As long as it still is on the timeline: one that was cut away is gone here too.
+        let pause = before.zip(now).map_or(0.0, |((_, end), (start, _))| p.seconds(start - end));
         if pause >= 0.5 && s.word_edit_target.as_ref().is_none_or(|(a, at)| a != asset || *at != i) {
             flow = flow.child(
                 el().px(4.0)
@@ -828,28 +812,29 @@ fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: Genshort
                     .child(text(format!("{pause:.1}s")).font(mono_style(9.5)).color(t.warning)),
             );
         }
-        flow = flow.child(spoken_word(s, asset, i, word, k, t));
+        flow = flow.child(spoken_word(s, asset, i, word, now.map(|(start, _)| start), k, t));
+        before = now;
     }
     flow
 }
 
-fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: GenshortsTokens) -> El {
+/// `at` is where it is on the timeline. Words that aren't there are faint.
+fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, at: Option<Frame>, k: &Kit, t: GenshortsTokens) -> El {
     let id = asset.to_string();
     if s.word_edit_target.as_ref().is_some_and(|(a, at)| a == asset && *at == i) {
         return el().w(84.0).child(
             TextInput::new(&s.word_edit)
+                .placeholder("Hidden")
                 .on_edit(|st: &mut AppState| &mut st.word_edit)
-                .on_submit(move |st: &mut AppState, _| {
-                    let text = st.word_edit.text.trim().to_string();
-                    let _ = st.apply_edit("Fix word", &[EditCommand::EditWord { asset: id.clone(), index: i, text }]);
-                    st.word_edit_target = None;
-                })
-                .build(k),
+                .on_submit(|st: &mut AppState, _| st.finish_word())
+                .on_blur(|st: &mut AppState, _| st.finish_word())
+                .build(k)
+                .key(WORD_KEY),
         );
     }
     let selected = s.selected_word_range.as_ref().is_some_and(|(a, lo, hi)| a == asset && (*lo.min(hi)..=*lo.max(hi)).contains(&i));
-    let frame = s.history.project().frames(word.start);
-    let (id_edit, said) = (id.clone(), word.text.clone());
+    let hidden = word.text.trim().is_empty();
+    let (id_more, id_edit) = (id.clone(), id.clone());
     el().key(format!("word-{asset}-{i}"))
         .role("button")
         .px(3.0)
@@ -857,22 +842,23 @@ fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: Gen
         .radius(4.0)
         .fill(if selected { t.accent_soft } else { Color::TRANSPARENT })
         .border(1.0, if selected { t.accent } else { Color::TRANSPARENT })
+        .opacity(if at.is_some() { 1.0 } else { 0.45 })
         .hover(k.c.hover)
         .on_press(move |st: &mut AppState| {
-            st.seek(frame);
-            st.selected_word_range = match &st.selected_word_range {
-                Some((before, lo, _)) if *before == id && *lo != i => Some((id.clone(), *lo, i)),
-                _ => Some((id.clone(), i, i)),
-            };
+            if let Some(at) = at {
+                st.seek(at);
+            }
+            st.selected_word_range = Some((id.clone(), i, i));
         })
-        .on_double_press(move |st: &mut AppState| {
-            st.word_edit_target = Some((id_edit.clone(), i));
-            st.word_edit = rune::TextEdit::new(&said);
+        .on_press_with(rune::Mods::SHIFT, move |st: &mut AppState| {
+            let from = st.selected_word_range.as_ref().filter(|(before, ..)| *before == id_more).map_or(i, |(_, from, _)| *from);
+            st.selected_word_range = Some((id_more.clone(), from, i));
         })
+        .on_double_press(move |st: &mut AppState, tx: &mut Tx| st.edit_word(&id_edit, i, tx))
         .child(
-            text(word.text.clone())
-                .font(TextStyle::new(12.5, if selected { 500.0 } else { 400.0 }).lh(17.0))
-                .color(if selected { t.text_primary } else { t.text_secondary }),
+            text(if hidden { "hidden".to_string() } else { word.text.clone() })
+                .font(TextStyle::new(if hidden { 10.5 } else { 12.5 }, if selected { 500.0 } else { 400.0 }).lh(17.0))
+                .color(if selected { t.text_primary } else if hidden { t.text_muted } else { t.text_secondary }),
         )
 }
 
