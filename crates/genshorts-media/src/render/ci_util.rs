@@ -1,6 +1,6 @@
 //! Shared Core Image, Core Video, color space, ImageIO, and placeholder helpers.
 use crate::{MediaError, Result, ThumbImage};
-use objc2::Message;
+use objc2::{AnyThread, Message};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{
@@ -504,12 +504,19 @@ pub(crate) fn image_from_cg_image(cg: &CGImage) -> Retained<CIImage> {
     unsafe { CIImage::imageWithCGImage(cg) }
 }
 
-/// sRGB pixels whose colours are already multiplied by their alpha.
-fn image_from_premultiplied(picture: &ThumbImage) -> Retained<CIImage> {
+/// sRGB pixels whose colours are already multiplied by their alpha. The image shares them.
+fn image_from_premultiplied(picture: &Arc<ThumbImage>) -> Retained<CIImage> {
     let (w, h) = (picture.width as usize, picture.height as usize);
     // SAFETY: `kCGColorSpaceSRGB` is a constant string.
     let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
-    let data = NSData::with_bytes(&picture.rgba[..(w * h * 4).min(picture.rgba.len())]);
+    let bytes = &picture.rgba[..(w * h * 4).min(picture.rgba.len())];
+    let kept = picture.clone();
+    let done = block2::RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+        let _ = &kept;
+    });
+    // SAFETY: nobody changes the pixels of a shared picture, and they stay where they are for as
+    // long as `kept`, which goes with the block when the data is freed, on whatever thread.
+    let data = unsafe { NSData::initWithBytesNoCopy_length_deallocator(NSData::alloc(), NonNull::from(bytes).cast(), bytes.len(), Some(&done)) };
     // SAFETY: `data` holds `h` rows of `w * 4` bytes, which Core Image keeps for itself.
     unsafe {
         CIImage::imageWithBitmapData_bytesPerRow_size_format_colorSpace(&data, w * 4, CGSize::new(w as f64, h as f64), kCIFormatRGBA8, srgb.as_deref())
@@ -549,15 +556,15 @@ impl StillImageCache {
 
     /// The same image again for the same pixels, so they go to the graphics card once.
     pub fn drawn(&mut self, picture: &Arc<ThumbImage>) -> Retained<CIImage> {
-        if let Some((_, img)) = self.drawn.iter().find(|(p, _)| Arc::ptr_eq(p, picture)) {
-            return img.0.clone();
+        let there = self.drawn.iter().position(|(p, _)| Arc::ptr_eq(p, picture)).and_then(|i| self.drawn.remove(i));
+        let (_, img) = there.unwrap_or_else(|| (picture.clone(), SendCIImage(image_from_premultiplied(picture))));
+        let out = img.0.clone();
+        self.drawn.push_back((picture.clone(), img));
+        let mut held: usize = self.drawn.iter().map(|(p, _)| p.rgba.len()).sum();
+        while self.drawn.len() > 2 && held > 48 << 20 {
+            held -= self.drawn.pop_front().map_or(0, |(p, _)| p.rgba.len());
         }
-        let img = image_from_premultiplied(picture);
-        self.drawn.push_back((picture.clone(), SendCIImage(img.clone())));
-        while self.drawn.len() > 8 {
-            self.drawn.pop_front();
-        }
-        img
+        out
     }
 
     fn insert(&mut self, key: (PathBuf, Option<SystemTime>), val: SendCIImage) {

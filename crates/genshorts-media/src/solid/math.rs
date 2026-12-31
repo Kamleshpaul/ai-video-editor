@@ -64,7 +64,9 @@ impl Pose {
 
     /// The matrix that keeps normals upright on their surface, however it is stretched.
     pub fn for_normals(&self) -> Self {
-        Self { x: cross(self.y, self.z), y: cross(self.z, self.x), z: cross(self.x, self.y), at: [0.0; 3] }
+        // Mirrored, they would point inwards.
+        let k = if dot(self.x, cross(self.y, self.z)) < 0.0 { -1.0 } else { 1.0 };
+        Self { x: times(cross(self.y, self.z), k), y: times(cross(self.z, self.x), k), z: times(cross(self.x, self.y), k), at: [0.0; 3] }
     }
 
     /// Flat, or gone altogether.

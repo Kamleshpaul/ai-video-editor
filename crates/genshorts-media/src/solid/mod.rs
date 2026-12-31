@@ -17,6 +17,7 @@ use resvg::usvg;
 use serde::Deserialize;
 use shape::{Loop, Mesh};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -176,7 +177,33 @@ struct Timed<T> {
 /// What a surface shows besides its colour.
 enum Print {
     Still(Skin),
-    Moving(Box<Drawing>),
+    Moving(Box<Live>),
+}
+
+/// A drawing that moves on a surface, and what it looked like last.
+struct Live {
+    drawing: Drawing,
+    last: Mutex<Option<(u64, Arc<Skin>)>>,
+}
+
+impl Live {
+    /// The same skin again for as long as nothing in the drawing changes.
+    fn skin(&self, moment: Moment, side: u32) -> Result<Arc<Skin>> {
+        let words = self.drawing.at(moment);
+        let key = hashed(&(side, &words));
+        if let Some((_, skin)) = self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| *k == key) {
+            return Ok(skin.clone());
+        }
+        let skin = Arc::new(Skin::new(&self.drawing.draw_text(&words, side)?));
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, skin.clone()));
+        Ok(skin)
+    }
+}
+
+fn hashed(what: &impl Hash) -> u64 {
+    let mut hash = DefaultHasher::new();
+    what.hash(&mut hash);
+    hash.finish()
 }
 
 /// One part of a thing: the whole of it, or a letter.
@@ -190,6 +217,8 @@ struct Part {
 }
 
 struct Built {
+    /// No other thing in the scene has the same.
+    id: usize,
     parts: Vec<Part>,
     /// The middle of each letter, which it turns about.
     middles: Vec<V3>,
@@ -217,6 +246,17 @@ struct Lettering {
     side: [f32; 3],
     finish: Finish,
     fonts: Vec<PathBuf>,
+    /// For a number that counts.
+    steady: Option<Arc<Steady>>,
+}
+
+/// Where the parts of a number that counts go, so that nothing shakes as it changes.
+#[derive(Clone)]
+struct Steady {
+    /// How wide each piece of the text is: all digits as wide as the widest.
+    wide: HashMap<String, f32>,
+    /// The middle of what it says in the end.
+    middle: [f32; 2],
 }
 
 /// Where a thing is when nothing moves it.
@@ -341,17 +381,15 @@ impl Scene {
 
     /// The same number again only when nothing looks different.
     pub fn looks(&self, moment: Moment) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::hash::DefaultHasher::new();
-        let moving = |b: &Built| b.any_print(&|p| matches!(p, Print::Moving(_)));
-        if self.things.iter().any(moving) {
-            moment.at.to_bits().hash(&mut hash);
-        }
+        let mut hash = DefaultHasher::new();
         let (eye, zoom) = self.eye(moment.at as f32);
-        let mut pose = |p: &Pose| [p.x, p.y, p.z, p.at].iter().flatten().for_each(|v| v.to_bits().hash(&mut hash));
-        pose(&eye);
-        for (_, p, ..) in self.parts(moment) {
-            pose(&p);
+        let pose = |p: &Pose, hash: &mut DefaultHasher| [p.x, p.y, p.z, p.at].iter().flatten().for_each(|v| v.to_bits().hash(hash));
+        pose(&eye, &mut hash);
+        for (_, p, _, _, print) in self.parts(moment) {
+            pose(&p, &mut hash);
+            if let Some(Print::Moving(live)) = print.as_deref() {
+                live.drawing.at(moment).hash(&mut hash);
+            }
         }
         zoom.to_bits().hash(&mut hash);
         for b in &self.things {
@@ -397,16 +435,16 @@ impl Scene {
 
     fn parts(&self, moment: Moment) -> Vec<Put> {
         let mut out = Vec::new();
-        for (i, b) in self.things.iter().enumerate() {
-            self.put(b, i, moment, Pose::STILL, &mut out);
+        for b in &self.things {
+            self.put(b, moment, Pose::STILL, &mut out);
         }
         out
     }
 
-    fn put(&self, b: &Built, key: usize, moment: Moment, within: Pose, out: &mut Vec<Put>) {
+    fn put(&self, b: &Built, moment: Moment, within: Pose, out: &mut Vec<Put>) {
         let t = moment.at as f32;
         let whole = within.of(&b.rest(t));
-        let counted = b.counting(moment).map(|text| self.counted(key, text, b));
+        let counted = b.counting(moment).map(|text| self.counted(text, b));
         let parts = counted.as_ref().map_or(&b.parts[..], |p| &p[..]);
         // Letters move one by one about their own middles, everything else as one.
         let poses: Vec<Option<Pose>> = (0..b.middles.len().max(1))
@@ -432,14 +470,14 @@ impl Scene {
                     whole.of(&come)
                 };
                 if !pose.is_nothing() {
-                    self.put(inner, key * 997 + i + 1, moment, pose, out);
+                    self.put(inner, moment, pose, out);
                 }
             }
         }
     }
 
-    fn counted(&self, key: usize, text: String, b: &Built) -> Arc<Vec<Part>> {
-        let at = (key, text);
+    fn counted(&self, text: String, b: &Built) -> Arc<Vec<Part>> {
+        let at = (b.id, text);
         if let Some(there) = self.counted.lock().unwrap_or_else(|e| e.into_inner()).get(&at) {
             return there.clone();
         }
@@ -463,10 +501,10 @@ impl Scene {
         let (eye, _) = self.eye(moment.at as f32);
         let near = w.min(h) as f32 * 0.5 / 15f32.to_radians().tan();
         let parts = self.parts(moment);
-        let mut live: Vec<Option<Skin>> = Vec::new();
+        let mut live: Vec<Option<Arc<Skin>>> = Vec::new();
         for p in &parts {
             live.push(match p.4.as_deref() {
-                Some(Print::Moving(d)) => Some(Skin::new(&d.draw(moment, side.clamp(256, 1024))?)),
+                Some(Print::Moving(live)) => Some(live.skin(moment, side.clamp(256, 1024))?),
                 _ => None,
             });
         }
@@ -478,7 +516,7 @@ impl Scene {
                 pose: *pose,
                 colour: *colour,
                 finish: *finish,
-                skin: live.as_ref().or(match print.as_deref() {
+                skin: live.as_deref().or(match print.as_deref() {
                     Some(Print::Still(s)) => Some(s),
                     _ => None,
                 }),
@@ -581,6 +619,7 @@ struct Place<'a> {
 fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Built> {
     let Place { folder, fonts, wide } = *place;
     *count += 1;
+    let id = *count;
     if *count > MOST_THINGS || deep > 8 {
         return fail(format!("That is too much for one scene: at most {MOST_THINGS} things, groups 8 deep."));
     }
@@ -621,7 +660,15 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
                 side,
                 finish,
                 fonts: fonts.to_vec(),
+                steady: None,
             };
+            let counted = enter.is_some_and(|e| e.way == Way::Count);
+            if counted {
+                if counting(text, 0.5) == text {
+                    return fail(format!("\"in\": \"count\" needs a number in the text, and {text:?} has none."));
+                }
+                how.steady = Some(Arc::new(steady(text, &how)?));
+            }
             (parts, middles) = lettered(text, &how)?;
             let ends = parts.iter().map(|p| p.mesh.bounds()).fold((f32::MAX, f32::MIN), |(lo, hi), (a, b)| (lo.min(a[0]), hi.max(b[0])));
             let scale = pose.scale[0].abs().max(0.01);
@@ -631,10 +678,7 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
                 (how.size, how.depth, how.bevel) = (how.size * k, how.depth * k, how.bevel * k);
                 (parts, middles) = lettered(text, &how)?;
             }
-            if enter.is_some_and(|e| e.way == Way::Count) {
-                if counting(text, 0.5) == text {
-                    return fail(format!("\"in\": \"count\" needs a number in the text, and {text:?} has none."));
-                }
+            if counted {
                 counts = Some((text.to_string(), how));
             }
         }
@@ -714,7 +758,9 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
     }
     let foot = parts.iter().map(|p| p.mesh.bounds().0[1]).fold(f32::MAX, f32::min);
     let things = t.things.iter().map(|t| build(t, place, count, deep + 1)).collect::<Result<Vec<_>>>()?;
-    Ok(Built { parts, middles, foot: if foot == f32::MAX { 0.0 } else { foot }, enter, leave, again, each: t.each.max(0.0), pose, moves: t.moves.clone(), things, counts })
+    // A number counts as one: its letters can't come one by one.
+    let each = if counts.is_some() { 0.0 } else { t.each.max(0.0) };
+    Ok(Built { id, parts, middles, foot: if foot == f32::MAX { 0.0 } else { foot }, enter, leave, again, each, pose, moves: t.moves.clone(), things, counts })
 }
 
 /// A picture is shown in its own colours unless the card is meant to shine.
@@ -732,7 +778,7 @@ fn print(t: &Thing, folder: &Path, fonts: &[PathBuf]) -> Result<Option<Arc<Print
     if let Some(svg) = &t.svg {
         let d = Drawing::read(svg, fonts)?;
         return Ok(Some(Arc::new(if d.moves {
-            Print::Moving(Box::new(d))
+            Print::Moving(Box::new(Live { drawing: d, last: Mutex::default() }))
         } else {
             Print::Still(Skin::new(&d.draw(Moment { at: 0.0, left: None }, 1400)?))
         })));
@@ -749,7 +795,7 @@ fn covering(mut face: Mesh, print: &Option<Arc<Print>>, wide: f32) -> Mesh {
     let own = match print.as_deref() {
         None => return face,
         Some(Print::Still(s)) => s.shape(),
-        Some(Print::Moving(d)) => (d.size().0 / d.size().1) as f32,
+        Some(Print::Moving(live)) => (live.drawing.size().0 / live.drawing.size().1) as f32,
     };
     let (kx, ky) = if own > wide { (wide / own, 1.0) } else { (1.0, own / wide) };
     for v in &mut face.corners {
@@ -766,26 +812,87 @@ fn placed(loops: &[Loop], middle: [f32; 2], k: f32) -> Vec<Loop> {
     loops.iter().map(|l| l.iter().map(|p| [(p[0] - middle[0]) * k, (p[1] - middle[1]) * k]).collect()).collect()
 }
 
-/// Solid letters about the middle, and where each one's own middle is. Lines break at `\n`.
-fn lettered(text: &str, how: &Lettering) -> Result<(Vec<Part>, Vec<V3>)> {
-    let safe = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-    let lines: Vec<String> = text.lines().enumerate().map(|(i, l)| format!(r#"<text x="0" y="{}" text-anchor="middle">{}</text>"#, i * 105, safe(l))).collect();
+fn safe(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+/// `<text>` elements in the font of `how`, 100 units high, laid out.
+fn laid_out(lines: &str, how: &Lettering) -> Result<usvg::Tree> {
     let family = if how.font.is_empty() { String::new() } else { format!(r#" font-family="{}""#, safe(&how.font)) };
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5000 -5000 10000 10000"><g font-size="100" font-weight="{}"{family}>{}</g></svg>"#, how.weight, lines.concat());
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5000 -5000 10000 10000"><g font-size="100" font-weight="{}"{family}>{lines}</g></svg>"#, how.weight);
     let reading = options_with(&how.fonts);
-    let tree = match usvg::Tree::from_str(&svg, &reading.options, &reading.resolvers()) {
-        Ok(tree) => tree,
-        Err(e) => return fail(format!("That text can't be made solid: {e}")),
+    match usvg::Tree::from_str(&svg, &reading.options, &reading.resolvers()) {
+        Ok(tree) => Ok(tree),
+        Err(e) => fail(format!("That text can't be made solid: {e}")),
+    }
+}
+
+/// The outlines of each line of `text`, or of its pieces. Lines break at `\n`.
+fn outlined(text: &str, how: &Lettering) -> Result<Vec<Vec<Loop>>> {
+    let line = |(i, l): (usize, &str)| {
+        let y = i * 105;
+        let Some(steady) = &how.steady else { return format!(r#"<text x="0" y="{y}" text-anchor="middle">{}</text>"#, safe(l)) };
+        let wide = |p: &str| steady.wide.get(p).copied().unwrap_or(0.0);
+        let mut x = pieces(l).into_iter().map(wide).sum::<f32>() * -0.5;
+        let mut out = format!(r#"<text y="{y}" text-anchor="middle" xml:space="preserve">"#);
+        for p in pieces(l) {
+            out += &format!(r#"<tspan x="{}">{}</tspan>"#, x + wide(p) * 0.5, safe(p));
+            x += wide(p);
+        }
+        out + "</text>"
     };
-    // One set of outlines for each line.
+    let tree = laid_out(&text.lines().enumerate().map(line).collect::<String>(), how)?;
     let lines: Vec<Vec<Loop>> = shape::outlines(&tree).into_iter().map(|(l, _)| l).collect();
     if lines.is_empty() {
         return fail(format!("{text:?} has nothing that can be made solid. Emoji can't."));
     }
+    Ok(lines)
+}
+
+/// A line in the pieces that have a place of their own while a number counts: each digit, comma
+/// and point, and what is between them.
+fn pieces(line: &str) -> Vec<&str> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    for (i, _) in line.char_indices().filter(|(_, c)| c.is_ascii_digit() || matches!(c, ',' | '.')) {
+        out.extend([&line[from..i], &line[i..i + 1]]);
+        from = i + 1;
+    }
+    out.push(&line[from..]);
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+fn steady(text: &str, how: &Lettering) -> Result<Steady> {
+    const DIGITS: &str = "0123456789";
+    let all: Vec<&str> = pieces(DIGITS).into_iter().chain([",", "."]).chain(text.lines().flat_map(pieces)).collect();
+    let lines: String = all.iter().enumerate().map(|(i, p)| format!(r#"<text id="p{i}" xml:space="preserve">{}</text>"#, safe(p))).collect();
+    let tree = laid_out(&lines, how)?;
+    let wide = |i: usize| match tree.node_by_id(&format!("p{i}")) {
+        Some(usvg::Node::Text(t)) => t.bounding_box().width(),
+        // A space by itself isn't kept.
+        _ => 28.0,
+    };
+    let widest = (0..DIGITS.len()).map(wide).fold(0.0, f32::max);
+    let wide = all.iter().enumerate().map(|(i, p)| (p.to_string(), if DIGITS.contains(p) { widest } else { wide(i) })).collect();
+    let mut steady = Steady { wide, middle: [0.0; 2] };
+    let lines = outlined(text, &Lettering { steady: Some(Arc::new(steady.clone())), ..how.clone() })?;
     let (lo, hi) = span(lines.iter().flatten());
+    steady.middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    Ok(steady)
+}
+
+/// Solid letters about the middle, and where each one's own middle is.
+fn lettered(text: &str, how: &Lettering) -> Result<(Vec<Part>, Vec<V3>)> {
+    let lines = outlined(text, how)?;
+    let middle = how.steady.as_ref().map_or_else(
+        || {
+            let (lo, hi) = span(lines.iter().flatten());
+            [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
+        },
+        |s| s.middle,
+    );
     // Capital letters are about 0.72 of the type size, and `size` is how tall those are.
     let k = how.size / 72.0;
-    let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
     let (mut parts, mut middles) = (Vec::new(), Vec::new());
     for line in lines {
         for letter in shape::letters(placed(&line, middle, k)) {
@@ -815,7 +922,7 @@ impl Built {
         let come = self.enter.map_or(0.0, |e| e.start + e.lasts + last as f32 * self.each);
         let go = self.moves.iter().map(|m| m.start + m.seconds.unwrap_or(0.6)).fold(come, f32::max);
         let printed = self.parts.iter().filter_map(|p| match p.print.as_deref() {
-            Some(Print::Moving(d)) => Some(d.settled as f32),
+            Some(Print::Moving(live)) => Some(live.drawing.settled as f32),
             _ => None,
         });
         printed.chain(self.things.iter().map(Self::settled)).fold(go, f32::max)
@@ -989,6 +1096,69 @@ mod tests {
         let half = |img: &ThumbImage, from: u32| (from..from + 90).any(|x| (60..140).any(|y| pixel(img, x, y)[3] > 128));
         let img = at(&s, 0.6, None);
         assert!(half(&img, 0) && !half(&img, 110), "one letter after the other");
+    }
+
+    #[test]
+    fn a_number_keeps_still_while_it_counts() {
+        let s = scene(r##"{"shape":"text","text":"$1,188","size":3,"in":"count 0 1","each":0.5}"##).unwrap();
+        let b = &s.things[0];
+        // Left, right and foot of what is written, letter by letter.
+        let places = |text: &str| -> Vec<[f32; 3]> {
+            let bounds = |p: &Part| p.mesh.bounds();
+            s.counted(text.into(), b).iter().step_by(2).map(bounds).map(|(lo, hi)| [lo[0], hi[0], lo[1]]).collect()
+        };
+        let near = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+        let (end, before) = (places("$1,188"), places("$1,018"));
+        assert_eq!((end.len(), before.len()), (6, 6));
+        // Whatever the other digits are, the first 1 and the last 8 are where they will be.
+        for i in [0, 1, 2, 5] {
+            assert!(near(&end[i], &before[i]), "{i}: {:?} {:?}", end[i], before[i]);
+        }
+        // Without the comma, which hangs below the line, the digits stand as high as before.
+        let short = places("$888");
+        assert!((short[1][2] - end[5][2]).abs() < 1e-3, "{:?} {:?}", short[1], end[5]);
+        // And nothing jumps as it arrives.
+        let (last, there) = (at(&s, 0.999, None), at(&s, 1.0, None));
+        let apart = last.rgba.iter().zip(&there.rgba).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+        assert!(apart < there.rgba.len() / 50, "{apart}");
+        assert_eq!(s.settled, 1.0);
+    }
+
+    #[test]
+    fn two_counters_keep_their_own_digits() {
+        let count = |colour: &str, y: i32| format!(r##"{{"shape":"text","text":"80","size":3,"color":"{colour}","finish":"flat","in":"count 0 1","at":[0,{y},0]}}"##);
+        let s = scene(&format!(r##"{{"shape":"group","things":[{}]}},{}"##, count("#FF0000", 2), count("#00FF00", -2))).unwrap();
+        let img = at(&s, 0.5, None);
+        let has = |rows: std::ops::Range<u32>, colour: [u8; 4]| rows.clone().any(|y| (0..200).any(|x| pixel(&img, x, y) == colour));
+        assert!(has(0..100, [255, 0, 0, 255]) && !has(0..100, [0, 255, 0, 255]));
+        assert!(has(100..200, [0, 255, 0, 255]) && !has(100..200, [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_mirrored_thing_is_lit_from_the_same_side() {
+        let ball = |scale: &str| at(&scene(&format!(r##"{{"shape":"ball","size":6,"color":"#808080","scale":{scale}}}"##)).unwrap(), 0.0, None);
+        let (plain, mirrored) = (ball("1"), ball("[-1,1,1]"));
+        let most = plain.rgba.iter().zip(&mirrored.rgba).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most.is_some_and(|m| m < 24), "{most:?}");
+    }
+
+    #[test]
+    fn what_goes_past_the_eye_is_cut_not_dropped() {
+        // From far behind the middle to behind the viewer, just below them.
+        let s = scene(r##"{"shape":"box","size":[2,2,60],"at":[0,-2,10],"color":"#00FF00","side_color":"#00FF00","finish":"flat","round":0}"##).unwrap();
+        let img = at(&s, 0.0, None);
+        assert_eq!((pixel(&img, 100, 197), pixel(&img, 100, 120)), ([0, 255, 0, 255], [0, 255, 0, 255]));
+        assert_eq!(pixel(&img, 100, 60)[3], 0);
+    }
+
+    #[test]
+    fn a_moving_drawing_on_a_card_is_drawn_again_only_while_it_moves() {
+        let s = scene(r##"{"shape":"card","size":[8,8],"svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='#0000ff' data-in='grow-y 0 1'/></svg>"}"##).unwrap();
+        let looks = |at| s.looks(Moment { at, left: None });
+        assert!(looks(0.3) != looks(0.6) && looks(1.5) == looks(3.0));
+        let Some(Print::Moving(live)) = s.things[0].parts[0].print.as_deref() else { panic!() };
+        let skin = |at| live.skin(Moment { at, left: None }, 256).unwrap();
+        assert!(Arc::ptr_eq(&skin(1.5), &skin(3.0)) && !Arc::ptr_eq(&skin(0.3), &skin(0.6)));
     }
 
     #[test]

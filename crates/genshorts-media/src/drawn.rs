@@ -79,8 +79,9 @@ struct Key {
 
 type Opened = Option<Arc<Kept>>;
 
-/// Opened once for as long as it is in use. One that can't be read is remembered as well.
-fn open(path: &Path, fonts: &[PathBuf]) -> Opened {
+/// Opened once for as long as it is in use, and when its file was written. One that can't be
+/// read is remembered as well.
+fn open(path: &Path, fonts: &[PathBuf]) -> Option<(Arc<Kept>, Option<SystemTime>)> {
     static OPEN: Mutex<VecDeque<(Key, Opened)>> = Mutex::new(VecDeque::new());
     let changed = std::fs::metadata(path).ok()?.modified().ok();
     {
@@ -89,7 +90,7 @@ fn open(path: &Path, fonts: &[PathBuf]) -> Opened {
             let found = all.remove(i)?;
             let drawing = found.1.clone();
             all.push_back(found);
-            return drawing;
+            return Some((drawing?, changed));
         }
     }
     let drawing = read(path, fonts).ok().map(Arc::new);
@@ -98,7 +99,7 @@ fn open(path: &Path, fonts: &[PathBuf]) -> Opened {
     while all.len() > 24 {
         all.pop_front();
     }
-    drawing
+    Some((drawing?, changed))
 }
 
 /// How many pixels long the longer side of `clip`'s picture is on a canvas of this size.
@@ -115,29 +116,31 @@ pub(crate) fn picture(project: &Project, clip: &Clip, frame: Frame, size: (f64, 
     static LAST: Mutex<VecDeque<(u64, Arc<ThumbImage>)>> = Mutex::new(VecDeque::new());
     let ClipContent::Media { asset, fit, .. } = &clip.content else { return None };
     let asset = project.asset(asset).filter(|a| a.kind == AssetKind::Image && is_drawn(&a.path))?;
-    let drawing = open(&asset.path, &project.style.font_files)?;
+    let (drawing, changed) = open(&asset.path, &project.style.font_files)?;
     let side = side(asset, clip, *fit, size);
     let at = project.source_time(clip, frame)?;
     // The last frame is where it is gone, not the one after it.
     let moment = Moment { at, left: Some(project.seconds(clip.end() - 1 - frame).max(0.0)) };
     let mut hash = DefaultHasher::new();
     (side, &project.style.font_files).hash(&mut hash);
-    let words = match &*drawing {
-        Kept::Flat(d) => d.at(moment),
-        Kept::Solid(s) => {
-            (&asset.path, std::fs::metadata(&asset.path).and_then(|m| m.modified()).ok(), s.looks(moment)).hash(&mut hash);
-            String::new()
+    // What tells this moment of it from any other.
+    let mut words = String::new();
+    match &*drawing {
+        Kept::Flat(d) if d.moves => {
+            words = d.at(moment);
+            words.hash(&mut hash);
         }
-    };
-    words.hash(&mut hash);
+        Kept::Flat(_) => (&asset.path, changed).hash(&mut hash),
+        Kept::Solid(s) => (&asset.path, changed, s.looks(moment)).hash(&mut hash),
+    }
     let key = hash.finish();
     let find = |all: &VecDeque<(u64, Arc<ThumbImage>)>| all.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
     if let Some(there) = find(&LAST.lock().unwrap_or_else(|e| e.into_inner())) {
         return Some(there);
     }
     let made = Arc::new(match &*drawing {
-        Kept::Flat(d) => d.draw_text(&words, side),
-        Kept::Solid(s) => s.draw(moment, side),
+        Kept::Flat(d) if d.moves => d.draw_text(&words, side),
+        kept => kept.draw(moment, side),
     }.ok()?);
     let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
     all.push_back((key, made.clone()));
