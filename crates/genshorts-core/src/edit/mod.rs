@@ -2,12 +2,15 @@
 //! forgiving: optional fields default sensibly and errors say how to fix the call.
 mod cuts;
 mod follow;
+mod place;
 mod patch;
 mod repair;
 mod validate;
 
 pub(crate) use repair::repair;
+pub(crate) use validate::check_style_pack;
 
+use crate::layout::Layout;
 use crate::model::*;
 use crate::style::{ColorAdjust, StylePack, TextStyle};
 use serde::{Deserialize, Serialize};
@@ -146,6 +149,28 @@ pub enum EditCommand {
         behind: Option<bool>,
         #[serde(default)]
         duck: Option<f32>,
+        #[serde(default)]
+        glide: Option<Frame>,
+    },
+    /// Puts what `track` (v1 unless given) shows in `[from, to)` in one place on the canvas,
+    /// splitting clips at the ends, and moves it there and back over `glide` frames (a third of a
+    /// second unless given). Camera moves stop while it isn't the whole canvas.
+    SetLayout {
+        layout: Layout,
+        #[serde(default)]
+        from: Option<Frame>,
+        #[serde(default)]
+        to: Option<Frame>,
+        #[serde(default)]
+        track: Option<Id>,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        focus_x: Option<f32>,
+        #[serde(default)]
+        focus_y: Option<f32>,
+        #[serde(default)]
+        glide: Option<Frame>,
     },
     /// Replaces a video or picture clip's effects; an empty list clears them.
     SetEffects { clip: Id, effects: Vec<Effect> },
@@ -166,6 +191,9 @@ pub enum EditCommand {
         kind: TrackKind,
         #[serde(default)]
         name: Option<String>,
+        /// Under the main video, for backdrops. Only for video tracks.
+        #[serde(default)]
+        below: bool,
     },
     /// Only when empty, and never the last track of its kind.
     RemoveTrack { track: Id },
@@ -204,13 +232,21 @@ pub enum EditCommand {
         note: String,
     },
     RemoveReference { reference: Id },
-    AddComment { at: Frame, text: String },
+    AddComment {
+        at: Frame,
+        text: String,
+        /// The part of the picture it is about.
+        #[serde(default)]
+        area: Option<Area>,
+    },
     UpdateComment {
         comment: Id,
         #[serde(default)]
         text: Option<String>,
         #[serde(default)]
         done: Option<bool>,
+        #[serde(default)]
+        area: Option<Area>,
     },
     RemoveComment { comment: Id },
     Rename { name: String },
@@ -311,6 +347,7 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             style,
             behind,
             duck,
+            glide,
         } => apply_update_clip(
             project,
             clip,
@@ -325,6 +362,7 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
             style.as_ref(),
             *behind,
             *duck,
+            *glide,
         ),
         EditCommand::DuplicateClip { clip, at } => apply_duplicate_clip(project, clip, *at),
         EditCommand::DetachAudio { clip } => apply_detach_audio(project, clip),
@@ -335,8 +373,20 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
         EditCommand::SetAllTransitions { transition } => {
             apply_set_all_transitions(project, *transition)
         }
-        EditCommand::AddTrack { kind, name } => {
-            let ti = insert_new_track(project, *kind, name.clone());
+        EditCommand::SetLayout { layout, from, to, track, size, focus_x, focus_y, glide } => {
+            let track = track.as_deref().unwrap_or("v1");
+            place::apply_set_layout(project, track, *layout, (*from, *to), *size, (*focus_x, *focus_y), *glide)
+        }
+        EditCommand::AddTrack { below: true, kind, .. } if *kind != TrackKind::Video => {
+            Err(EditError::new("only a video track can go below the main video"))
+        }
+        EditCommand::AddTrack { kind, name, below } => {
+            let mut ti = insert_new_track(project, *kind, name.clone());
+            if *below && let Some(main) = project.main_track() {
+                let track = project.tracks.remove(ti);
+                project.tracks.insert(main, track);
+                ti = main;
+            }
             let id = project.tracks[ti].id.clone();
             let tname = project.tracks[ti].name.clone();
             Ok(EditOutcome { created: vec![id], summary: format!("Added track {tname}") })
@@ -402,24 +452,29 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
                 summary: format!("Removed reference {reference}"),
             })
         }
-        EditCommand::AddComment { at, text } => {
+        EditCommand::AddComment { at, text, area } => {
             let text = comment_text(text)?;
+            area.as_ref().map(check_area).transpose()?;
             let at = (*at).clamp(0, (project.duration() - 1).max(0));
             let shown = project.clip_at(at);
             let asset = shown.and_then(Clip::asset_id).map(str::to_string);
             let source = shown.and_then(|c| project.source_time(c, at)).unwrap_or(0.0);
             let id = project.fresh_id("n");
-            project.comments.push(Comment { id: id.clone(), at, asset, source, text, done: false });
+            project.comments.push(Comment { id: id.clone(), at, asset, source, text, done: false, area: *area });
             Ok(EditOutcome { created: vec![id], summary: "Added comment".into() })
         }
-        EditCommand::UpdateComment { comment, text, done } => {
+        EditCommand::UpdateComment { comment, text, done, area } => {
             let text = text.as_deref().map(comment_text).transpose()?;
+            area.as_ref().map(check_area).transpose()?;
             let found = comment_mut(project, comment)?;
             if let Some(text) = text {
                 found.text = text;
             }
             if let Some(done) = done {
                 found.done = *done;
+            }
+            if area.is_some() {
+                found.area = *area;
             }
             let summary = if *done == Some(true) { "Marked comment done" } else { "Changed comment" };
             Ok(EditOutcome { created: Vec::new(), summary: summary.into() })
@@ -665,6 +720,7 @@ fn apply_add_clip(
         effects: Vec::new(),
         behind: false,
         duck: 0.0,
+        glide: 0,
     };
     project.tracks[target_ti].clips.push(clip);
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
@@ -832,6 +888,7 @@ fn apply_add_text(
         effects: Vec::new(),
         behind: false,
         duck: 0.0,
+        glide: 0,
     });
     project.tracks[target_ti].clips.sort_by_key(|c| c.start);
     let tid = project.tracks[target_ti].id.clone();
@@ -1118,10 +1175,13 @@ fn follow_story(project: &mut Project, story: usize, before: &[(Id, Frame)], gon
 
 /// A track of `kind` other than v1 with nothing at `[at, at + duration)`: an unlocked one, or new.
 fn free_track(project: &mut Project, kind: TrackKind, at: Frame, duration: Frame) -> usize {
+    // What lies below the main video would be hidden by it.
+    let under = if kind == TrackKind::Video { project.main_track().unwrap_or(0) } else { 0 };
     let free = project
         .tracks
         .iter()
-        .position(|t| t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, duration, None).is_none());
+        .enumerate()
+        .position(|(i, t)| i >= under && t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, duration, None).is_none());
     free.unwrap_or_else(|| insert_new_track(project, kind, None))
 }
 
@@ -1300,6 +1360,7 @@ fn apply_update_clip(
     style: Option<&TextStyle>,
     behind: Option<bool>,
     duck: Option<f32>,
+    glide: Option<Frame>,
 ) -> Result<EditOutcome, EditError> {
     let (ti, ci) = find_clip_pos(project, clip_id)?;
     if project.tracks[ti].locked {
@@ -1344,8 +1405,11 @@ fn apply_update_clip(
             return Err(EditError::new(format!("duck is for sound, and {clip_id:?} is text")));
         }
     }
+    if let Some(g) = glide {
+        check_frame("glide", g)?;
+    }
     if behind == Some(true) {
-        let main = project.tracks.iter().position(|t| t.kind == TrackKind::Video);
+        let main = project.main_track();
         if project.tracks[ti].kind == TrackKind::Audio || main == Some(ti) {
             return Err(EditError::new(format!(
                 "only text, and pictures or videos above the main video track, can go behind the person; {clip_id:?} is neither"
@@ -1359,6 +1423,9 @@ fn apply_update_clip(
     }
     if let Some(d) = duck {
         clip.duck = d;
+    }
+    if let Some(g) = glide {
+        clip.glide = g;
     }
     if let Some(v) = volume {
         clip.volume = v;
@@ -1611,6 +1678,7 @@ fn apply_set_canvas(
                 clip.duration = new_dur;
                 clip.fade_in = scale(clip.fade_in).clamp(0, new_dur);
                 clip.fade_out = scale(clip.fade_out).clamp(0, new_dur);
+                clip.glide = scale(clip.glide);
                 if let Some(tr) = &mut clip.transition {
                     tr.frames = scale(tr.frames).clamp(1, MAX_TRANSITION_FRAMES);
                 }

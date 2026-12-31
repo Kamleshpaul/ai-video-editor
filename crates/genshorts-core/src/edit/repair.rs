@@ -42,6 +42,7 @@ pub(crate) fn repair(p: &mut Project) {
     }
     for c in &mut p.comments {
         c.at = c.at.clamp(0, MAX_FRAMES);
+        c.area = c.area.filter(|a| check_area(a).is_ok());
     }
 }
 
@@ -110,6 +111,7 @@ fn repair_clip(p: &Project, on: TrackKind, fps: f64, c: &mut Clip) -> bool {
         }
     }
     clamp_fades(c);
+    c.glide = c.glide.clamp(0, MAX_FRAMES);
     if check_transform(&c.transform).is_err() {
         c.transform = Transform::default();
     }

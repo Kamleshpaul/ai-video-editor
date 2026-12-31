@@ -387,6 +387,7 @@ fn split_preserves_look_fades_transition_and_speed_continuity() {
                 style: None,
                 behind: None,
                 duck: None,
+                glide: None,
             },
             EditCommand::SetTransition { clip: c2.clone(), transition: Some(tr) },
         ],
@@ -594,7 +595,7 @@ fn trim_move_speed_transitions_tracks_canvas() {
     h.apply("unlock", &[EditCommand::UpdateTrack { track: "v1".into(), muted: None, hidden: None, locked: Some(false), name: None }]).unwrap();
 
     // AddTrack / RemoveTrack rules.
-    let t2 = h.apply("add_t", &[EditCommand::AddTrack { kind: TrackKind::Text, name: Some("Notes".into()) }]).unwrap()[0].created[0].clone();
+    let t2 = h.apply("add_t", &[EditCommand::AddTrack { kind: TrackKind::Text, name: Some("Notes".into()), below: false }]).unwrap()[0].created[0].clone();
     assert!(h.apply("rm_v1", &[EditCommand::RemoveTrack { track: "v1".into() }]).is_err());
     assert!(h.apply("rm_last_a", &[EditCommand::RemoveTrack { track: "a1".into() }]).is_err());
     h.apply("rm_t2", &[EditCommand::RemoveTrack { track: t2 }]).unwrap();
@@ -811,7 +812,7 @@ fn reject_nan_inf_and_absurd_numbers() {
     assert!(h.apply("nan_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: f32::NAN }]).is_err());
     assert!(h.apply("inf_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: f32::INFINITY }]).is_err());
     assert!(h.apply("huge_speed", &[EditCommand::SetSpeed { clip: c.clone(), speed: 99.0 }]).is_err());
-    assert!(h.apply("nan_vol", &[EditCommand::UpdateClip { clip: c.clone(), volume: Some(f32::NAN), fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind: None, duck: None }]).is_err());
+    assert!(h.apply("nan_vol", &[EditCommand::UpdateClip { clip: c.clone(), volume: Some(f32::NAN), fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind: None, duck: None, glide: None }]).is_err());
     assert!(h.apply("bad_canvas", &[EditCommand::SetCanvas { width: Some(1_000_000), height: None, fps: None, background: None }]).is_err());
     assert!(h.apply("bad_fps", &[EditCommand::SetCanvas { width: None, height: None, fps: Some(0), background: None }]).is_err());
     assert!(h.apply("bad_cut", &[EditCommand::CutRange { start: -10, end: 10 }]).is_err());
@@ -861,7 +862,7 @@ fn random_edit(rng: &mut Rng, p: &Project, step: usize, rippling: bool) -> EditC
         TransitionKind::Zoom, TransitionKind::Whip, TransitionKind::Spin, TransitionKind::Glitch, TransitionKind::Circle,
     ];
     let transition = |rng: &mut Rng| rng.bool().then(|| Transition { kind: kinds[rng.usize(kinds.len())], frames: rng.i64(0, 40) });
-    match rng.usize(25) {
+    match rng.usize(27) {
         0 | 1 => EditCommand::AddClip {
             asset: asset(rng),
             track: track(rng),
@@ -915,10 +916,11 @@ fn random_edit(rng: &mut Rng, p: &Project, step: usize, rippling: bool) -> EditC
             style: None,
             behind: rng.bool().then(|| rng.usize(4) != 0),
             duck: if rng.usize(4) == 0 { Some(rng.f32(-1.0, 61.0)) } else { None },
+            glide: None,
         },
         14 => EditCommand::SetTransition { clip: clip(rng), transition: transition(rng) },
         15 => EditCommand::SetAllTransitions { transition: transition(rng) },
-        16 => EditCommand::AddTrack { kind: [TrackKind::Video, TrackKind::Text, TrackKind::Audio][rng.usize(3)], name: None },
+        16 => EditCommand::AddTrack { kind: [TrackKind::Video, TrackKind::Text, TrackKind::Audio][rng.usize(3)], name: None, below: rng.usize(3) == 0 },
         17 => EditCommand::RemoveTrack { track: a_track(rng) },
         18 => EditCommand::UpdateTrack {
             track: a_track(rng),
@@ -934,9 +936,19 @@ fn random_edit(rng: &mut Rng, p: &Project, step: usize, rippling: bool) -> EditC
             clip: clip(rng),
             effects: (0..rng.usize(6)).map(|_| Effect { kind: EffectKind::Glow, amount: rng.f32(-0.1, 1.1) }).collect(),
         },
+        24 | 25 => EditCommand::SetLayout {
+            layout: Layout::ALL[rng.usize(Layout::ALL.len())],
+            from: rng.bool().then(|| rng.i64(-5, max_t)),
+            to: rng.bool().then(|| rng.i64(-5, max_t)),
+            track: track(rng),
+            size: rng.bool().then(|| rng.f32(0.0, 1.1)),
+            focus_x: rng.bool().then(|| rng.f32(-0.1, 1.1)),
+            focus_y: None,
+            glide: rng.bool().then(|| rng.i64(-2, 40)),
+        },
         23 if rng.usize(6) == 0 => EditCommand::RemoveAsset { asset: asset(rng) },
         23 => EditCommand::EditWord { asset: "vid1".into(), index: rng.usize(6), text: ["", "word", " "][rng.usize(3)].into() },
-        _ if rng.bool() => EditCommand::AddComment { at: rng.i64(-5, max_t), text: "here".into() },
+        _ if rng.bool() => EditCommand::AddComment { at: rng.i64(-5, max_t), text: "here".into(), area: None },
         _ => EditCommand::AddAsset { asset: random_asset(rng) },
     }
 }
@@ -968,7 +980,8 @@ fn moment(p: &Project, frame: Frame) -> Option<(Id, f64, f64)> {
 /// How many times the story shows that moment of that file.
 fn times_shown(p: &Project, asset: &str, second: f64) -> usize {
     let clips = p.track("v1").unwrap().clips.iter().filter(|c| c.asset_id() == Some(asset));
-    clips.filter(|c| (p.source_time(c, c.start).unwrap()..p.source_time(c, c.end()).unwrap()).contains(&second)).count()
+    // The frame a clip ends on isn't shown, however the seconds were rounded.
+    clips.filter(|c| (p.source_time(c, c.start).unwrap()..p.source_time(c, c.end()).unwrap() - 1e-6).contains(&second)).count()
 }
 
 #[test]
@@ -1110,7 +1123,7 @@ fn comments_stay_with_their_footage() {
     h.apply("Place", &[EditCommand::AddClip {
         asset: id, track: None, at: None, source_in: 0.0, source_out: None, fit: None,
     }]).unwrap();
-    h.apply("Comment", &[EditCommand::AddComment { at: 300, text: "  too slow ".into() }]).unwrap();
+    h.apply("Comment", &[EditCommand::AddComment { at: 300, text: "  too slow ".into(), area: None }]).unwrap();
     let comment = h.project().comments[0].clone();
     assert_eq!((comment.text.as_str(), h.project().comment_frame(&comment)), ("too slow", 300));
 
@@ -1120,12 +1133,12 @@ fn comments_stay_with_their_footage() {
     h.apply("Cut", &[EditCommand::CutRange { start: 200, end: 220 }]).unwrap();
     assert_eq!(h.project().comment_frame(&comment), 300);
 
-    h.apply("Fix", &[EditCommand::UpdateComment { comment: comment.id.clone(), text: None, done: Some(true) }]).unwrap();
+    h.apply("Fix", &[EditCommand::UpdateComment { comment: comment.id.clone(), text: None, done: Some(true), area: None }]).unwrap();
     assert_eq!(h.project().open_comments().count(), 0);
     h.undo();
     assert_eq!(h.project().open_comments().count(), 1, "undoing the fix asks for it again");
 
-    assert!(h.apply("Empty", &[EditCommand::AddComment { at: 0, text: "  ".into() }]).is_err());
+    assert!(h.apply("Empty", &[EditCommand::AddComment { at: 0, text: "  ".into(), area: None }]).is_err());
     assert!(h.apply("Gone", &[EditCommand::RemoveComment { comment: "n999".into() }]).is_err());
     h.apply("Remove", &[EditCommand::RemoveComment { comment: comment.id }]).unwrap();
     assert!(h.project().comments.is_empty());
@@ -1220,7 +1233,7 @@ fn a_clips_sound_moves_to_an_audio_track() {
 }
 
 fn change(clip: &str, behind: Option<bool>, duck: Option<f32>) -> EditCommand {
-    EditCommand::UpdateClip { clip: clip.into(), volume: None, fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind, duck }
+    EditCommand::UpdateClip { clip: clip.into(), volume: None, fade_in: None, fade_out: None, transform: None, fit: None, motion: None, color: None, text: None, style: None, behind, duck, glide: None }
 }
 
 #[test]
@@ -1450,7 +1463,7 @@ fn another_frame_rate_keeps_clips_together_and_comments_in_place() {
     // Up to the very end of the file, where there is no frame to spare.
     h.apply("last", &[EditCommand::AddClip { asset: "a".into(), track: None, at: Some(40), source_in: 59.51, source_out: None, fit: None }]).unwrap();
     h.apply("fades", &[EditCommand::SetAllTransitions { transition: Some(Transition { kind: TransitionKind::Crossfade, frames: 6 }) }]).unwrap();
-    h.apply("note", &[EditCommand::AddComment { at: 150, text: "here".into() }]).unwrap();
+    h.apply("note", &[EditCommand::AddComment { at: 150, text: "here".into(), area: None }]).unwrap();
     for fps in [24, 60, 25, 30, 50] {
         let seconds = h.project().seconds(h.project().comments[0].at);
         h.apply("fps", &[EditCommand::SetCanvas { width: None, height: None, fps: Some(fps), background: None }]).unwrap();
@@ -1504,6 +1517,7 @@ fn what_is_heard_twice_is_captioned_once() {
         style: None,
         behind: None,
         duck: None,
+        glide: None,
     }])
     .unwrap();
     assert_eq!(shown(&h), ["Hello", "world"]);
@@ -1595,6 +1609,59 @@ fn saving_twice_at_once_never_breaks_the_file() {
 }
 
 #[test]
+fn a_comment_can_be_about_a_part_of_the_picture() {
+    let mut h = History::new(Project::default());
+    let add = |area: Option<Area>| EditCommand::AddComment { at: 0, text: "bigger".into(), area };
+    let title = Area { x: 0.1, y: 0.2, w: 0.5, h: 0.1 };
+    h.apply("Comment", &[add(Some(title)), add(None)]).unwrap();
+    assert_eq!(h.project().comments.iter().map(|c| c.area).collect::<Vec<_>>(), [Some(title), None]);
+
+    // It is in the file, and a comment without one is written as it always was.
+    let mut file = serde_json::to_value(h.project().as_ref()).unwrap();
+    assert!(file["comments"][1].get("area").is_none());
+    assert_eq!(serde_json::from_value::<Project>(file.clone()).unwrap().comments, h.project().comments);
+
+    // Other changes leave it alone.
+    let id = h.project().comments[0].id.clone();
+    let update = |area| EditCommand::UpdateComment { comment: id.clone(), text: Some("smaller".into()), done: None, area };
+    h.apply("Words", &[update(None)]).unwrap();
+    assert_eq!(h.project().comments[0].area, Some(title));
+    let whole = Area { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+    h.apply("Place", &[update(Some(whole))]).unwrap();
+    assert_eq!(h.project().comments[0].area, Some(whole));
+
+    for (bad, about) in [
+        (Area { x: f32::NAN, ..title }, "area.x"),
+        (Area { y: -0.1, ..title }, "area.y"),
+        (Area { w: 0.005, ..title }, "area.w"),
+        (Area { h: 0.9, ..title }, "inside the canvas"),
+    ] {
+        for edit in [add(Some(bad)), update(Some(bad))] {
+            let why = h.apply("Bad", &[edit]).unwrap_err().to_string();
+            assert!(why.contains(about), "{why}");
+        }
+    }
+
+    let folder = scratch("comment-area");
+    let path = folder.join("reel.genshorts");
+    file["comments"][0]["area"]["w"] = json!(7.0);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let opened = Project::load(&path).unwrap();
+    assert_eq!((opened.comments.len(), opened.comments[0].area), (2, None), "the words are kept");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn an_area_drawn_anywhere_is_one_a_comment_can_have() {
+    let mut h = History::new(Project::default());
+    for (a, b) in [((0.7, 0.9), (0.2, 0.3)), ((-3.0, 0.5), (4.0, 0.5)), ((1.0, 1.0), (1.0, 1.0)), ((0.9999, 0.0), (1.2, -1.0))] {
+        h.apply("Comment", &[EditCommand::AddComment { at: 0, text: "x".into(), area: Some(Area::between(a, b)) }]).unwrap();
+    }
+    let first = h.project().comments[0].area.unwrap();
+    assert!((first.x - 0.2).abs() < 1e-6 && (first.h - 0.6).abs() < 1e-6);
+}
+
+#[test]
 fn a_damaged_file_opens_as_a_sound_project() {
     let folder = scratch("damaged");
     let path = folder.join("reel.genshorts");
@@ -1642,4 +1709,64 @@ fn transitions_at_both_ends_of_a_clip_never_meet() {
     assert!(into_b + out_of_b <= b.duration, "{into_b} + {out_of_b}");
     assert_eq!(a.transition_reach(None), Some((0, 15)));
     assert_eq!(b.transition_reach(None), None, "a whip needs a shot to come from");
+}
+
+#[test]
+fn a_layout_moves_the_speaker_aside_and_back() {
+    let mut h = History::new(Project::default());
+    h.apply("add", &[EditCommand::AddAsset { asset: sample_video("talk", "a.mp4", 10.0) }]).unwrap();
+    h.apply("add", &[EditCommand::AddClip { asset: "talk".into(), track: None, at: None, source_in: 0.0, source_out: None, fit: None }]).unwrap();
+    let layout = |layout: Layout, from: Option<Frame>, to: Option<Frame>| EditCommand::SetLayout {
+        layout, from, to, track: None, size: None, focus_x: Some(0.3), focus_y: None, glide: Some(10),
+    };
+    let made = h.apply("aside", &[layout(Layout::BottomLeft, Some(60), Some(150))]).unwrap();
+    assert_eq!(made[0].created.len(), 2);
+    let p = h.project();
+    let clips = &p.track("v1").unwrap().clips;
+    assert_eq!(clips.iter().map(|c| (c.start, c.duration)).collect::<Vec<_>>(), [(0, 60), (60, 90), (150, 150)]);
+    let places: Vec<_> = clips.iter().map(|c| Layout::of(&p.canvas, &c.transform)).collect();
+    assert_eq!(places, [Some(Layout::Full), Some(Layout::BottomLeft), Some(Layout::Full)]);
+
+    // It starts where it was, is on the way half way through, and then stays.
+    let card = &clips[1];
+    assert_eq!(p.transform_at(card, 60), clips[0].transform);
+    let middle = p.transform_at(card, 65);
+    assert!((middle.width - (1.0 + card.transform.width) / 2.0).abs() < 1e-4);
+    assert_eq!(p.transform_at(card, 70), card.transform);
+    assert_eq!(p.transform_at(&clips[2], 150), card.transform);
+    assert_eq!(card.transform.focus_x, 0.3);
+
+    // Inside the canvas, corners and all.
+    for l in Layout::ALL {
+        let t = l.place(&p.canvas, l.usual_size(&p.canvas), (0.5, 0.5), Transform::default());
+        assert!(t.x.abs() + t.width / 2.0 <= 0.5001 && t.y.abs() + t.height / 2.0 <= 0.5001, "{l:?} {t:?}");
+        assert_eq!(Layout::of(&p.canvas, &t), Some(l));
+    }
+
+    // The shot before is cut away: nothing to come from, so it is just there.
+    h.apply("cut", &[EditCommand::DeleteClips { clips: vec![h.project().track("v1").unwrap().clips[0].id.clone()], ripple: true }]).unwrap();
+    let p = h.project();
+    let first = &p.track("v1").unwrap().clips[0];
+    assert_eq!(p.transform_at(first, 0), first.transform);
+
+    for wrong in [layout(Layout::Top, Some(50), Some(50)), layout(Layout::Top, Some(5000), Some(5100))] {
+        h.apply("wrong", &[wrong]).unwrap_err();
+    }
+}
+
+#[test]
+fn a_backdrop_lies_under_the_main_video() {
+    let mut h = History::new(Project::default());
+    h.apply("add", &[EditCommand::AddAsset { asset: sample_image("img", "i.png") }]).unwrap();
+    let under = h.apply("under", &[EditCommand::AddTrack { kind: TrackKind::Video, name: Some("Backdrop".into()), below: true }]).unwrap()[0].created[0].clone();
+    let p = h.project();
+    assert_eq!((p.tracks[0].id.as_str(), p.tracks[1].id.as_str(), p.main_track()), (under.as_str(), "v1", Some(1)));
+    // An overlay that finds its track full goes to one above the video, not under it.
+    let add = |track: &str| EditCommand::AddClip { asset: "img".into(), track: Some(track.into()), at: Some(0), source_in: 0.0, source_out: None, fit: None };
+    h.apply("one", &[add("v2")]).unwrap();
+    h.apply("two", &[add("v2")]).unwrap();
+    assert!(h.project().tracks[0].clips.is_empty());
+    h.apply("backdrop", &[add(&under)]).unwrap();
+    assert_eq!(h.project().tracks[0].clips.len(), 1);
+    h.apply("text", &[EditCommand::AddTrack { kind: TrackKind::Text, name: None, below: true }]).unwrap_err();
 }

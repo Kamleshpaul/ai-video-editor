@@ -150,6 +150,13 @@ pub struct Clip {
     /// How many decibels quieter it plays while someone speaks, 0..=60. For sound.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub duck: f32,
+    /// Over how many frames it moves here from where the clip right before it was. 0 is at once.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub glide: Frame,
+}
+
+fn is_still(v: &Frame) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -217,6 +224,13 @@ pub struct Transform {
     pub opacity: f32,
     /// Corner radius as a fraction of the shorter side (picture-in-picture cards).
     pub corner_radius: f32,
+    /// The window the media is seen through, as fractions of the canvas; `fit` fills this.
+    pub width: f32,
+    pub height: f32,
+    /// Which part of the media stays in view when the window cuts some off: 0,0 is its top left,
+    /// 1,1 its bottom right.
+    pub focus_x: f32,
+    pub focus_y: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +330,40 @@ pub struct Comment {
     pub text: String,
     #[serde(default)]
     pub done: bool,
+    /// The part of the picture it is about, when it isn't all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Area>,
+}
+
+/// A part of the canvas, as fractions of its width and height. `x` and `y` are the top left corner.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Area {
+    /// The least an area is wide or tall.
+    pub const LEAST: f32 = 0.01;
+
+    /// What lies between two opposite corners and on the canvas, never too small to be one.
+    pub fn between(a: (f32, f32), b: (f32, f32)) -> Self {
+        let span = |a: f32, b: f32| {
+            let (from, to) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
+            let long = (to - from).max(Self::LEAST);
+            (from.min(1.0 - long), long)
+        };
+        let ((x, w), (y, h)) = (span(a.0, b.0), span(a.1, b.1));
+        Self { x, y, w, h }
+    }
+
+    /// How much of the canvas both cover.
+    pub fn shared(&self, other: &Self) -> f32 {
+        let along = |a: f32, long_a: f32, b: f32, long_b: f32| ((a + long_a).min(b + long_b) - a.max(b)).max(0.0);
+        along(self.x, self.w, other.x, other.w) * along(self.y, self.h, other.y, other.h)
+    }
 }
 
 fn half() -> f32 {
@@ -368,7 +416,7 @@ impl<'de> Deserialize<'de> for Rgba {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, corner_radius: 0.0 }
+        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, corner_radius: 0.0, width: 1.0, height: 1.0, focus_x: 0.5, focus_y: 0.5 }
     }
 }
 

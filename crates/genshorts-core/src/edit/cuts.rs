@@ -159,6 +159,7 @@ pub(crate) fn cut_timeline_ranges(
                     effects: orig.effects.clone(),
                     behind: orig.behind,
                     duck: orig.duck,
+                    glide: if piece_idx == 0 { orig.glide } else { 0 },
                 });
             }
         }

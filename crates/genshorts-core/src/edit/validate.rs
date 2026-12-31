@@ -104,6 +104,23 @@ pub(crate) fn check_rgba(name: &str, c: Rgba) -> Result<(), EditError> {
     Ok(())
 }
 
+/// Inside the canvas, and large enough to point at something.
+pub(crate) fn check_area(a: &Area) -> Result<(), EditError> {
+    check_f32("area.x", a.x, 0.0, 1.0)?;
+    check_f32("area.y", a.y, 0.0, 1.0)?;
+    check_f32("area.w", a.w, Area::LEAST, 1.0)?;
+    check_f32("area.h", a.h, Area::LEAST, 1.0)?;
+    // Fractions written by hand don't always add up to exactly 1.
+    if a.x + a.w > 1.001 || a.y + a.h > 1.001 {
+        return Err(EditError::new(format!(
+            "area must stay inside the canvas: x + w and y + h can be at most 1, got {} and {}",
+            a.x + a.w,
+            a.y + a.h
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_transform(t: &Transform) -> Result<(), EditError> {
     check_f32("transform.x", t.x, -10.0, 10.0)?;
     check_f32("transform.y", t.y, -10.0, 10.0)?;
@@ -111,6 +128,10 @@ pub(crate) fn check_transform(t: &Transform) -> Result<(), EditError> {
     check_f32("transform.rotation", t.rotation, -3600.0, 3600.0)?;
     check_f32("transform.opacity", t.opacity, 0.0, 1.0)?;
     check_f32("transform.corner_radius", t.corner_radius, 0.0, 1.0)?;
+    check_f32("transform.width", t.width, 0.02, 1.0)?;
+    check_f32("transform.height", t.height, 0.02, 1.0)?;
+    check_f32("transform.focus_x", t.focus_x, 0.0, 1.0)?;
+    check_f32("transform.focus_y", t.focus_y, 0.0, 1.0)?;
     Ok(())
 }
 
@@ -308,6 +329,7 @@ pub(crate) fn split_clip_at(
         effects: left.effects.clone(),
         behind: left.behind,
         duck: left.duck,
+        glide: 0,
     };
     left.duration = left_dur;
     left.fade_in = left.fade_in.clamp(0, left_dur);

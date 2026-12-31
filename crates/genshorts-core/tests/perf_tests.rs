@@ -100,6 +100,7 @@ fn build_big_project(clips: usize, assets: usize, words_per_asset: usize) -> Pro
             effects: Vec::new(),
             behind: false,
             duck: 0.0,
+            glide: 0,
         });
         at += dur_f;
     }
@@ -144,6 +145,7 @@ fn measure_big_project() {
                     style: None,
                     behind: None,
                     duck: None,
+                    glide: None,
                 }],
             )
             .unwrap();
@@ -371,6 +373,7 @@ fn make_clip(id: &str, asset: &str, start: i64, duration: i64, source_in: f64, s
         effects: Vec::new(),
         behind: false,
         duck: 0.0,
+        glide: 0,
     }
 }
 

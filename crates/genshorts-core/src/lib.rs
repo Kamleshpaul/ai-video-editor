@@ -9,11 +9,15 @@
 pub mod captions;
 pub mod edit;
 pub mod history;
+pub mod layout;
 pub mod model;
+pub mod my_style;
 pub mod style;
 
 pub use captions::*;
 pub use edit::*;
 pub use history::*;
+pub use layout::*;
 pub use model::*;
+pub use my_style::*;
 pub use style::*;
