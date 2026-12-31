@@ -1,7 +1,7 @@
 //! How pictures and words move, as plain numbers. Every renderer draws from these, so a project
 //! looks the same wherever it is opened.
 
-use genshorts_core::{Effect, EffectKind, Frame, Motion, TextAnimation};
+use genshorts_core::{Asset, Effect, EffectKind, Fit, Frame, Motion, TextAnimation, Transform};
 
 /// What to do to a layer before drawing it: about its centre, in pixels, +x right and +y down.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,8 +19,16 @@ impl Pose {
 }
 
 /// How many pixels wide and high the window is that a clip is seen through.
-pub(crate) fn window(t: &genshorts_core::Transform, w: f64, h: f64) -> (f64, f64) {
+pub(crate) fn window(t: &Transform, w: f64, h: f64) -> (f64, f64) {
     (w * f64::from(t.width.clamp(0.02, 1.0)), h * f64::from(t.height.clamp(0.02, 1.0)))
+}
+
+/// How many pixels long the longer side of a picture is when it is placed like this.
+pub(crate) fn shown(asset: &Asset, t: &Transform, fit: Fit, (w, h): (f64, f64)) -> f64 {
+    let (w, h) = window(t, w, h);
+    let (aw, ah) = (f64::from(asset.width.max(1)), f64::from(asset.height.max(1)));
+    let k = if fit == Fit::Fill { (w / aw).max(h / ah) } else { (w / aw).min(h / ah) };
+    aw.max(ah) * k * f64::from(t.scale)
 }
 
 pub(crate) fn motion(motion: Motion, age: Frame, duration: Frame, fps: f64, w: f64, h: f64) -> Pose {

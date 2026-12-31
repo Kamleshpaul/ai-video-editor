@@ -494,14 +494,24 @@ pub fn load_image(path: &Path, max_side: u32) -> Result<ThumbImage> {
     load_image_from_source(&src, uw, uh, target)
 }
 
+/// *Blocking.* A still image file upright, in its own colours, its longer side at most `max_side`.
+pub(crate) fn upright_image(path: &Path, max_side: u32) -> Option<CFRetained<CGImage>> {
+    let src = open_image_source(path)?;
+    let (w, h) = upright_image_dimensions(&src)?;
+    decoded(&src, max_side.min(w.max(h))).ok()
+}
+
 fn load_image_from_source(
     src: &CGImageSource,
     uw: u32,
     uh: u32,
     max_pixel_size: u32,
 ) -> Result<ThumbImage> {
-    let target = max_pixel_size.min(uw.max(uh)).max(1);
-    let max_num = CFNumber::new_i32(target as i32);
+    cgimage_to_rgba8(&*decoded(src, max_pixel_size.min(uw.max(uh)))?)
+}
+
+fn decoded(src: &CGImageSource, max_side: u32) -> Result<CFRetained<CGImage>> {
+    let max_num = CFNumber::new_i32(max_side.clamp(1, i32::MAX as u32) as i32);
     // SAFETY: CFBoolean static constants are always valid.
     let cf_true: &CFBoolean = unsafe { objc2_core_foundation::kCFBooleanTrue }
         .ok_or_else(|| MediaError::Message("kCFBooleanTrue unavailable".into()))?;
@@ -517,9 +527,8 @@ fn load_image_from_source(
     let opts = CFDictionary::from_slices(&keys, &values);
 
     // SAFETY: `src` is a valid CGImageSource and `opts` holds valid ImageIO thumbnail options.
-    let cg_img = unsafe { src.thumbnail_at_index(0, Some(opts.as_opaque())) }
-        .ok_or_else(|| MediaError::Message("Failed to decode image thumbnail".into()))?;
-    cgimage_to_rgba8(&cg_img)
+    unsafe { src.thumbnail_at_index(0, Some(opts.as_opaque())) }
+        .ok_or_else(|| MediaError::Message("Failed to decode image thumbnail".into()))
 }
 
 fn cgimage_to_rgba8(image: &CGImage) -> Result<ThumbImage> {

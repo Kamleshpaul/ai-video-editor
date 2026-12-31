@@ -1,4 +1,5 @@
 //! Reading files: probing, thumbnails, stills and waveforms.
+use super::picture::{Raw, halved};
 use super::platform::{self, VideoReader};
 use super::sound::Reader;
 use crate::{MediaError, MediaInfo, Result, ThumbImage};
@@ -86,6 +87,24 @@ pub fn load_image(path: &Path, max_side: u32) -> Result<ThumbImage> {
     let longest = img.width().max(img.height());
     let img = if longest > max_side.max(1) { img.resize(max_side.max(1), max_side.max(1), FilterType::Triangle) } else { img };
     Ok(finished(img))
+}
+
+/// *Blocking.* A photo for the compositor, upright, its longer side at most `side` pixels, and how
+/// many bytes that takes.
+pub(super) fn open_photo(path: &Path, side: u32) -> Option<(Raw, usize)> {
+    let mut img = load_image(path, u32::MAX).ok()?;
+    let longest = |i: &ThumbImage| i.width.max(i.height);
+    while longest(&img) / 2 >= side.max(1) {
+        img = halved(&img);
+    }
+    if longest(&img) > side {
+        let k = f64::from(side) / f64::from(longest(&img));
+        let [w, h] = [img.width, img.height].map(|v| (f64::from(v) * k).round().max(1.0) as u32);
+        let px = image::RgbaImage::from_raw(img.width, img.height, img.rgba)?;
+        img = ThumbImage { width: w, height: h, rgba: image::imageops::resize(&px, w, h, FilterType::Triangle).into_raw() };
+    }
+    let bytes = img.rgba.len();
+    Some((img.into(), bytes))
 }
 
 fn finished(img: DynamicImage) -> ThumbImage {

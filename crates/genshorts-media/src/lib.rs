@@ -15,6 +15,7 @@ mod look;
 pub mod loudness;
 pub mod moving;
 pub mod pace;
+mod photos;
 mod solid;
 pub mod synth;
 

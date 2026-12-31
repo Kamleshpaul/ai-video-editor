@@ -3,7 +3,7 @@
 use crate::moving::{Drawing, Moment};
 use crate::solid::{self, Scene};
 use crate::{MediaError, MediaInfo, Result, ThumbImage};
-use genshorts_core::{Asset, AssetKind, Clip, ClipContent, Fit, Frame, Project};
+use genshorts_core::{AssetKind, Clip, ClipContent, Frame, Project};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -79,10 +79,11 @@ struct Key {
 
 type Opened = Option<Arc<Kept>>;
 
+static OPEN: Mutex<VecDeque<(Key, Opened)>> = Mutex::new(VecDeque::new());
+
 /// Opened once for as long as it is in use, and when its file was written. One that can't be
 /// read is remembered as well.
 fn open(path: &Path, fonts: &[PathBuf]) -> Option<(Arc<Kept>, Option<SystemTime>)> {
-    static OPEN: Mutex<VecDeque<(Key, Opened)>> = Mutex::new(VecDeque::new());
     let changed = std::fs::metadata(path).ok()?.modified().ok();
     {
         let mut all = OPEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -102,12 +103,25 @@ fn open(path: &Path, fonts: &[PathBuf]) -> Option<(Arc<Kept>, Option<SystemTime>
     Some((drawing?, changed))
 }
 
-/// How many pixels long the longer side of `clip`'s picture is on a canvas of this size.
-fn side(asset: &Asset, clip: &Clip, fit: Fit, (w, h): (f64, f64)) -> u32 {
-    let (w, h) = crate::look::window(&clip.transform, w, h);
-    let (aw, ah) = (f64::from(asset.width.max(1)), f64::from(asset.height.max(1)));
-    let k = if fit == Fit::Fill { (w / aw).max(h / ah) } else { (w / aw).min(h / ah) };
-    (aw.max(ah) * k * f64::from(clip.transform.scale)).ceil().clamp(32.0, 3840.0) as u32
+/// Opens the drawing at `path` on another thread, and draws a little of it so that its letters
+/// are at hand too, unless it is open or somebody is at it.
+pub(crate) fn get_ready(path: &Path, fonts: &[PathBuf]) {
+    static AT_IT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    if OPEN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| k.path == path) || !path.is_file() {
+        return;
+    }
+    let mut at_it = AT_IT.lock().unwrap_or_else(|e| e.into_inner());
+    if at_it.iter().any(|p| p == path) {
+        return;
+    }
+    at_it.push(path.into());
+    let (path, fonts) = (path.to_path_buf(), fonts.to_vec());
+    std::thread::spawn(move || {
+        if let Some((drawing, _)) = open(&path, &fonts) {
+            let _ = drawing.draw(Moment { at: drawing.settled(), left: None }, 64);
+        }
+        AT_IT.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != path);
+    });
 }
 
 /// *Blocking.* What a drawn `clip` shows at `frame` on a canvas of `size` pixels. The same `Arc`
@@ -117,7 +131,7 @@ pub(crate) fn picture(project: &Project, clip: &Clip, frame: Frame, size: (f64, 
     let ClipContent::Media { asset, fit, .. } = &clip.content else { return None };
     let asset = project.asset(asset).filter(|a| a.kind == AssetKind::Image && is_drawn(&a.path))?;
     let (drawing, changed) = open(&asset.path, &project.style.font_files)?;
-    let side = side(asset, clip, *fit, size);
+    let side = crate::look::shown(asset, &clip.transform, *fit, size).ceil().clamp(32.0, 3840.0) as u32;
     let at = project.source_time(clip, frame)?;
     // The last frame is where it is gone, not the one after it.
     let moment = Moment { at, left: Some(project.seconds(clip.end() - 1 - frame).max(0.0)) };

@@ -1,21 +1,22 @@
 //! Shared Core Image, Core Video, color space, ImageIO, and placeholder helpers.
+use crate::photos::Photos;
 use crate::{MediaError, Result, ThumbImage};
 use objc2::{AnyThread, Message};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{
     CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceLinearSRGB,
+    CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceDisplayP3, kCGColorSpaceLinearSRGB,
     kCGColorSpaceSRGB,
 };
 use objc2_core_image::{
     CIColor, CIContext, CIContextOption, CIImage, CIImageOption, CIVector,
     kCIContextCacheIntermediates, kCIContextHighQualityDownsample, kCIContextOutputColorSpace,
     kCIContextUseSoftwareRenderer, kCIContextWorkingColorSpace, kCIImageApplyOrientationProperty,
-    kCIFormatRGBA8, kCIImageToneMapHDRtoSDR,
+    kCIFormatRGBA8, kCIImageColorSpace, kCIImageToneMapHDRtoSDR,
 };
 use objc2_core_video::{
     CVAttachmentMode, CVBuffer, CVImageBufferCreateColorSpaceFromAttachments, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
@@ -36,7 +37,6 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
 
 /// Thread-safe wrapper around a reusable Metal-backed `CIContext`.
 pub(crate) struct SharedCIContext(pub Retained<CIContext>);
@@ -68,6 +68,13 @@ pub(crate) fn srgb_color_space() -> &'static CGColorSpace {
         SendColorSpace(cs)
     })
     .0
+}
+
+fn display_p3_color_space() -> &'static CGColorSpace {
+    static CS: OnceLock<Option<SendColorSpace>> = OnceLock::new();
+    // SAFETY: kCGColorSpaceDisplayP3 is a constant string.
+    let made = || unsafe { CGColorSpace::with_name(Some(kCGColorSpaceDisplayP3)) }.map(SendColorSpace);
+    CS.get_or_init(made).as_ref().map_or_else(srgb_color_space, |s| &s.0)
 }
 
 /// Rec.709 as Core Video reads it back from a tagged buffer (gamma 1.961). Not
@@ -523,37 +530,54 @@ fn image_from_premultiplied(picture: &Arc<ThumbImage>) -> Retained<CIImage> {
     }
 }
 
-/// Bounded LRU cache for loaded still images (`AssetKind::Image`).
+/// Photos as the compositor draws them.
+pub(crate) static PHOTOS: Photos<SendCIImage> = Photos::new(open_photo);
+
+/// *Blocking.* The photo at `path`, upright, decoded, its longer side at most `side` pixels. Core
+/// Image by itself would decode the whole file again for every frame.
+fn open_photo(path: &Path, side: u32) -> Option<(SendCIImage, usize)> {
+    autoreleasepool(|_| {
+        let small = crate::analysis::upright_image(path, side);
+        let img = match &small {
+            Some(small) => tone_mapped(small),
+            None => load_still_ci_image(path)?,
+        };
+        // SAFETY: a live image.
+        let size = unsafe { img.extent() }.size;
+        let (w, h) = (size.width.round().max(1.0) as usize, size.height.round().max(1.0) as usize);
+        let wide = small.as_deref().and_then(|s| CGImage::color_space(Some(s))).is_some_and(|c| c.is_wide_gamut_rgb());
+        let space = if wide { display_p3_color_space() } else { srgb_color_space() };
+        let Ok(pixels) = create_bgra_pixel_buffer(w, h) else {
+            return Some((SendCIImage(img), 0));
+        };
+        let bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
+        render_ci_to_pixel_buffer(shared_ci_context(), &img, &pixels, bounds, space);
+        // SAFETY: the buffer holds what was just drawn, in the colours of `space`, which is a
+        // `CGColorSpace` as this option asks for.
+        let img = unsafe {
+            let space: &AnyObject = &*(space as *const CGColorSpace as *const AnyObject);
+            let opts = NSDictionary::<CIImageOption, AnyObject>::from_slices(&[kCIImageColorSpace], &[space]);
+            CIImage::imageWithCVPixelBuffer_options(&pixels, Some(&opts))
+        };
+        Some((SendCIImage(img), w * h * 4))
+    })
+}
+
+fn tone_mapped(img: &CGImage) -> Retained<CIImage> {
+    // SAFETY: a live image, and an option with the kind of value it asks for.
+    unsafe {
+        let opts = NSDictionary::<CIImageOption, AnyObject>::from_slices(&[kCIImageToneMapHDRtoSDR], &[&NSNumber::new_bool(true)]);
+        CIImage::imageWithCGImage_options(img, Some(&opts))
+    }
+}
+
+/// Drawings as they last were, with the pixels they were made from.
+#[derive(Default)]
 pub(crate) struct StillImageCache {
-    max_entries: usize,
-    entries: HashMap<(PathBuf, Option<SystemTime>), SendCIImage>,
-    order: VecDeque<(PathBuf, Option<SystemTime>)>,
-    /// Drawings as they last were, with the pixels they were made from.
     drawn: VecDeque<(Arc<ThumbImage>, SendCIImage)>,
 }
 
-impl Default for StillImageCache {
-    fn default() -> Self {
-        Self::new(16)
-    }
-}
-
 impl StillImageCache {
-    pub fn new(max_entries: usize) -> Self {
-        Self { max_entries, entries: HashMap::new(), order: VecDeque::new(), drawn: VecDeque::new() }
-    }
-
-    pub fn load(&mut self, path: &Path) -> Option<Retained<CIImage>> {
-        let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        let key = (path.to_path_buf(), mtime);
-        if let Some(hit) = self.entries.get(&key) {
-            return Some(hit.0.clone());
-        }
-        let img = load_still_ci_image(path)?;
-        self.insert(key, SendCIImage(img.clone()));
-        Some(img)
-    }
-
     /// The same image again for the same pixels, so they go to the graphics card once.
     pub fn drawn(&mut self, picture: &Arc<ThumbImage>) -> Retained<CIImage> {
         let there = self.drawn.iter().position(|(p, _)| Arc::ptr_eq(p, picture)).and_then(|i| self.drawn.remove(i));
@@ -565,19 +589,6 @@ impl StillImageCache {
             held -= self.drawn.pop_front().map_or(0, |(p, _)| p.rgba.len());
         }
         out
-    }
-
-    fn insert(&mut self, key: (PathBuf, Option<SystemTime>), val: SendCIImage) {
-        if self.entries.contains_key(&key) {
-            self.order.retain(|k| k != &key);
-        }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, val);
-        while self.order.len() > self.max_entries {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
-        }
     }
 }
 
@@ -739,4 +750,60 @@ impl Drop for TempFolder {
 #[inline]
 pub(crate) fn ns_f64(v: f64) -> Retained<NSNumber> {
     NSNumber::new_f64(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn colours(img: &CIImage, w: usize, h: usize) -> ThumbImage {
+        render_ci_to_thumb(srgb_ci_context(), img, w, h, srgb_color_space()).unwrap()
+    }
+
+    fn furthest(a: &ThumbImage, b: &ThumbImage) -> u8 {
+        assert_eq!(a.rgba.len(), b.rgba.len());
+        a.rgba.iter().zip(&b.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    /// Photos are drawn from what is kept of them, not from the file, so that has to look the same.
+    #[test]
+    fn a_kept_photo_looks_like_its_file() {
+        let folder = TempFolder::new(std::env::temp_dir().join(format!("genshorts-kept-{}", std::process::id()))).unwrap();
+        // A logo that can be seen through on one side.
+        let logo = folder.0.join("logo.png");
+        let shade = |x: u32, y: u32| [(x * 255 / 300) as u8, (y * 255 / 200) as u8, 40];
+        image::RgbaImage::from_fn(300, 200, |x, y| {
+            let [r, g, b] = shade(x, y);
+            image::Rgba([r, g, b, if x < 150 { 120 } else { 255 }])
+        })
+        .save(&logo)
+        .unwrap();
+        let file = colours(&load_still_ci_image(&logo).unwrap(), 300, 200);
+        let (kept, bytes) = open_photo(&logo, 4096).unwrap();
+        assert_eq!(bytes, 300 * 200 * 4, "no larger than it is");
+        assert!(furthest(&colours(&kept.0, 300, 200), &file) <= 2);
+        let (small, bytes) = open_photo(&logo, 150).unwrap();
+        assert_eq!(bytes, 150 * 100 * 4);
+        let small = colours(&small.0, 150, 100);
+        for (x, y) in [(20, 20), (60, 80), (100, 30), (130, 90)] {
+            let of = |t: &ThumbImage, x: usize, y: usize| <[u8; 4]>::try_from(&t.rgba[(y * t.width as usize + x) * 4..][..4]).unwrap();
+            let (a, b) = (of(&small, x, y), of(&file, x * 2, y * 2));
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 5), "{a:?} {b:?}");
+        }
+
+        // Taken with the phone on its side, which the file only says.
+        let turned = folder.0.join("turned.jpg");
+        let mut jpg = Vec::new();
+        let photo = image::RgbImage::from_fn(300, 200, |x, y| image::Rgb(shade(x, y)));
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 95).encode_image(&photo).unwrap();
+        jpg.splice(2..2, *b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+        std::fs::write(&turned, jpg).unwrap();
+        let (kept, _) = open_photo(&turned, 4096).unwrap();
+        // SAFETY: a live image.
+        let size = unsafe { kept.0.extent() }.size;
+        assert_eq!((size.width, size.height), (200.0, 300.0));
+        let kept = colours(&kept.0, 200, 300);
+        assert!(furthest(&kept, &colours(&load_still_ci_image(&turned).unwrap(), 200, 300)) <= 8);
+        assert!(kept.rgba[1] > 200 && kept.rgba[0] < 40, "its lower left corner is at the top left now");
+    }
 }

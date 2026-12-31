@@ -50,6 +50,8 @@ struct FallbackClock {
     active: bool,
     start_instant: Instant,
     start_frame: Frame,
+    /// Since when the picture has been without AVPlayer's clock.
+    alone_since: Instant,
     /// Where AVPlayer's clock stood when the picture went ahead.
     stalled_at: f64,
     reader: Option<SendAssetReader>,
@@ -132,6 +134,8 @@ struct PlayerInner {
 const STALL_LIMIT: Duration = Duration::from_millis(300);
 /// How long the picture runs alone before we say the sound isn't coming.
 const SOUND_LIMIT: Duration = Duration::from_secs(4);
+/// How long to go on drawing towards the frame that is due before showing how far it got.
+const SLOW: Duration = Duration::from_millis(150);
 const NO_SOUND: &str = "Your Mac's audio output isn't responding, so the preview has no sound. Exports are not affected.";
 
 impl PlayerInner {
@@ -505,7 +509,7 @@ impl PlayerInner {
         }
     }
 
-    fn start_fallback_reader(&self, start_frame: Frame, stalled_at: f64) {
+    fn start_fallback_reader(&self, start_frame: Frame, stalled_at: f64, alone_since: Instant) {
         self.stop_fallback();
         let fps = self.fps.load(Ordering::SeqCst).max(1);
         let dur = self.duration_frames.load(Ordering::SeqCst);
@@ -552,6 +556,7 @@ impl PlayerInner {
             fb.active = true;
             fb.start_instant = Instant::now();
             fb.start_frame = clamped;
+            fb.alone_since = alone_since;
             fb.stalled_at = stalled_at;
             // What was shown before (the last frame, when replaying) must not hold these back.
             self.last_delivered_frame.store(clamped - 1, Ordering::SeqCst);
@@ -574,7 +579,7 @@ impl PlayerInner {
     /// sound isn't coming. True when AVPlayer is taking over.
     fn join_sound(self: &Arc<Self>) -> bool {
         let (stalled_at, alone_for) = match self.fallback.lock() {
-            Ok(fb) if fb.active => (fb.stalled_at, fb.start_instant.elapsed()),
+            Ok(fb) if fb.active => (fb.stalled_at, fb.alone_since.elapsed()),
             _ => return false,
         };
         let player = self.player.lock().ok().and_then(|g| g.0.clone());
@@ -612,6 +617,16 @@ impl PlayerInner {
             let dur = self.duration_frames.load(Ordering::SeqCst);
             let fps = self.fps.load(Ordering::SeqCst).max(1) as f64;
             let max_f = dur.saturating_sub(1).max(0);
+            // Half a second behind, it starts again from where it should be: drawing all it has
+            // missed would leave it further behind each time.
+            let behind = self.fallback.lock().ok().filter(|fb| fb.active).and_then(|fb| {
+                let now = fb.start_frame + (fb.start_instant.elapsed().as_secs_f64() * fps) as i64;
+                let last = self.last_delivered_frame.load(Ordering::SeqCst).max(fb.start_frame);
+                (now < max_f && (now - last) as f64 > fps * 0.5).then_some((now, fb.stalled_at, fb.alone_since))
+            });
+            if let Some((now, stalled_at, alone_since)) = behind {
+                self.start_fallback_reader(now, stalled_at, alone_since);
+            }
             let delivered = {
                 let fb = match self.fallback.lock() {
                     Ok(g) => g,
@@ -633,6 +648,7 @@ impl PlayerInner {
                 // Pull forward until sample PTS catches up to `target_f`.
                 let mut latest: Option<(SharedPixelBuffer, Frame)> = None;
                 let mut hit_eof = finished;
+                let from = Instant::now();
                 while !hit_eof {
                     let Some(sb) = (unsafe { vout.0.copyNextSampleBuffer() }) else {
                         hit_eof = true;
@@ -652,7 +668,7 @@ impl PlayerInner {
                         let cf = unsafe { objc2_core_foundation::CFRetained::retain(std::ptr::NonNull::from(pb_ref)) };
                         latest = Some((SharedPixelBuffer(cf), f));
                     }
-                    if f >= target_f {
+                    if f >= target_f || from.elapsed() > SLOW {
                         break;
                     }
                 }
@@ -748,7 +764,7 @@ impl PlayerInner {
                 if should_fallback && self.playing.load(Ordering::SeqCst) {
                     let pos = self.position.load(Ordering::SeqCst);
                     self.set_muted(true);
-                    self.start_fallback_reader(pos, cur_sec);
+                    self.start_fallback_reader(pos, cur_sec, Instant::now());
                     self.pull_fallback_frame();
                     return;
                 }
@@ -950,6 +966,7 @@ impl PreviewPlayer {
                 active: false,
                 start_instant: Instant::now(),
                 start_frame: 0,
+                alone_since: Instant::now(),
                 stalled_at: 0.0,
                 reader: None,
                 video_out: None,

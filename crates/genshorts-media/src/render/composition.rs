@@ -1,7 +1,7 @@
 //! `AVMutableComposition`, `AVMutableAudioMix`, `AVMutableVideoComposition`, and our custom
 //! `AVVideoCompositing` implementation backed by Core Image.
 use crate::render::ci_util::{
-    SendCIImage, StillImageCache, create_bgra_pixel_buffer, image_from_cg_image,
+    PHOTOS, SendCIImage, StillImageCache, create_bgra_pixel_buffer, image_from_cg_image,
     image_from_pixel_buffer, kCVPixelBufferPixelFormatTypeKey, rec709_color_space,
     render_ci_to_pixel_buffer, shared_ci_context, tag_pixel_buffer_rec709, tx_translation,
 };
@@ -39,7 +39,7 @@ use genshorts_core::{AssetKind, CaptionCue, ClipContent, Frame, Project, TrackKi
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 type CuesOf = (Arc<Project>, Arc<Vec<CaptionCue>>);
 
@@ -53,6 +53,8 @@ pub(crate) struct SharedCompositorState {
     pub edge_cache: Mutex<HashMap<(String, i64), SendCIImage>>,
     cues: Mutex<Option<CuesOf>>,
     held: Mutex<Held>,
+    /// The frame drawn last, which tells playing from looking around.
+    last: AtomicI64,
 }
 
 /// The decoded pictures of a still, so that a change of looks draws it again without decoding.
@@ -73,6 +75,7 @@ impl SharedCompositorState {
             edge_cache: Mutex::new(HashMap::new()),
             cues: Mutex::new(None),
             held: Mutex::new(Held::default()),
+            last: AtomicI64::new(-1),
         })
     }
 
@@ -536,6 +539,10 @@ fn handle_composition_request(
             state.out_size()
         }
     };
+
+    if (1..=3).contains(&(frame - state.last.swap(frame, Ordering::Relaxed))) {
+        PHOTOS.look_ahead(&project, frame, (f64::from(out_w), f64::from(out_h)));
+    }
 
     // Gather live source CIImages for clips active at this frame.
     let mut active_sources: HashMap<String, Retained<CIImage>> = HashMap::new();

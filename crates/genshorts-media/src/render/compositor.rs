@@ -1,7 +1,7 @@
 //! Pure frame compositor: `(project, frame, out_size, source_provider) -> CIImage`.
 //! Shared by `PreviewPlayer`, `export`, and `render_frame`/`render_png`.
 use crate::render::ci_util::{
-    StillImageCache, apply_filter, apply_rounded_rect_mask, ci_color, ci_filter_image, ci_vector2,
+    PHOTOS, StillImageCache, apply_filter, apply_rounded_rect_mask, ci_color, ci_filter_image, ci_vector2,
     ci_vector4, ns_f64, offline_placeholder, solid_color_image, transparent_image, tx_rotation,
     tx_scale, tx_translation,
 };
@@ -251,7 +251,7 @@ fn render_media_clip(
         AssetKind::Image if crate::drawn::is_drawn(&asset.path) => {
             crate::drawn::picture(project, clip, frame, (wf, hf)).map(|p| image_cache.drawn(&p))
         }
-        AssetKind::Image => image_cache.load(&asset.path),
+        AssetKind::Image => PHOTOS.get(&asset.path, crate::photos::side(project, asset, clip, *fit, (wf, hf))).map(|p| p.0),
         AssetKind::Audio => None,
     };
 
