@@ -33,7 +33,7 @@ objc2-core-text = "0.3.2"
 objc2-image-io = "0.3.2"
 objc2-speech = "0.3.2"
 lyon_tessellation = "1.0"
-resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # Windows only:
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 cpal = "0.18"
