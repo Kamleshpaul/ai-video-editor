@@ -500,6 +500,8 @@ pub struct AppState {
 
     // Headless scene flag
     pub scene_mode: bool,
+    /// The scene's picture is a frame of a real project, not a drawn one.
+    pub scene_rendered: bool,
 
     // Runtime handles (never initialized during headless scene rendering)
     pub waker: Option<Waker>,
@@ -621,6 +623,7 @@ impl AppState {
             last_saved_text: None,
 
             scene_mode: false,
+            scene_rendered: false,
 
             waker: None,
             jobs: None,

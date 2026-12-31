@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://genshorts.kamleshpaul.com/sitemap.xml

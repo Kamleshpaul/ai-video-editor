@@ -285,13 +285,14 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
     }
 }
 
-/// Loads a `.genshorts` file and resolves relative asset, font, and reference paths against the
-/// project file's parent directory.
 /// One agent turn on a project without a window: the same state, tools and session the app uses.
 fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String>, effort: Option<String>) -> Result<()> {
     use crate::state::{AppState, ChatRole};
     use std::time::{Duration, Instant};
 
+    // What the AI makes is kept next to the project, and its place is saved in it: a path that only
+    // makes sense from this folder would be looked for in the wrong one later.
+    let path = &std::path::absolute(path)?;
     let mut state = AppState::new(Vec::new());
     state.history = History::new(load_project_resolved(path)?);
     state.project_path = Some(path.to_path_buf());
@@ -364,6 +365,8 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
     state.history.project().save(path).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Loads a `.genshorts` file and resolves relative asset, font, and reference paths against the
+/// project file's parent directory.
 pub fn load_project_resolved(path: &Path) -> Result<Project> {
     let mut project = Project::load(path).map_err(|e| anyhow::anyhow!("{e}"))?;
     let base = path

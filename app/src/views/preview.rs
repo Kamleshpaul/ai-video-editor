@@ -160,6 +160,10 @@ fn scene_overlays(s: &AppState) -> El {
     let p = s.history.project();
     let f = s.playhead;
     let mut layer = el().absolute(0.0, 0.0).w_full().h_full();
+    // A real project's picture already has its words in it.
+    if s.scene_rendered {
+        return layer;
+    }
 
     // Draw active title clips at current playhead.
     for track in &p.tracks {

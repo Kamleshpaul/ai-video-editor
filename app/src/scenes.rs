@@ -42,7 +42,77 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("home", scene_home),
     ("delete-project", scene_delete_project),
     ("model-picker", scene_model_picker),
+    ("mine", scene_mine),
+    ("mine-start", scene_mine_start),
+    ("mine-comments", scene_mine_comments),
 ];
+
+/// A real project instead of the drawn one, for pictures of the app: `GENSHORTS_SCENE` is its file,
+/// `GENSHORTS_SCENE_AT` the second to show and `GENSHORTS_SCENE_CHAT` a text file where "> " starts
+/// what the user said, "- " an edit, and anything else the AI's answer.
+fn scene_mine(s: &mut AppState) {
+    populate_rich_project(s);
+    let Some(path) = std::env::var_os("GENSHORTS_SCENE").map(PathBuf::from) else { return };
+    let project = match crate::cli::load_project_resolved(&path) {
+        Ok(project) => std::sync::Arc::new(project),
+        Err(e) => return eprintln!("{}: {e}", path.display()),
+    };
+    let at = std::env::var("GENSHORTS_SCENE_AT").ok().and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+    s.playhead = (at * f64::from(project.canvas.fps)) as i64;
+    let picture = |image: &genshorts_media::ThumbImage| crate::jobs::thumb_to_pixels(image);
+    s.preview_composite = genshorts_media::render_frame(&project, s.playhead, 1280).ok().as_ref().and_then(picture);
+    for asset in &project.assets {
+        if asset.kind == AssetKind::Image {
+            if let Some(px) = genshorts_media::load_image(&asset.path, 320).ok().as_ref().and_then(picture) {
+                s.asset_posters.insert(asset.id.clone(), px);
+            }
+        } else if asset.kind == AssetKind::Video {
+            let times: Vec<f64> = (0..8).map(|i| (f64::from(i) + 0.5) / 8.0 * asset.duration).collect();
+            let mut strip = vec![None; times.len()];
+            let _ = genshorts_media::thumbnails(&asset.path, &times, 144, &mut |i, image| {
+                strip[i] = picture(&image);
+                true
+            });
+            if let Some(first) = strip.iter().flatten().next() {
+                s.asset_posters.insert(asset.id.clone(), first.clone());
+            }
+            s.clip_thumbs.insert(asset.id.clone(), strip);
+        }
+        if asset.has_audio && let Ok(wave) = genshorts_media::waveform(&asset.path, 100) {
+            s.waveforms.insert(asset.id.clone(), wave);
+        }
+    }
+    s.scene_rendered = true;
+    s.selected_clips.clear();
+    s.history = genshorts_core::History::new((*project).clone());
+    if let Some(chat) = std::env::var_os("GENSHORTS_SCENE_CHAT").and_then(|p| std::fs::read_to_string(p).ok()) {
+        s.messages.clear();
+        for (i, part) in chat.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
+            let (role, text) = match (part.strip_prefix("> "), part.strip_prefix("- ")) {
+                (Some(said), _) => (ChatRole::User, said),
+                (_, Some(edit)) => (ChatRole::Tool { id: format!("t{i}"), label: edit.into(), ok: Some(true), undoable: true }, ""),
+                _ => (ChatRole::Assistant, part),
+            };
+            s.messages.push(ChatMessage { id: i as u64 + 1, sent_to: None, role, text: text.into() });
+        }
+    }
+}
+
+fn scene_mine_start(s: &mut AppState) {
+    scene_mine(s);
+    s.messages.clear();
+    s.brief.open = true;
+    s.brief.length = Some(15);
+}
+
+fn scene_mine_comments(s: &mut AppState) {
+    scene_mine(s);
+    let fps = f64::from(s.history.project().canvas.fps);
+    for (at, text) in [(1.2, "Start a little closer"), (4.0, "This shot is too long"), (7.5, "Bigger title, in yellow")] {
+        let _ = s.history.apply("Comment", &[EditCommand::AddComment { at: (at * fps) as i64, text: text.into() }]);
+    }
+    s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
+}
 
 fn scene_empty(s: &mut AppState) {
     s.scene_mode = true;

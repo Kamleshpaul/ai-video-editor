@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://genshorts.kamleshpaul.com/">Website</a> ·
+  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: six reel styles with prompts to copy</a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue.svg" alt="MIT licence"></a>
 </p>
 

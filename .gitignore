@@ -3,3 +3,7 @@
 /samples
 .DS_Store
 *.log
+
+# Notes and check pictures from building the website
+/docs/.taste-skill/
+/docs/shots/

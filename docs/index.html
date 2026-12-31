@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="solid" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Genshorts: a video editor you talk to, for Mac and Windows</title>
+<meta name="description" content="Drop in your clips, say what you want and export a reel. Free, open source, and works with the AI you already have.">
+<meta name="site-kind" content="software"><meta name="page-type" content="software">
+<meta name="theme-color" content="#f5f6f3">
+<link rel="canonical" href="https://genshorts.kamleshpaul.com/">
+<link rel="icon" href="media/icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Genshorts">
+<meta property="og:title" content="Genshorts: a video editor you talk to, for Mac and Windows"><meta property="og:description" content="Drop in your clips, say what you want and export a reel. Free, open source, and works with the AI you already have.">
+<meta property="og:url" content="https://genshorts.kamleshpaul.com/"><meta property="og:image" content="https://genshorts.kamleshpaul.com/media/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@75..100,400..700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<style>
+:root {
+  --p-bg: #f5f6f3; --p-surface: #e9ebe5; --p-ink: #0c0e13; --p-muted: #5d5f62;
+  --p-accent: #c8ff2e; --p-accent-ink: #0c0e13; --p-action: #0c0e13; --p-action-ink: #f5f6f3;
+  --p-inv-bg: #0c0e13; --p-inv-surface: #191b20; --p-inv-ink: #f5f6f3; --p-inv-muted: #a0a2a3;
+  --p-inv-accent: #c8ff2e; --p-inv-accent-ink: #0c0e13; --p-inv-action: #c8ff2e; --p-inv-action-ink: #0c0e13;
+  --font-display: "Instrument Sans", system-ui, sans-serif;
+  --font-text: "Instrument Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500; --display-tracking: -0.028em; --display-tracking-xl: -0.036em; --display-stretch: 96%; --ly-scale: 1.04;
+}
+</style>
+<link rel="stylesheet" href="site.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><img src="media/icon.svg" alt="" width="30" height="30">Genshorts</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#features">Features</a></div>
+      <div class="nav__item">
+        <a class="nav__link" href="guide.html">Guide <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu"><div class="wrap grid">
+          <div class="menu-col span-3"><p class="t-label">Start here</p><a href="guide.html#first">Your first reel<span>From clips to a finished file</span></a><a href="guide.html#better">Better prompts<span>Weak lines and what to write</span></a><a href="guide.html#fix">Fix a result<span>What to say when it is off</span></a></div>
+          <div class="menu-col span-3"><p class="t-label">Styles</p><a href="guide.html#talk">Talking video<span>Captions and punch-ins</span></a><a href="guide.html#travel">Travel<span>Cut on the beat</span></a><a href="guide.html#wedding">Wedding<span>Slow, with soft fades</span></a></div>
+          <div class="menu-col span-3"><p class="t-label">More styles</p><a href="guide.html#recipe">Recipe<span>Numbered step cards</span></a><a href="guide.html#gym">Gym<span>One big word at a time</span></a><a href="guide.html#product">Product ad<span>Ends on an order card</span></a></div>
+        </div></div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
+      <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="nav__link" href="https://github.com/Kamleshpaul/genshorts">GitHub</a>
+      <a class="btn btn--primary" href="https://github.com/Kamleshpaul/genshorts/releases/latest">Download Genshorts</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--collage" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">A video editor you talk to, for Mac and Windows</h1>
+        <p class="hero__lead">Drop in your clips and say what you want. Genshorts cuts them, adds captions, titles and music, and exports the reel. Free, and it uses the AI you already have.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/Kamleshpaul/genshorts/releases/latest">Download Genshorts</a><a class="btn btn--secondary" href="guide.html">Read the guide</a></div>
+        <p class="hero__proof">Works with Claude Code, Codex, OpenCode, Gemini, Cursor and Copilot.</p>
+      </div>
+      <div class="hero__art span-6 start-7">
+        <div class="ly-piece ly-piece--main app-shot"><img src="media/app.webp" width="1920" height="1302" alt="Genshorts with a travel reel open: the conversation, the preview and the timeline" fetchpriority="high"></div>
+        <div class="ly-piece reel"><video src="media/travel-loop.mp4" poster="media/travel.jpg" muted loop playsinline preload="metadata" aria-label="The finished travel reel"></video><button type="button" aria-label="Pause the reel"></button></div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="how" style="--h: 2" data-moment="pinned-chapters" aria-labelledby="how-h">
+    <div class="wrap mo-pc__grid">
+      <div class="mo-pc__text">
+        <h2 id="how-h">How Genshorts makes a reel</h2>
+        <ol class="mo-pc__steps">
+          <li class="mo-pc__step"><h3>Drop in your clips</h3><p>Files or a whole folder. Add a video whose style you like, and the AI copies its pace, captions and colour.</p>
+            <figure class="mo-pc__visual"><img src="media/step-clips.webp" alt="Six clips on the start screen, with a place to drop videos to copy" width="1240" height="930" loading="lazy"></figure></li>
+          <li class="mo-pc__step"><h3>Say what you want</h3><p>In any language. You see each edit as it happens, and you can undo every one.</p>
+            <figure class="mo-pc__visual"><img src="media/step-ask.webp" alt="A prompt in the chat, the edits the AI made and the reel beside it" width="1240" height="930" loading="lazy"></figure></li>
+          <li class="mo-pc__step"><h3>Comment on what is wrong</h3><p>Pause, press C and write a note. Press "Fix all" and the AI works through the whole list.</p>
+            <figure class="mo-pc__visual"><img src="media/step-fix.webp" alt="Three comments at different seconds of the reel, with a Fix all button" width="1240" height="930" loading="lazy"></figure></li>
+        </ol>
+      </div>
+      <div class="mo-pc__visuals frame"></div>
+    </div>
+  </section>
+
+  <section class="section ground-inverse" id="styles" aria-labelledby="styles-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="styles-h">Six styles with prompts to copy</h2><p>Genshorts edited each of these from one prompt. The guide has the full text, so you can use it on your own clips.</p></div>
+      <div class="styles">
+        <a class="style-link" href="guide.html#talk"><strong>Talking video</strong><span class="shot"><video src="media/talk-loop.mp4" poster="media/talk.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#travel"><strong>Travel</strong><span class="shot"><video src="media/travel-loop.mp4" poster="media/travel.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#wedding"><strong>Wedding</strong><span class="shot"><video src="media/wedding-loop.mp4" poster="media/wedding.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#recipe"><strong>Recipe</strong><span class="shot"><video src="media/recipe-loop.mp4" poster="media/recipe.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#gym"><strong>Gym</strong><span class="shot"><video src="media/gym-loop.mp4" poster="media/gym.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+        <a class="style-link" href="guide.html#product"><strong>Product ad</strong><span class="shot"><video src="media/product-loop.mp4" poster="media/product.jpg" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video></span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="features" aria-labelledby="features-h">
+    <div class="wrap feat">
+      <div class="group">
+        <div class="section-head"><h2 id="features-h">Titles, graphics and sound in the same app</h2></div>
+        <div class="grid">
+          <article class="card card--open span-6"><h3>Words behind the person</h3><p>The AI cuts people out of each frame and puts the title behind them. On Windows it stays in front for now.</p>
+            <div class="panel"><img src="media/behind.jpg" alt="The word UP behind an athlete's head in the gym reel" loading="lazy"></div></article>
+          <article class="card card--open span-6"><h3>Cards it draws for you</h3><p>Ask for a price tag, a checklist or an arrow, and describe the look. This one is from the recipe reel.</p>
+            <div class="panel panel--lime"><img class="card-art" src="media/card.png" alt="A cream card that says Spaghetti and meatballs, 30 minutes" loading="lazy"></div></article>
+        </div>
+      </div>
+      <div class="group">
+        <div class="grid">
+          <article class="card card--open span-6"><h3>Sound at the right level</h3><p>It makes music and effects or finds free ones online. Voices come out at -14 LUFS, and music drops while you speak.</p>
+            <div class="panel panel--night"><svg viewBox="0 0 560 300" role="img" aria-label="The music gets quieter each time the voice speaks">
+<g fill="#f5f6f3"><rect x="20.0" y="84.5" width="4" height="3.0" rx="2"/><rect x="28.1" y="84.5" width="4" height="3.0" rx="2"/><rect x="36.2" y="84.5" width="4" height="3.0" rx="2"/><rect x="44.4" y="84.5" width="4" height="3.0" rx="2"/><rect x="52.5" y="84.5" width="4" height="3.0" rx="2"/><rect x="60.6" y="84.5" width="4" height="3.0" rx="2"/><rect x="68.8" y="84.5" width="4" height="3.0" rx="2"/><rect x="76.9" y="84.5" width="4" height="3.0" rx="2"/><rect x="85.0" y="45.3" width="4" height="81.4" rx="2"/><rect x="93.1" y="53.6" width="4" height="64.9" rx="2"/><rect x="101.2" y="54.5" width="4" height="62.9" rx="2"/><rect x="109.4" y="66.7" width="4" height="38.6" rx="2"/><rect x="117.5" y="62.4" width="4" height="47.2" rx="2"/><rect x="125.6" y="46.3" width="4" height="79.3" rx="2"/><rect x="133.8" y="60.2" width="4" height="51.6" rx="2"/><rect x="141.9" y="48.0" width="4" height="76.0" rx="2"/><rect x="150.0" y="69.4" width="4" height="33.2" rx="2"/><rect x="158.1" y="59.0" width="4" height="54.0" rx="2"/><rect x="166.2" y="65.3" width="4" height="41.3" rx="2"/><rect x="174.4" y="41.5" width="4" height="89.1" rx="2"/><rect x="182.5" y="59.6" width="4" height="52.8" rx="2"/><rect x="190.6" y="61.8" width="4" height="48.4" rx="2"/><rect x="198.8" y="64.5" width="4" height="43.0" rx="2"/><rect x="206.9" y="54.2" width="4" height="63.6" rx="2"/><rect x="215.0" y="45.5" width="4" height="81.1" rx="2"/><rect x="223.1" y="58.0" width="4" height="56.0" rx="2"/><rect x="231.2" y="58.5" width="4" height="55.0" rx="2"/><rect x="239.4" y="68.6" width="4" height="34.7" rx="2"/><rect x="247.5" y="48.5" width="4" height="75.0" rx="2"/><rect x="255.6" y="84.5" width="4" height="3.0" rx="2"/><rect x="263.8" y="84.5" width="4" height="3.0" rx="2"/><rect x="271.9" y="84.5" width="4" height="3.0" rx="2"/><rect x="280.0" y="84.5" width="4" height="3.0" rx="2"/><rect x="288.1" y="84.5" width="4" height="3.0" rx="2"/><rect x="296.2" y="84.5" width="4" height="3.0" rx="2"/><rect x="304.4" y="84.5" width="4" height="3.0" rx="2"/><rect x="312.5" y="84.5" width="4" height="3.0" rx="2"/><rect x="320.6" y="84.5" width="4" height="3.0" rx="2"/><rect x="328.8" y="84.5" width="4" height="3.0" rx="2"/><rect x="336.9" y="42.6" width="4" height="86.9" rx="2"/><rect x="345.0" y="66.6" width="4" height="38.8" rx="2"/><rect x="353.1" y="50.8" width="4" height="70.4" rx="2"/><rect x="361.2" y="69.5" width="4" height="32.9" rx="2"/><rect x="369.4" y="55.4" width="4" height="61.1" rx="2"/><rect x="377.5" y="59.3" width="4" height="53.4" rx="2"/><rect x="385.6" y="44.5" width="4" height="83.0" rx="2"/><rect x="393.8" y="56.9" width="4" height="58.1" rx="2"/><rect x="401.9" y="66.2" width="4" height="39.5" rx="2"/><rect x="410.0" y="59.9" width="4" height="52.2" rx="2"/><rect x="418.1" y="57.0" width="4" height="58.0" rx="2"/><rect x="426.2" y="42.4" width="4" height="87.2" rx="2"/><rect x="434.4" y="63.9" width="4" height="44.2" rx="2"/><rect x="442.5" y="62.1" width="4" height="47.8" rx="2"/><rect x="450.6" y="69.8" width="4" height="32.3" rx="2"/><rect x="458.8" y="45.7" width="4" height="80.6" rx="2"/><rect x="466.9" y="62.4" width="4" height="47.1" rx="2"/><rect x="475.0" y="47.0" width="4" height="77.9" rx="2"/><rect x="483.1" y="64.8" width="4" height="42.4" rx="2"/><rect x="491.2" y="84.5" width="4" height="3.0" rx="2"/><rect x="499.4" y="84.5" width="4" height="3.0" rx="2"/><rect x="507.5" y="84.5" width="4" height="3.0" rx="2"/><rect x="515.6" y="84.5" width="4" height="3.0" rx="2"/><rect x="523.8" y="84.5" width="4" height="3.0" rx="2"/><rect x="531.9" y="84.5" width="4" height="3.0" rx="2"/></g><g fill="#c8ff2e"><rect x="20.0" y="186.4" width="4" height="35.3" rx="2"/><rect x="28.1" y="166.8" width="4" height="74.4" rx="2"/><rect x="36.2" y="188.6" width="4" height="30.9" rx="2"/><rect x="44.4" y="187.0" width="4" height="33.9" rx="2"/><rect x="52.5" y="183.7" width="4" height="40.7" rx="2"/><rect x="60.6" y="167.9" width="4" height="72.3" rx="2"/><rect x="68.8" y="175.7" width="4" height="56.6" rx="2"/><rect x="76.9" y="196.2" width="4" height="15.6" rx="2"/><rect x="85.0" y="199.4" width="4" height="9.3" rx="2"/><rect x="93.1" y="196.9" width="4" height="14.1" rx="2"/><rect x="101.2" y="192.3" width="4" height="23.4" rx="2"/><rect x="109.4" y="197.2" width="4" height="13.5" rx="2"/><rect x="117.5" y="194.4" width="4" height="19.2" rx="2"/><rect x="125.6" y="199.5" width="4" height="9.0" rx="2"/><rect x="133.8" y="195.2" width="4" height="17.5" rx="2"/><rect x="141.9" y="197.8" width="4" height="12.4" rx="2"/><rect x="150.0" y="191.9" width="4" height="24.3" rx="2"/><rect x="158.1" y="196.8" width="4" height="14.3" rx="2"/><rect x="166.2" y="198.5" width="4" height="11.1" rx="2"/><rect x="174.4" y="197.1" width="4" height="13.9" rx="2"/><rect x="182.5" y="194.8" width="4" height="18.3" rx="2"/><rect x="190.6" y="192.6" width="4" height="22.9" rx="2"/><rect x="198.8" y="196.8" width="4" height="14.3" rx="2"/><rect x="206.9" y="197.6" width="4" height="12.9" rx="2"/><rect x="215.0" y="199.0" width="4" height="10.0" rx="2"/><rect x="223.1" y="192.7" width="4" height="22.7" rx="2"/><rect x="231.2" y="198.9" width="4" height="10.2" rx="2"/><rect x="239.4" y="192.9" width="4" height="22.2" rx="2"/><rect x="247.5" y="198.6" width="4" height="10.8" rx="2"/><rect x="255.6" y="197.5" width="4" height="12.9" rx="2"/><rect x="263.8" y="178.8" width="4" height="50.4" rx="2"/><rect x="271.9" y="170.6" width="4" height="66.9" rx="2"/><rect x="280.0" y="173.1" width="4" height="61.8" rx="2"/><rect x="288.1" y="183.9" width="4" height="40.1" rx="2"/><rect x="296.2" y="185.9" width="4" height="36.2" rx="2"/><rect x="304.4" y="184.0" width="4" height="40.0" rx="2"/><rect x="312.5" y="164.9" width="4" height="78.2" rx="2"/><rect x="320.6" y="188.3" width="4" height="31.5" rx="2"/><rect x="328.8" y="195.4" width="4" height="17.3" rx="2"/><rect x="336.9" y="199.4" width="4" height="9.2" rx="2"/><rect x="345.0" y="194.4" width="4" height="19.1" rx="2"/><rect x="353.1" y="196.1" width="4" height="15.9" rx="2"/><rect x="361.2" y="192.9" width="4" height="22.1" rx="2"/><rect x="369.4" y="196.4" width="4" height="15.2" rx="2"/><rect x="377.5" y="199.5" width="4" height="9.0" rx="2"/><rect x="385.6" y="195.6" width="4" height="16.7" rx="2"/><rect x="393.8" y="195.9" width="4" height="16.2" rx="2"/><rect x="401.9" y="192.0" width="4" height="24.1" rx="2"/><rect x="410.0" y="198.3" width="4" height="11.3" rx="2"/><rect x="418.1" y="198.7" width="4" height="10.6" rx="2"/><rect x="426.2" y="199.4" width="4" height="9.2" rx="2"/><rect x="434.4" y="192.1" width="4" height="23.8" rx="2"/><rect x="442.5" y="197.1" width="4" height="13.7" rx="2"/><rect x="450.6" y="194.1" width="4" height="19.8" rx="2"/><rect x="458.8" y="198.7" width="4" height="10.6" rx="2"/><rect x="466.9" y="196.9" width="4" height="14.2" rx="2"/><rect x="475.0" y="194.3" width="4" height="19.3" rx="2"/><rect x="483.1" y="194.6" width="4" height="18.8" rx="2"/><rect x="491.2" y="193.9" width="4" height="20.3" rx="2"/><rect x="499.4" y="187.4" width="4" height="33.2" rx="2"/><rect x="507.5" y="181.8" width="4" height="44.4" rx="2"/><rect x="515.6" y="187.6" width="4" height="32.8" rx="2"/><rect x="523.8" y="164.0" width="4" height="80.0" rx="2"/><rect x="531.9" y="186.9" width="4" height="34.2" rx="2"/></g>
+<g font-family="DM Mono, monospace" font-size="15" fill="#a0a2a3"><text x="20" y="26">Voice  -14 LUFS</text><text x="20" y="284">Music  -32 under speech, -24 between</text></g></svg></div></article>
+          <article class="card card--open span-6"><h3>Questions with answers to press</h3><p>When your prompt leaves something open, the AI asks. Pick an option, type your own, or press "You decide".</p>
+            <div class="panel panel--night"><img class="ask" src="media/ask.png" alt="A question from the AI: who is this reel for, with two options" loading="lazy"></div></article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="hand" aria-labelledby="hand-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="hand-h">A full timeline for editing by hand</h2><p>Drag transitions and effects onto clips, move a title in the preview, or zoom in to a single frame. The AI edits the same timeline, so you can take over at any point.</p></div>
+      <div class="hand-shot"><img src="media/timeline.webp" alt="The timeline of the travel reel, with video, titles, music and transitions on their own tracks" width="2000" height="484" loading="lazy"></div>
+      <div class="keys"><div><kbd>Space</kbd>Play or pause</div><div><kbd>B</kbd>Split at the playhead</div><div><kbd>Q W</kbd>Cut away before or after</div><div><kbd>C</kbd>Leave a comment</div></div>
+    </div>
+  </section>
+
+  <section class="section install" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="install-h">Install Genshorts on Mac or Windows</h2><p>You also need one AI app, installed and signed in. Without one, you can still edit by hand.</p></div>
+      <div class="grid grid--top">
+        <div class="span-6"><h3>Mac with Apple silicon</h3><ol class="todo">
+          <li><span>Download the Mac zip, open it and move the app to Applications.</span></li>
+          <li><span>Open it once. macOS blocks it, because Apple has not checked it yet.</span></li>
+          <li><span>Go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</span></li>
+          <li><span>Allow speech recognition when it asks. Captions need it.</span></li></ol></div>
+        <div class="span-6"><h3>Windows 10 or 11, 64-bit</h3><ol class="todo">
+          <li><span>Download the Windows zip, right-click it and choose <b>Extract All</b>.</span></li>
+          <li><span>Open Genshorts in the new folder. If Windows warns you, press <b>More info</b>, then <b>Run anyway</b>.</span></li>
+          <li><span>For iPhone clips, add "HEVC Video Extensions" from the Microsoft Store.</span></li>
+          <li><span>Captions from speech are Mac only for now.</span></li></ol></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="q-h">
+    <div class="wrap grid grid--top">
+      <div class="span-5"><h2 id="q-h">Questions about cost, privacy and music</h2></div>
+      <div class="span-6 start-7 faq">
+        <div class="faq__item"><h3>What does it cost?</h3><p>Genshorts is free. The AI runs on your own account, so its usual price or limits apply.</p></div>
+        <div class="faq__item"><h3>Do my videos leave my computer?</h3><p>Editing and export happen on your computer. The AI you connect sees your prompt, the transcript and still pictures from your clips.</p></div>
+        <div class="faq__item"><h3>Can I post the music it adds?</h3><p>It makes its own, or uses public domain, CC0 and CC BY sounds. For CC BY, the export window gives you the credit line to paste.</p></div>
+        <div class="faq__item"><h3>Which languages work?</h3><p>Write prompts in any language. For captions, choose Hindi, Hinglish, English or the language of your Mac.</p></div>
+        <div class="faq__item"><h3>Can I change what the AI did?</h3><p>Yes. Each edit is a normal step on the timeline. Undo it, adjust it by hand, or ask again.</p></div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="footer closing" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div><h2 id="close-h">Make your first reel</h2><p class="t-lead">Free for Mac and Windows, with the source on GitHub.</p></div>
+        <a class="btn btn--primary" href="https://github.com/Kamleshpaul/genshorts/releases/latest">Download Genshorts<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+      </div>
+      <p class="close__word" aria-hidden="true">Genshorts</p>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4"><p class="footer__lede">A video editor for Mac and Windows that you talk to.</p></div>
+        <div class="span-2 start-7 footer__col"><h3>App</h3><ul><li><a href="#features">Features</a></li><li><a href="#install">Install</a></li><li><a href="#questions">Questions</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Guide</h3><ul><li><a href="guide.html#first">Your first reel</a></li><li><a href="guide.html#talk">Styles</a></li><li><a href="guide.html#better">Better prompts</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/Kamleshpaul/genshorts">Source code</a></li><li><a href="https://github.com/Kamleshpaul/genshorts/issues">Report a bug</a></li><li><a href="https://github.com/Kamleshpaul/genshorts/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>MIT licence</span>
+        <a class="credits" href="https://mixkit.co/license/">Example footage from Mixkit, computer-made voice</a>
+      </div>
+    </div>
+  </div>
+</footer>
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="site.js"></script>
+</body>
+</html>
