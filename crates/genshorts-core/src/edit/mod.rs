@@ -1,8 +1,12 @@
 //! Every change that can be made to a project. The JSON form is what agents send, so it is
 //! forgiving: optional fields default sensibly and errors say how to fix the call.
 mod cuts;
+mod follow;
 mod patch;
+mod repair;
 mod validate;
+
+pub(crate) use repair::repair;
 
 use crate::model::*;
 use crate::style::{ColorAdjust, StylePack, TextStyle};
@@ -20,19 +24,20 @@ pub enum EditCommand {
     /// Adds a probed file to the library. `asset.id` may be empty: a fresh one is assigned and
     /// returned. Adding the same path twice returns the existing asset.
     AddAsset { asset: Asset },
-    /// Removes the asset and every clip that uses it.
+    /// Removes the asset and every clip that uses it, closing the gaps on v1 like DeleteClips.
     RemoveAsset { asset: Id },
     /// The asset's file is now somewhere else.
     RelinkAsset { asset: Id, path: PathBuf },
     SetTranscript { asset: Id, transcript: Transcript },
-    /// Fix a misheard word. Empty text removes it from captions (the footage stays).
+    /// Fix a misheard word. Empty text hides it from captions: it is still said, and keeps its
+    /// index, so its text can be put back.
     EditWord { asset: Id, index: usize, text: String },
 
     /// Places media. `track` defaults to v1 for video/images and a1 for audio. `at` defaults to
     /// the end of that track. On v1, inserting at a point inside or between clips pushes later
-    /// clips right (splitting a clip under `at`); on other tracks it must not collide, else a
-    /// free track of that kind is used or created. `source_out` defaults to the end of the
-    /// source (3 s for images).
+    /// clips right (splitting a clip under `at`), and the text and overlays over them along; on
+    /// other tracks it must not collide, else a free track of that kind is used or created.
+    /// `source_out` defaults to the end of the source (3 s for images).
     AddClip {
         asset: Id,
         #[serde(default)]
@@ -62,8 +67,9 @@ pub enum EditCommand {
         #[serde(default)]
         clip: Option<Id>,
     },
-    /// `ripple` closes the gap. Rippling on v1 also shifts text/overlay clips after the gap by
-    /// the same amount, so titles stay on their moments; music (audio tracks) never shifts.
+    /// `ripple` closes the gap on v1 and shifts text/overlay clips after it by the same amount,
+    /// so titles stay on their moments; music (audio tracks) never shifts. Deleting from any
+    /// other track leaves the rest of that track where it is.
     DeleteClips {
         clips: Vec<Id>,
         #[serde(default = "yes")]
@@ -96,6 +102,7 @@ pub enum EditCommand {
     },
     /// Move to `start` (and optionally another track of the same kind). On v1 this reorders: the
     /// clip is taken out (gap closed) and inserted at `start`, so the storyline stays gapless.
+    /// Text and overlays go along with the v1 clip they begin over.
     MoveClip {
         clip: Id,
         start: Frame,
@@ -111,7 +118,8 @@ pub enum EditCommand {
     },
     /// Moves a video clip's own sound to an audio track, where it can be cut and moved by itself.
     DetachAudio { clip: Id },
-    /// Keeps the source span, so duration changes; later clips on v1 ripple. 0.1..=8.
+    /// Keeps the source span, so duration changes; later clips on v1 ripple, and text and overlays
+    /// stay on their moments. 0.1..=8.
     SetSpeed { clip: Id, speed: f32 },
     /// Any subset of a clip's look and sound. Omitted fields are unchanged.
     UpdateClip {
@@ -489,15 +497,10 @@ fn apply_remove_asset(project: &mut Project, asset_id: &str) -> Result<EditOutco
     }
     let name = project.assets[idx].name.clone();
     project.assets.remove(idx);
-    let mut removed_clips = 0usize;
-    for track in &mut project.tracks {
-        let before = track.clips.len();
-        track.clips.retain(|c| c.asset_id() != Some(asset_id));
-        if track.clips.len() != before {
-            removed_clips += before - track.clips.len();
-            drop_dangling_transitions(track);
-        }
-    }
+    let gone: BTreeSet<Id> =
+        project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.asset_id() == Some(asset_id)).map(|c| c.id.clone()).collect();
+    let removed_clips = gone.len();
+    let created = take_out(project, &gone, true);
     let summary = if removed_clips == 0 {
         format!("Removed asset {name}")
     } else if removed_clips == 1 {
@@ -505,7 +508,7 @@ fn apply_remove_asset(project: &mut Project, asset_id: &str) -> Result<EditOutco
     } else {
         format!("Removed asset {name} and {removed_clips} clips")
     };
-    Ok(EditOutcome { created: Vec::new(), summary })
+    Ok(EditOutcome { created, summary })
 }
 
 fn apply_set_transcript(
@@ -553,20 +556,12 @@ fn apply_edit_word(
             transcript.words.len()
         )));
     }
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        let old = transcript.words.remove(index);
-        Ok(EditOutcome {
-            created: Vec::new(),
-            summary: format!("Removed word {:?} from captions", old.text),
-        })
-    } else {
-        transcript.words[index].text = trimmed.to_string();
-        Ok(EditOutcome {
-            created: Vec::new(),
-            summary: format!("Updated word {index} to {trimmed:?}"),
-        })
-    }
+    let old = std::mem::replace(&mut transcript.words[index].text, text.trim().to_string());
+    let summary = match text.trim() {
+        "" => format!("Hid word {old:?} from captions"),
+        new => format!("Updated word {index} to {new:?}"),
+    };
+    Ok(EditOutcome { created: Vec::new(), summary })
 }
 
 fn apply_add_clip(
@@ -603,7 +598,8 @@ fn apply_add_clip(
                 "source_out ({out}) must be greater than source_in ({source_in})"
             )));
         }
-        if out > asset.duration + EPS {
+        // Lengths get rounded on their way here.
+        if out > asset.duration + 0.1 {
             return Err(EditError::new(format!(
                 "source_out ({out:.3}s) exceeds asset {:?} duration ({:.3}s)",
                 asset.id, asset.duration
@@ -619,15 +615,10 @@ fn apply_add_clip(
         AssetKind::Audio => TrackKind::Audio,
         AssetKind::Video | AssetKind::Image => TrackKind::Video,
     };
-    let default_id = if want_kind == TrackKind::Audio { "a1" } else { "v1" };
     let mut target_ti = match track_id {
         Some(tid) => find_track_pos(project, tid)?,
-        None => project
-            .tracks
-            .iter()
-            .position(|t| t.id == default_id)
-            .or_else(|| project.tracks.iter().position(|t| t.kind == want_kind))
-            .ok_or_else(|| track_not_found(project, default_id))?,
+        None if want_kind == TrackKind::Video => find_track_pos(project, "v1")?,
+        None => usual_track(project, want_kind, "a1"),
     };
     if project.tracks[target_ti].kind != want_kind {
         return Err(EditError::new(format!(
@@ -651,17 +642,7 @@ fn apply_add_clip(
     if is_v1 {
         insert_at = make_room(project, target_ti, insert_at, duration)?;
     } else if has_collision(&project.tracks[target_ti], insert_at, duration, None).is_some() {
-        // On non-v1 tracks, try another unlocked track of the same kind (avoiding v1 for overlays).
-        let free = project.tracks.iter().position(|t| {
-            t.kind == want_kind
-                && !t.locked
-                && !(want_kind == TrackKind::Video && t.id == "v1")
-                && has_collision(t, insert_at, duration, None).is_none()
-        });
-        target_ti = match free {
-            Some(i) => i,
-            None => insert_new_track(project, want_kind, None),
-        };
+        target_ti = free_track(project, want_kind, insert_at, duration);
     }
 
     let clip = Clip {
@@ -694,10 +675,22 @@ fn apply_add_clip(
     })
 }
 
+/// Where something new goes unless told otherwise: the track called `id`, else an unlocked one of
+/// that kind, else a new one.
+fn usual_track(project: &mut Project, kind: TrackKind, id: &str) -> usize {
+    let open = |t: &Track| t.kind == kind && !t.locked;
+    let found = project.tracks.iter().position(|t| t.id == id && open(t)).or_else(|| project.tracks.iter().position(open));
+    found.unwrap_or_else(|| insert_new_track(project, kind, None))
+}
+
 /// Opens a gap of `duration` on v1 at `at`, splitting the clip there. Returns where it opened:
 /// never past the end, so the story stays gapless.
 fn make_room(project: &mut Project, ti: usize, at: Frame, duration: Frame) -> Result<Frame, EditError> {
-    let at = at.min(project.tracks[ti].clips.last().map_or(0, Clip::end));
+    let end = project.tracks[ti].clips.last().map_or(0, Clip::end);
+    let at = at.min(end);
+    if at < end {
+        follow::make_way(project, ti, at, duration);
+    }
     if let Some(ci) = project.tracks[ti].clips.iter().position(|c| c.start < at && at < c.end()) {
         split_clip_at(project, ti, ci, at)?;
     }
@@ -726,13 +719,7 @@ fn apply_duplicate_clip(project: &mut Project, clip_id: &str, at: Option<Frame>)
     if project.tracks[ti].id == "v1" {
         at = make_room(project, ti, at, copy.duration)?;
     } else if has_collision(&project.tracks[ti], at, copy.duration, None).is_some() {
-        let free = project.tracks.iter().position(|t| {
-            t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, copy.duration, None).is_none()
-        });
-        ti = match free {
-            Some(i) => i,
-            None => insert_new_track(project, kind, None),
-        };
+        ti = free_track(project, kind, at, copy.duration);
     }
     copy.start = at;
     copy.transition = None;
@@ -763,6 +750,7 @@ fn apply_detach_audio(project: &mut Project, clip_id: &str) -> Result<EditOutcom
     sound.motion = Motion::default();
     sound.color = ColorAdjust::default();
     sound.effects.clear();
+    sound.behind = false;
     // Audio tracks play at the music's level; this should sound as it did.
     let level = project.style.music_volume;
     if level > 0.01 {
@@ -813,12 +801,7 @@ fn apply_add_text(
 
     let mut target_ti = match track_id {
         Some(tid) => find_track_pos(project, tid)?,
-        None => project
-            .tracks
-            .iter()
-            .position(|t| t.id == "t1")
-            .or_else(|| project.tracks.iter().position(|t| t.kind == TrackKind::Text))
-            .ok_or_else(|| track_not_found(project, "t1"))?,
+        None => usual_track(project, TrackKind::Text, "t1"),
     };
     if project.tracks[target_ti].kind != TrackKind::Text {
         return Err(EditError::new(format!(
@@ -830,15 +813,7 @@ fn apply_add_text(
         return Err(locked_track_err(&project.tracks[target_ti]));
     }
     if has_collision(&project.tracks[target_ti], at, duration, None).is_some() {
-        let free = project.tracks.iter().position(|t| {
-            t.kind == TrackKind::Text
-                && !t.locked
-                && has_collision(t, at, duration, None).is_none()
-        });
-        target_ti = match free {
-            Some(i) => i,
-            None => insert_new_track(project, TrackKind::Text, None),
-        };
+        target_ti = free_track(project, TrackKind::Text, at, duration);
     }
 
     let clip_id = project.fresh_id("c");
@@ -920,6 +895,32 @@ fn apply_split(
     })
 }
 
+/// Takes clips off the timeline. With `ripple`, the gaps they leave on v1 close, and text and
+/// overlays move up with the story. Returns the ids of clips this made.
+fn take_out(project: &mut Project, clips: &BTreeSet<Id>, ripple: bool) -> Vec<Id> {
+    let mut gaps = Vec::new();
+    for track in &mut project.tracks {
+        let story = track.id == "v1";
+        let before = track.clips.len();
+        track.clips.retain(|c| {
+            let goes = clips.contains(&c.id);
+            if goes && story {
+                gaps.push((c.start, c.end()));
+            }
+            !goes
+        });
+        // On v1 only once its gaps are closed: what follows may meet a new neighbour there.
+        if track.clips.len() != before && !(story && ripple) {
+            drop_dangling_transitions(track);
+        }
+    }
+    let story = project.tracks.iter().position(|t| t.id == "v1").filter(|_| ripple && !gaps.is_empty());
+    let Some(story) = story else { return Vec::new() };
+    let mut affected = follow::followers(project, story);
+    affected.push(story);
+    cuts::cut_timeline_ranges(project, &gaps, &affected).created
+}
+
 fn apply_delete_clips(
     project: &mut Project,
     clips: &[Id],
@@ -937,53 +938,7 @@ fn apply_delete_clips(
         unique.insert(id.clone());
     }
 
-    let mut v1_gaps: Vec<(Frame, Frame)> = Vec::new();
-    let mut non_v1_gaps: Vec<(usize, Vec<(Frame, Frame)>)> = Vec::new();
-
-    for (ti, track) in project.tracks.iter_mut().enumerate() {
-        let mut gaps = Vec::new();
-        track.clips.retain(|c| {
-            if unique.contains(&c.id) {
-                gaps.push((c.start, c.end()));
-                false
-            } else {
-                true
-            }
-        });
-        if !gaps.is_empty() {
-            if track.id == "v1" {
-                v1_gaps = gaps;
-            } else if ripple {
-                non_v1_gaps.push((ti, gaps));
-            } else {
-                drop_dangling_transitions(track);
-            }
-        }
-    }
-
-    let mut created = Vec::new();
-    if ripple {
-        // Close gaps on non-v1 tracks where clips were deleted (only affects that track).
-        for (ti, gaps) in non_v1_gaps {
-            let stats = cuts::cut_timeline_ranges(project, &gaps, &[ti]);
-            created.extend(stats.created);
-        }
-        // Rippling on v1 also shifts unlocked overlay/text tracks; audio never shifts.
-        if !v1_gaps.is_empty() {
-            let affected: Vec<usize> = project
-                .tracks
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.kind != TrackKind::Audio && !t.locked)
-                .map(|(i, _)| i)
-                .collect();
-            let stats = cuts::cut_timeline_ranges(project, &v1_gaps, &affected);
-            created.extend(stats.created);
-        }
-    } else if let Some(v1) = project.tracks.iter_mut().find(|t| t.id == "v1") {
-        drop_dangling_transitions(v1);
-    }
-
+    let created = take_out(project, &unique, ripple);
     let n = unique.len();
     Ok(EditOutcome {
         created,
@@ -1050,14 +1005,8 @@ fn apply_trim(
                 .ok_or_else(|| asset_not_found(project, asset_id))?;
             let speed_f64 = f64::from(*speed);
             if asset.kind == AssetKind::Image {
-                let raw_in = source_in + ((new_start - orig_start) as f64 / fps) * speed_f64;
-                if raw_in < -EPS {
-                    let max_left = ((source_in / speed_f64) * fps).floor() as Frame;
-                    new_start = new_start.max(orig_start - max_left);
-                    Some(0.0)
-                } else {
-                    Some(raw_in.max(0.0))
-                }
+                // A picture has no beginning to run out of.
+                Some((source_in + ((new_start - orig_start) as f64 / fps) * speed_f64).max(0.0))
             } else {
                 let max_left = ((source_in / speed_f64) * fps).floor() as Frame;
                 new_start = new_start.max(orig_start - max_left);
@@ -1121,49 +1070,17 @@ fn apply_trim(
                 c.start = (c.start - head_delta).max(0);
             }
         }
-        // Propagate v1 ripple shifts to unlocked overlay/text tracks (audio never shifts).
+        // Text and overlays go along: first with the head, then with the tail where that leaves it.
         if is_v1 {
-            let other_non_audio: Vec<usize> = project
-                .tracks
-                .iter()
-                .enumerate()
-                .filter(|(i, t)| *i != ti && t.kind != TrackKind::Audio && !t.locked)
-                .map(|(i, _)| i)
-                .collect();
-            if !other_non_audio.is_empty() {
-                let mut cuts_to_apply = Vec::new();
-                if head_delta > 0 {
-                    cuts_to_apply.push((orig_start, new_start));
-                } else if head_delta < 0 {
-                    for oti in &other_non_audio {
-                        for c in &mut project.tracks[*oti].clips {
-                            if c.start >= orig_start {
-                                c.start = c.start.saturating_sub(head_delta).min(MAX_FRAMES);
-                            }
-                        }
-                    }
-                }
-                if tail_delta < 0 {
-                    cuts_to_apply.push((new_end, orig_end));
-                }
-                if !cuts_to_apply.is_empty() {
-                    let stats =
-                        cuts::cut_timeline_ranges(project, &cuts_to_apply, &other_non_audio);
-                    created.extend(stats.created);
-                }
-                if tail_delta > 0 {
-                    let shift_from = if head_delta > 0 {
-                        orig_end - head_delta
-                    } else {
-                        orig_end
-                    };
-                    for oti in &other_non_audio {
-                        for c in &mut project.tracks[*oti].clips {
-                            if c.start >= shift_from {
-                                c.start = c.start.saturating_add(tail_delta).min(MAX_FRAMES);
-                            }
-                        }
-                    }
+            let others = follow::followers(project, ti);
+            let still_there = new_start < orig_end && new_end > orig_start;
+            let (head, tail) = if still_there { (head_delta, tail_delta) } else { (0, new_dur - (orig_end - orig_start)) };
+            let end = orig_end - head;
+            for (from, longer) in [(orig_start, -head), (end.min(end + tail), tail)] {
+                if longer < 0 {
+                    created.extend(cuts::cut_timeline_ranges(project, &[(from, from - longer)], &others).created);
+                } else if longer > 0 {
+                    follow::make_way(project, ti, from, longer);
                 }
             }
         }
@@ -1174,6 +1091,38 @@ fn apply_trim(
         created,
         summary: format!("Trimmed clip {clip_id} to [{}, {})", project.tracks[ti].clips[ci].start, project.tracks[ti].clips[ci].end()),
     })
+}
+
+/// Where each clip of a track begins, and last where the track ends.
+fn starts(track: &Track) -> Vec<(Id, Frame)> {
+    let end = track.clips.last().map_or(0, Clip::end);
+    track.clips.iter().map(|c| (c.id.clone(), c.start)).chain([(Id::new(), end)]).collect()
+}
+
+/// Brings text and overlays along after the story changed from `before`. `gone` is the clip that
+/// left it, and where that begins now.
+fn follow_story(project: &mut Project, story: usize, before: &[(Id, Frame)], gone: Option<(&str, Frame)>) {
+    let now = starts(&project.tracks[story]);
+    let mut moves: Vec<(Frame, Frame)> = before
+        .iter()
+        .filter_map(|(id, from)| {
+            let to = match gone {
+                Some((left, to)) if left == id => to,
+                _ => now.iter().find(|n| n.0 == *id)?.1,
+            };
+            Some((*from, to))
+        })
+        .collect();
+    follow::reorder(project, story, &mut moves);
+}
+
+/// A track of `kind` other than v1 with nothing at `[at, at + duration)`: an unlocked one, or new.
+fn free_track(project: &mut Project, kind: TrackKind, at: Frame, duration: Frame) -> usize {
+    let free = project
+        .tracks
+        .iter()
+        .position(|t| t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, duration, None).is_none());
+    free.unwrap_or_else(|| insert_new_track(project, kind, None))
 }
 
 fn apply_move_clip(
@@ -1227,6 +1176,8 @@ fn apply_move_clip(
         }
     }
 
+    let story = project.tracks.iter().position(|t| t.id == "v1").filter(|_| src_is_v1 || dst_is_v1);
+    let mut before: Vec<(Id, Frame)> = story.map_or(Vec::new(), |i| starts(&project.tracks[i]));
     let mut moved = project.tracks[src_ti].clips.remove(src_ci);
     if src_is_v1 && !dst_is_v1 {
         pack_gapless(&mut project.tracks[src_ti]);
@@ -1235,7 +1186,9 @@ fn apply_move_clip(
         drop_dangling_transitions(&mut project.tracks[src_ti]);
     }
 
+    let mut dst_ti = dst_ti;
     if dst_is_v1 {
+        moved.behind = false;
         // Pack existing v1 clips first so midpoint comparisons reflect the closed gap.
         pack_gapless(&mut project.tracks[dst_ti]);
         let insert_idx = project.tracks[dst_ti]
@@ -1243,11 +1196,23 @@ fn apply_move_clip(
             .iter()
             .position(|c| c.start + c.duration / 2 >= start)
             .unwrap_or(project.tracks[dst_ti].clips.len());
+        if !src_is_v1 && insert_idx == project.tracks[dst_ti].clips.len() {
+            // Adding to the end moves nothing, not even what is shown after it.
+            before.pop();
+        }
         project.tracks[dst_ti].clips.insert(insert_idx, moved);
         pack_gapless(&mut project.tracks[dst_ti]);
         drop_dangling_transitions(&mut project.tracks[dst_ti]);
+        follow_story(project, dst_ti, &before, None);
     } else {
         moved.start = start;
+        if let Some(story) = story {
+            // The story closed up behind it, which may have brought something here meanwhile.
+            follow_story(project, story, &before, Some((clip_id, start)));
+            if has_collision(&project.tracks[dst_ti], start, dur, None).is_some() {
+                dst_ti = free_track(project, project.tracks[dst_ti].kind, start, dur);
+            }
+        }
         project.tracks[dst_ti].clips.push(moved);
         project.tracks[dst_ti].clips.sort_by_key(|c| c.start);
         drop_dangling_transitions(&mut project.tracks[dst_ti]);
@@ -1311,6 +1276,7 @@ fn apply_set_speed(project: &mut Project, clip_id: &str, speed: f32) -> Result<E
         for c in &mut project.tracks[ti].clips[ci + 1..] {
             c.start = (c.start + delta).max(0);
         }
+        follow::stretch(project, ti, clip_start, old_dur, new_dur);
     }
     drop_dangling_transitions(&mut project.tracks[ti]);
     Ok(EditOutcome {
@@ -1617,21 +1583,25 @@ fn apply_set_canvas(
                 }
             }
         }
-        let assets = project.assets.clone();
+        let lengths: Vec<(Id, f64)> =
+            project.assets.iter().filter(|a| a.kind != AssetKind::Image).map(|a| (a.id.clone(), a.duration)).collect();
+        for comment in &mut project.comments {
+            comment.at = scale(comment.at);
+        }
         for track in &mut project.tracks {
-            let mut prev_end = 0;
+            let (mut prev_end, mut old_prev_end) = (0, 0);
             for clip in &mut track.clips {
-                let mut new_start = scale(clip.start).max(prev_end);
+                // What touched still does, however the lengths were rounded.
+                let touched = clip.start == old_prev_end;
+                let mut new_start = if touched { prev_end } else { scale(clip.start).max(prev_end) };
                 let new_end = scale(clip.end());
+                old_prev_end = clip.end();
                 let mut new_dur = (new_end - new_start).max(1);
                 if let ClipContent::Media { asset: a, source_in, speed, .. } = &clip.content
-                    && let Some(asset) = assets.iter().find(|x| x.id == *a)
-                    && asset.kind != AssetKind::Image
+                    && let Some((_, length)) = lengths.iter().find(|x| x.0 == *a)
                 {
                     let max_dur =
-                        (((asset.duration - *source_in).max(0.0) * new_fps_f) / f64::from(*speed)
-                            + 1e-9)
-                            .floor() as Frame;
+                        (((length - *source_in).max(0.0) * new_fps_f) / f64::from(*speed) + 1e-9).floor() as Frame;
                     new_dur = new_dur.clamp(1, max_dur.max(1));
                 }
                 if new_start.checked_add(new_dur).is_none_or(|e| e > MAX_FRAMES) {

@@ -349,6 +349,7 @@ pub(crate) fn id_taken(project: &Project, id: &str) -> bool {
     project.assets.iter().any(|a| a.id == id)
         || project.tracks.iter().any(|t| t.id == id || t.clips.iter().any(|c| c.id == id))
         || project.references.iter().any(|r| r.id == id)
+        || project.comments.iter().any(|c| c.id == id)
 }
 
 pub(crate) fn max_frames_for_media(asset: &Asset, source_in: f64, speed: f32, fps: f64) -> Result<Frame, EditError> {

@@ -8,12 +8,14 @@ pub struct History {
     current: Arc<Project>,
     undo: Vec<(String, Arc<Project>)>,
     redo: Vec<(String, Arc<Project>)>,
+    /// Steps too old to be undone any more.
+    forgotten: usize,
     revision: u64,
 }
 
 impl History {
     pub fn new(project: Project) -> Self {
-        Self { current: Arc::new(project), undo: Vec::new(), redo: Vec::new(), revision: 0 }
+        Self { current: Arc::new(project), undo: Vec::new(), redo: Vec::new(), forgotten: 0, revision: 0 }
     }
 
     pub fn project(&self) -> &Arc<Project> {
@@ -36,6 +38,7 @@ impl History {
             self.undo.push((label.into(), std::mem::replace(&mut self.current, Arc::new(next))));
             if self.undo.len() > 200 {
                 self.undo.remove(0);
+                self.forgotten += 1;
             }
             self.redo.clear();
             self.revision += 1;
@@ -80,9 +83,9 @@ impl History {
         Ok(())
     }
 
-    /// How many steps can be undone.
+    /// How many steps lead here. The difference to an earlier depth is how many were made since.
     pub fn depth(&self) -> usize {
-        self.undo.len()
+        self.forgotten + self.undo.len()
     }
 
     /// Label of the undone step.

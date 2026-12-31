@@ -2,6 +2,7 @@ use genshorts_core::*;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn sample_video(id: &str, name: &str, duration: f64) -> Asset {
     Asset {
@@ -133,11 +134,13 @@ fn assert_invariants(project: &Project) {
                             asset.duration
                         );
                     }
-                    let expected_kind = match asset.kind {
-                        AssetKind::Audio => TrackKind::Audio,
-                        AssetKind::Video | AssetKind::Image => TrackKind::Video,
+                    // A video's own sound can be on an audio track by itself.
+                    let fits = match t.kind {
+                        TrackKind::Video => asset.kind != AssetKind::Audio,
+                        TrackKind::Audio => asset.kind != AssetKind::Image,
+                        TrackKind::Text => false,
                     };
-                    assert_eq!(t.kind, expected_kind, "clip {} on wrong track kind", c.id);
+                    assert!(fits, "clip {} on wrong track kind", c.id);
                 }
                 ClipContent::Text { text, style } => {
                     assert_eq!(t.kind, TrackKind::Text);
@@ -232,11 +235,15 @@ fn transcript_and_edit_word() {
     h.apply("fix", &[EditCommand::EditWord { asset: aid.clone(), index: 1, text: "hello".into() }]).unwrap();
     assert_eq!(h.project().asset(&aid).unwrap().transcript.as_ref().unwrap().words[1].text, "hello");
 
-    // Empty text removes word.
-    h.apply("del", &[EditCommand::EditWord { asset: aid.clone(), index: 0, text: "  ".into() }]).unwrap();
-    let words = &h.project().asset(&aid).unwrap().transcript.as_ref().unwrap().words;
-    assert_eq!(words.len(), 1);
-    assert_eq!(words[0].text, "hello");
+    // Empty text hides a word from captions. It keeps its place, so the others keep their numbers.
+    let hide = |index| EditCommand::EditWord { asset: aid.clone(), index, text: "  ".into() };
+    let say = |index, text: &str| EditCommand::EditWord { asset: aid.clone(), index, text: text.into() };
+    h.apply("place", &[place(&aid, None)]).unwrap();
+    h.apply("fix two at once", &[hide(0), say(1, "Hello")]).unwrap();
+    let shown = |h: &History| timeline_words(h.project()).iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&h), ["Hello"]);
+    h.apply("back", &[say(0, "Um,")]).unwrap();
+    assert_eq!(shown(&h), ["Um,", "Hello"]);
     assert_invariants(h.project());
 }
 
@@ -839,246 +846,249 @@ impl Rng {
     }
 }
 
+/// Any edit at all, sensible or not. With `rippling`, none that leaves a gap in the story.
+fn random_edit(rng: &mut Rng, p: &Project, step: usize, rippling: bool) -> EditCommand {
+    fn pick(rng: &mut Rng, from: Vec<&Id>, missing: &str) -> Id {
+        if from.is_empty() || rng.usize(12) == 0 { missing.into() } else { from[rng.usize(from.len())].clone() }
+    }
+    let clip = |rng: &mut Rng| pick(rng, p.tracks.iter().flat_map(|t| &t.clips).map(|c| &c.id).collect(), "missing_clip");
+    let asset = |rng: &mut Rng| pick(rng, p.assets.iter().map(|a| &a.id).collect(), "missing_asset");
+    let a_track = |rng: &mut Rng| pick(rng, p.tracks.iter().map(|t| &t.id).collect(), "missing_track");
+    let track = |rng: &mut Rng| if rng.usize(3) == 0 { None } else { Some(a_track(rng)) };
+    let max_t = p.duration().max(60) + 30;
+    let kinds = [
+        TransitionKind::Crossfade, TransitionKind::DipToBlack, TransitionKind::Flash, TransitionKind::SlideLeft,
+        TransitionKind::Zoom, TransitionKind::Whip, TransitionKind::Spin, TransitionKind::Glitch, TransitionKind::Circle,
+    ];
+    let transition = |rng: &mut Rng| rng.bool().then(|| Transition { kind: kinds[rng.usize(kinds.len())], frames: rng.i64(0, 40) });
+    match rng.usize(25) {
+        0 | 1 => EditCommand::AddClip {
+            asset: asset(rng),
+            track: track(rng),
+            at: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
+            source_in: f64::from(rng.f32(-0.5, 4.0)),
+            source_out: if rng.bool() { Some(f64::from(rng.f32(0.0, 9.0))) } else { None },
+            fit: None,
+        },
+        2 => EditCommand::AddText {
+            text: if rng.usize(10) == 0 { "".into() } else { format!("Title {step}") },
+            at: rng.i64(-5, max_t),
+            duration: rng.i64(-2, 90),
+            track: track(rng),
+            style: None,
+        },
+        3 => EditCommand::Split { at: rng.i64(-2, max_t), clip: if rng.bool() { Some(clip(rng)) } else { None } },
+        4 => {
+            let clips = (0..=rng.usize(3)).map(|_| clip(rng)).collect();
+            EditCommand::DeleteClips { clips, ripple: rippling || rng.bool() }
+        }
+        5 => {
+            let start = rng.i64(-5, max_t);
+            EditCommand::CutRange { start, end: start + rng.i64(-5, 60) }
+        }
+        6 => {
+            let first = rng.usize(6);
+            EditCommand::CutWords { asset: "vid1".into(), ranges: vec![(first, first + rng.usize(3))] }
+        }
+        7 => EditCommand::RemoveSilences {
+            min_seconds: f64::from(rng.f32(0.05, 1.5)),
+            keep_seconds: f64::from(rng.f32(0.0, 0.3)),
+        },
+        8 => EditCommand::Trim {
+            clip: clip(rng),
+            start: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
+            end: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
+            ripple: rippling || rng.bool(),
+        },
+        9 | 10 => EditCommand::MoveClip { clip: clip(rng), start: rng.i64(-5, max_t), track: track(rng) },
+        11 => EditCommand::SetSpeed { clip: clip(rng), speed: if rng.usize(15) == 0 { f32::NAN } else { rng.f32(0.05, 8.5) } },
+        12 | 13 => EditCommand::UpdateClip {
+            clip: clip(rng),
+            volume: if rng.bool() { Some(rng.f32(-0.5, 4.5)) } else { None },
+            fade_in: if rng.bool() { Some(rng.i64(-2, 40)) } else { None },
+            fade_out: if rng.bool() { Some(rng.i64(-2, 40)) } else { None },
+            transform: None,
+            fit: None,
+            motion: Some(Motion::PunchIn),
+            color: None,
+            text: None,
+            style: None,
+            behind: rng.bool().then(|| rng.usize(4) != 0),
+            duck: if rng.usize(4) == 0 { Some(rng.f32(-1.0, 61.0)) } else { None },
+        },
+        14 => EditCommand::SetTransition { clip: clip(rng), transition: transition(rng) },
+        15 => EditCommand::SetAllTransitions { transition: transition(rng) },
+        16 => EditCommand::AddTrack { kind: [TrackKind::Video, TrackKind::Text, TrackKind::Audio][rng.usize(3)], name: None },
+        17 => EditCommand::RemoveTrack { track: a_track(rng) },
+        18 => EditCommand::UpdateTrack {
+            track: a_track(rng),
+            muted: Some(rng.bool()),
+            hidden: None,
+            locked: Some(rng.usize(6) == 0),
+            name: None,
+        },
+        19 => EditCommand::SetCanvas { width: None, height: None, fps: Some([24, 25, 30, 60, 0][rng.usize(5)]), background: None },
+        20 => EditCommand::DuplicateClip { clip: clip(rng), at: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None } },
+        21 => EditCommand::DetachAudio { clip: clip(rng) },
+        22 => EditCommand::SetEffects {
+            clip: clip(rng),
+            effects: (0..rng.usize(6)).map(|_| Effect { kind: EffectKind::Glow, amount: rng.f32(-0.1, 1.1) }).collect(),
+        },
+        23 if rng.usize(6) == 0 => EditCommand::RemoveAsset { asset: asset(rng) },
+        23 => EditCommand::EditWord { asset: "vid1".into(), index: rng.usize(6), text: ["", "word", " "][rng.usize(3)].into() },
+        _ if rng.bool() => EditCommand::AddComment { at: rng.i64(-5, max_t), text: "here".into() },
+        _ => EditCommand::AddAsset { asset: random_asset(rng) },
+    }
+}
+
+/// One of four files; adding one that is there already changes nothing.
+fn random_asset(rng: &mut Rng) -> Asset {
+    match rng.usize(4) {
+        0 => {
+            let mut a = sample_video("vid1", "a.mp4", 8.0);
+            let words = vec![w("One", 0.5, 0.9), w("two", 1.8, 2.2), w("three", 3.5, 3.9), w("four", 5.2, 5.7), w("five", 6.5, 7.0)];
+            a.transcript = Some(Transcript { locale: "en-US".into(), words });
+            a
+        }
+        1 => sample_video("vid2", "b.mp4", 5.0),
+        2 => sample_image("img1", "i.png"),
+        _ => sample_audio("aud1", "m.mp3", 10.0),
+    }
+}
+
+/// The footage the story shows at a frame: whose, how far in, and how fast.
+fn moment(p: &Project, frame: Frame) -> Option<(Id, f64, f64)> {
+    let clip = p.track("v1")?.clips.iter().find(|c| c.contains(frame))?;
+    match &clip.content {
+        ClipContent::Media { asset, speed, .. } => Some((asset.clone(), p.source_time(clip, frame)?, f64::from(*speed))),
+        ClipContent::Text { .. } => None,
+    }
+}
+
+/// How many times the story shows that moment of that file.
+fn times_shown(p: &Project, asset: &str, second: f64) -> usize {
+    let clips = p.track("v1").unwrap().clips.iter().filter(|c| c.asset_id() == Some(asset));
+    clips.filter(|c| (p.source_time(c, c.start).unwrap()..p.source_time(c, c.end()).unwrap()).contains(&second)).count()
+}
+
 #[test]
-fn property_random_edits_preserve_invariants_and_undo_cleanly() {
-    let mut rng = Rng(0xDEAD_BEEF_CAFE_BABEu64);
-    let mut initial = Project::default();
-    let mut v1 = sample_video("vid1", "a.mp4", 8.0);
-    v1.transcript = Some(Transcript {
-        locale: "en-US".into(),
-        words: vec![
-            w("One", 0.5, 0.9),
-            w("two", 1.8, 2.2),
-            w("three", 3.5, 3.9),
-            w("four", 5.2, 5.7),
-            w("five", 6.5, 7.0),
-        ],
-    });
-    let v2 = sample_video("vid2", "b.mp4", 5.0);
-    let img = sample_image("img1", "i.png");
-    let aud = sample_audio("aud1", "m.mp3", 10.0);
-    for a in [v1, v2, img, aud] {
-        apply(&mut initial, &EditCommand::AddAsset { asset: a }).unwrap();
-    }
-
-    let mut h = History::new(initial.clone());
-    let mut snapshot_at_2300: Option<Project> = None;
-    let mut steps_after_snapshot = 0usize;
-    let mut ok_count = 0usize;
-    let mut err_count = 0usize;
-
-    for step in 0..2500 {
-        let p = h.project();
-        let all_clips: Vec<Id> = p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.clone())).collect();
-        let all_tracks: Vec<Id> = p.tracks.iter().map(|t| t.id.clone()).collect();
-        let all_assets: Vec<Id> = p.assets.iter().map(|a| a.id.clone()).collect();
-        let pick_clip = |r: &mut Rng| -> Id {
-            if all_clips.is_empty() || r.usize(10) == 0 {
-                "missing_clip".into()
-            } else {
-                all_clips[r.usize(all_clips.len())].clone()
-            }
-        };
-        let pick_track = |r: &mut Rng| -> Option<Id> {
-            if all_tracks.is_empty() || r.usize(3) == 0 {
-                None
-            } else {
-                Some(all_tracks[r.usize(all_tracks.len())].clone())
-            }
-        };
-        let pick_asset = |r: &mut Rng| -> Id {
-            if all_assets.is_empty() || r.usize(12) == 0 {
-                "missing_asset".into()
-            } else {
-                all_assets[r.usize(all_assets.len())].clone()
-            }
-        };
-        let max_t = p.duration().max(60) + 30;
-
-        let cmd = match rng.usize(17) {
-            0 => EditCommand::AddClip {
-                asset: pick_asset(&mut rng),
-                track: pick_track(&mut rng),
-                at: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
-                source_in: rng.f32(-0.5, 4.0) as f64,
-                source_out: if rng.bool() { Some(rng.f32(0.0, 9.0) as f64) } else { None },
-                fit: None,
-            },
-            1 => EditCommand::AddText {
-                text: if rng.usize(10) == 0 { "".into() } else { format!("Title {step}") },
-                at: rng.i64(-5, max_t),
-                duration: rng.i64(-2, 90),
-                track: pick_track(&mut rng),
-                style: None,
-            },
-            2 => EditCommand::Split {
-                at: rng.i64(-2, max_t),
-                clip: if rng.bool() { Some(pick_clip(&mut rng)) } else { None },
-            },
-            3 => {
-                let n = rng.usize(3) + 1;
-                let clips: Vec<Id> = (0..n).map(|_| pick_clip(&mut rng)).collect();
-                EditCommand::DeleteClips { clips, ripple: rng.bool() }
-            }
-            4 => {
-                let s = rng.i64(-5, max_t);
-                let e = s + rng.i64(-5, 60);
-                EditCommand::CutRange { start: s, end: e }
-            }
-            5 => {
-                let f = rng.usize(6);
-                let l = f + rng.usize(3);
-                EditCommand::CutWords { asset: "vid1".into(), ranges: vec![(f, l)] }
-            }
-            6 => EditCommand::RemoveSilences {
-                min_seconds: rng.f32(0.05, 1.5) as f64,
-                keep_seconds: rng.f32(0.0, 0.3) as f64,
-            },
-            7 => EditCommand::Trim {
-                clip: pick_clip(&mut rng),
-                start: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
-                end: if rng.bool() { Some(rng.i64(-5, max_t)) } else { None },
-                ripple: rng.bool(),
-            },
-            8 => EditCommand::MoveClip {
-                clip: pick_clip(&mut rng),
-                start: rng.i64(-5, max_t),
-                track: pick_track(&mut rng),
-            },
-            9 => EditCommand::SetSpeed {
-                clip: pick_clip(&mut rng),
-                speed: if rng.usize(15) == 0 { f32::NAN } else { rng.f32(0.05, 8.5) },
-            },
-            10 => EditCommand::UpdateClip {
-                clip: pick_clip(&mut rng),
-                volume: if rng.bool() { Some(rng.f32(-0.5, 4.5)) } else { None },
-                fade_in: if rng.bool() { Some(rng.i64(-2, 40)) } else { None },
-                fade_out: if rng.bool() { Some(rng.i64(-2, 40)) } else { None },
-                transform: None,
-                fit: None,
-                motion: Some(Motion::PunchIn),
-                color: None,
-                text: None,
-                style: None,
-                behind: None,
-                duck: None,
-            },
-            11 => EditCommand::SetTransition {
-                clip: pick_clip(&mut rng),
-                transition: if rng.bool() {
-                    Some(Transition {
-                        kind: match rng.usize(4) {
-                            0 => TransitionKind::Crossfade,
-                            1 => TransitionKind::DipToBlack,
-                            2 => TransitionKind::Flash,
-                            _ => TransitionKind::Zoom,
-                        },
-                        frames: rng.i64(0, 20),
-                    })
-                } else {
-                    None
-                },
-            },
-            12 => EditCommand::SetAllTransitions {
-                transition: if rng.bool() {
-                    Some(Transition { kind: TransitionKind::Crossfade, frames: 6 })
-                } else {
-                    None
-                },
-            },
-            13 => EditCommand::AddTrack {
-                kind: match rng.usize(3) {
-                    0 => TrackKind::Video,
-                    1 => TrackKind::Text,
-                    _ => TrackKind::Audio,
-                },
-                name: None,
-            },
-            14 => {
-                let tid = all_tracks[rng.usize(all_tracks.len())].clone();
-                EditCommand::RemoveTrack { track: tid }
-            }
-            15 => {
-                let tid = all_tracks[rng.usize(all_tracks.len())].clone();
-                EditCommand::UpdateTrack {
-                    track: tid,
-                    muted: Some(rng.bool()),
-                    hidden: None,
-                    locked: Some(rng.usize(6) == 0),
-                    name: None,
+fn random_edits_never_break_a_project_and_undo_cleanly() {
+    let folder = scratch("random");
+    let path = folder.join("reel.genshorts");
+    let (mut ok, mut refused) = (0, 0);
+    for seed in 1..=24u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let rippling = seed % 2 == 0;
+        let mut h = History::new(Project::default());
+        for _ in 0..12 {
+            let asset = random_asset(&mut rng);
+            h.apply("import", &[EditCommand::AddAsset { asset }]).unwrap();
+        }
+        let mut kept: Vec<(usize, Project)> = Vec::new();
+        for step in 0..700 {
+            let command = random_edit(&mut rng, h.project(), step, rippling);
+            let before = (**h.project()).clone();
+            let depth = h.depth();
+            println!("{command:?}");
+            match h.apply("edit", std::slice::from_ref(&command)) {
+                Ok(_) => ok += 1,
+                Err(_) => {
+                    refused += 1;
+                    assert_eq!(**h.project(), before, "refused, but changed something: {command:?}");
                 }
             }
-            _ => {
-                let fps = match rng.usize(4) {
-                    0 => 24,
-                    1 => 30,
-                    2 => 60,
-                    _ => 0,
-                };
-                EditCommand::SetCanvas { width: None, height: None, fps: Some(fps), background: None }
+            if h.depth() > depth && h.depth().is_multiple_of(40) {
+                kept.push((h.depth(), (**h.project()).clone()));
             }
-        };
+            let p = h.project();
+            assert_invariants(p);
+            for t in &p.tracks {
+                assert!(t.clips.iter().all(|c| !c.behind || t.kind != TrackKind::Audio && t.id != "v1"), "{command:?}");
+            }
+            assert!(caption_cues(p).windows(2).all(|c| c[0].end <= c[1].start) && caption_cues(p).iter().all(|c| c.start < c.end));
+            if rippling {
+                assert_v1_gapless(p);
+            }
+            // The file says the same, and there is nothing in it to put right.
+            if step % 10 == 0 {
+                let json = serde_json::to_vec(&**p).unwrap();
+                std::fs::write(&path, &json).unwrap();
+                assert_eq!(Project::load(&path).unwrap(), serde_json::from_slice(&json).unwrap(), "after {command:?}");
+            }
+        }
+        while let Some((depth, then)) = kept.pop() {
+            while h.depth() > depth && h.undo().is_some() {}
+            if h.depth() == depth {
+                assert_eq!(**h.project(), then);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(ok > 6000 && refused > 1000, "{ok} edits worked and {refused} were refused");
+}
 
-        let before = (**h.project()).clone();
-        let rev_before = h.revision();
-        match h.apply(&format!("step {step}"), &[cmd]) {
-            Ok(_) => {
-                ok_count += 1;
-                if step >= 2350 && h.revision() != rev_before {
-                    steps_after_snapshot += 1;
+#[test]
+fn titles_never_lose_their_moment() {
+    let mut followed = 0;
+    for seed in 1..=300u64 {
+        let mut rng = Rng(seed.wrapping_mul(0xD134_2543_DE82_EF95));
+        let mut h = History::new(Project::default());
+        for _ in 0..12 {
+            let asset = random_asset(&mut rng);
+            h.apply("import", &[EditCommand::AddAsset { asset }]).unwrap();
+        }
+        for i in 0..8 {
+            let id = h.project().assets[rng.usize(h.project().assets.len())].id.clone();
+            h.apply("place", &[place(&id, None), title("on it", i * 70 + rng.i64(0, 40), 30)]).unwrap();
+        }
+        for step in 0..40 {
+            let command = random_edit(&mut rng, h.project(), step, true);
+            // These are told where to put a title, or keep it in place while the story is another.
+            let text: Vec<Id> = h.project().tracks.iter().filter(|t| t.kind == TrackKind::Text).flat_map(|t| &t.clips).map(|c| c.id.clone()).collect();
+            let moves_a_title = match &command {
+                EditCommand::MoveClip { clip, .. } | EditCommand::Trim { clip, .. } => text.contains(clip),
+                EditCommand::UpdateTrack { .. } => true,
+                _ => false,
+            };
+            let before = Arc::clone(h.project());
+            if h.apply("edit", std::slice::from_ref(&command)).is_err() || moves_a_title {
+                // Every track follows only while it is unlocked.
+                let open = h.project().tracks.iter().map(|t| EditCommand::UpdateTrack { track: t.id.clone(), muted: None, hidden: None, locked: Some(false), name: None });
+                h.apply("unlock", &open.collect::<Vec<_>>()).unwrap();
+                continue;
+            }
+            let now = h.project();
+            for id in text {
+                let (Some((_, old)), Some((_, new))) = (before.clip(&id), now.clip(&id)) else { continue };
+                let Some((asset, second, speed)) = moment(&before, old.start) else { continue };
+                if let EditCommand::MoveClip { clip, .. } = &command
+                    && let (Some((from, was)), Some((to, is))) = (before.clip(clip), now.clip(clip))
+                    && from.id == "v1"
+                    && to.id != "v1"
+                    && was.contains(old.start)
+                {
+                    // It left the story, and what was over it went along.
+                    assert!((new.start - is.start - (old.start - was.start)).abs() <= 3, "seed {seed}: {command:?}");
+                    continue;
                 }
+                // A picture is the same at every moment, and of two alike there is no telling which.
+                if before.asset(&asset).is_some_and(|a| a.kind == AssetKind::Image) || times_shown(&before, &asset, second) > 1 {
+                    continue;
+                }
+                let near = 3.0 / before.seconds(1).recip().min(now.seconds(1).recip()) * speed;
+                let still = moment(now, new.start).is_some_and(|(a, s, faster)| a == asset && (s - second).abs() <= near.max(near / speed * faster));
+                followed += usize::from(still && old.start != new.start);
+                assert!(
+                    still || times_shown(now, &asset, second) == 0,
+                    "seed {seed}: {command:?} took a title from {asset} {second:.2} s (frame {}) to {:?} (frame {})",
+                    old.start,
+                    moment(now, new.start),
+                    new.start
+                );
             }
-            Err(_) => {
-                err_count += 1;
-                // Failed command must leave project untouched.
-                assert_eq!(**h.project(), before);
-                assert_eq!(h.revision(), rev_before);
-            }
-        }
-        assert_invariants(h.project());
-        if step == 2349 {
-            snapshot_at_2300 = Some((**h.project()).clone());
         }
     }
-    assert!(ok_count > 500, "too few valid random edits succeeded: {ok_count}");
-    assert!(err_count > 50, "expected some invalid edits to be rejected: {err_count}");
-
-    // Undo back to snapshot (well within 200-step undo limit).
-    let target = snapshot_at_2300.unwrap();
-    assert!(steps_after_snapshot <= 200);
-    for _ in 0..steps_after_snapshot {
-        assert!(h.undo().is_some());
-    }
-    assert_eq!(**h.project(), target);
-
-    // Fresh short run verifying undo all the way back to initial empty project.
-    let mut h2 = History::new(initial.clone());
-    let mut applied = 0usize;
-    for i in 0..60 {
-        let rev = h2.revision();
-        if h2
-            .apply(
-                &format!("u{i}"),
-                &[EditCommand::AddClip {
-                    asset: "vid1".into(),
-                    track: None,
-                    at: None,
-                    source_in: 0.0,
-                    source_out: Some(1.0),
-                    fit: None,
-                }],
-            )
-            .is_ok()
-            && h2.revision() != rev
-        {
-            applied += 1;
-        }
-    }
-    for _ in 0..applied {
-        assert!(h2.undo().is_some());
-    }
-    assert_eq!(**h2.project(), initial);
-    assert!(h2.undo().is_none());
+    assert!(followed > 500, "only {followed} titles had to follow");
 }
 
 #[test]
@@ -1248,4 +1258,370 @@ fn words_go_behind_people_and_music_ducks_only_where_it_makes_sense() {
     let text = serde_json::to_string(&**h.project()).unwrap();
     assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), **h.project());
     assert_eq!(text.matches("\"duck\"").count(), 1);
+}
+
+/// Puts an asset on v1, or wherever it belongs, at `at` or the end.
+fn place(asset: &str, at: Option<Frame>) -> EditCommand {
+    EditCommand::AddClip { asset: asset.into(), track: None, at, source_in: 0.0, source_out: None, fit: None }
+}
+
+fn title(text: &str, at: Frame, duration: Frame) -> EditCommand {
+    EditCommand::AddText { text: text.into(), at, duration, track: None, style: None }
+}
+
+/// Where each title and overlay is: its text or asset, start and end.
+fn laid_over(p: &Project) -> Vec<(String, Frame, Frame)> {
+    let clips = p.tracks.iter().filter(|t| t.id != "v1" && t.kind != TrackKind::Audio).flat_map(|t| &t.clips);
+    let mut all: Vec<_> = clips
+        .map(|c| match &c.content {
+            ClipContent::Text { text, .. } => (text.clone(), c.start, c.end()),
+            ClipContent::Media { asset, .. } => (asset.clone(), c.start, c.end()),
+        })
+        .collect();
+    all.sort_by_key(|c| c.1);
+    all
+}
+
+/// Three clips of 3 s, 2 s and 4 s on v1 (frames 0..90, 90..150 and 150..270), a title over the
+/// middle of each, and one after the end.
+fn story() -> (History, Vec<Id>) {
+    let mut h = History::new(Project::default());
+    let assets = [("a", 3.0), ("b", 2.0), ("c", 4.0), ("new", 1.0)];
+    for (id, seconds) in assets {
+        h.apply("import", &[EditCommand::AddAsset { asset: sample_video(id, &format!("{id}.mp4"), seconds) }]).unwrap();
+    }
+    let ids = ["a", "b", "c"].map(|a| h.apply("place", &[place(a, None)]).unwrap()[0].created[0].clone());
+    h.apply("titles", &[title("on a", 30, 30), title("on b", 100, 40), title("on c", 180, 60), title("end", 280, 30)]).unwrap();
+    (h, ids.to_vec())
+}
+
+fn at(name: &str, start: Frame, end: Frame) -> (String, Frame, Frame) {
+    (name.into(), start, end)
+}
+
+#[test]
+fn titles_stay_on_their_moments_when_the_story_gets_longer() {
+    let (mut h, _) = story();
+    // Between a and b.
+    h.apply("insert", &[place("new", Some(90))]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on a", 30, 60), at("on b", 130, 170), at("on c", 210, 270), at("end", 310, 340)]);
+    assert_v1_gapless(h.project());
+    // At the end nothing has to make way.
+    h.undo();
+    h.apply("append", &[place("new", None)]).unwrap();
+    assert_eq!(laid_over(h.project())[3], at("end", 280, 310));
+    // A copy makes the rest wait too.
+    let (mut h, ids) = story();
+    h.apply("copy", &[EditCommand::DuplicateClip { clip: ids[0].clone(), at: None }]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on a", 30, 60), at("on b", 190, 230), at("on c", 270, 330), at("end", 370, 400)]);
+}
+
+#[test]
+fn titles_stay_on_their_moments_when_a_clip_changes_speed() {
+    let (mut h, ids) = story();
+    h.apply("overlay", &[EditCommand::AddClip {
+        asset: "new".into(),
+        track: Some("v2".into()),
+        at: Some(110),
+        source_in: 0.0,
+        source_out: Some(0.5),
+        fit: None,
+    }])
+    .unwrap();
+    // b is over in half the time: what was over its middle still is.
+    h.apply("faster", &[EditCommand::SetSpeed { clip: ids[1].clone(), speed: 2.0 }]).unwrap();
+    assert_eq!(
+        laid_over(h.project()),
+        [at("on a", 30, 60), at("on b", 95, 115), at("new", 100, 108), at("on c", 150, 210), at("end", 250, 280)]
+    );
+    // And twice as slow as at first. An overlay can't outlast its file, which is a second long.
+    h.undo();
+    h.apply("slower", &[EditCommand::SetSpeed { clip: ids[1].clone(), speed: 0.5 }]).unwrap();
+    assert_eq!(
+        laid_over(h.project()),
+        [at("on a", 30, 60), at("on b", 110, 190), at("new", 130, 160), at("on c", 240, 300), at("end", 340, 370)]
+    );
+    assert_invariants(h.project());
+}
+
+#[test]
+fn titles_go_along_when_clips_change_places() {
+    // c first: c 0..120, a 120..210, b 210..270.
+    let (mut h, ids) = story();
+    let to = |clip: &Id, start, track: Option<&str>| EditCommand::MoveClip { clip: clip.clone(), start, track: track.map(Into::into) };
+    h.apply("first", &[to(&ids[2], 0, None)]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on c", 30, 90), at("on a", 150, 180), at("on b", 220, 260), at("end", 280, 310)]);
+    assert_v1_gapless(h.project());
+
+    // b becomes an overlay over a, and the story closes up behind it.
+    let (mut h, ids) = story();
+    h.apply("lift", &[to(&ids[1], 10, Some("v2"))]).unwrap();
+    assert_eq!(
+        laid_over(h.project()),
+        [at("b", 10, 70), at("on b", 20, 30), at("on a", 30, 60), at("on c", 120, 180), at("end", 220, 250)]
+    );
+    // And back into the story, before a. It may not stay behind the person it is now.
+    let change = change(&ids[1], Some(true), None);
+    h.apply("back", &[change, to(&ids[1], 0, Some("v1"))]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on b", 80, 90), at("on a", 90, 120), at("on c", 180, 240), at("end", 280, 310)]);
+    assert!(!h.project().clip(&ids[1]).unwrap().1.behind);
+    assert_invariants(h.project());
+}
+
+#[test]
+fn trimming_both_ends_keeps_titles_on_their_moments() {
+    let (mut h, ids) = story();
+    // b was longer before: trimmed to 100..140 it runs from 90 to 130.
+    let trim = |start, end| EditCommand::Trim { clip: ids[1].clone(), start: Some(start), end: Some(end), ripple: true };
+    h.apply("shorter", &[trim(100, 140)]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on a", 30, 60), at("on b", 90, 130), at("on c", 160, 220), at("end", 260, 290)]);
+    // Both ends back out again in one go: everything returns to where it was.
+    h.apply("longer", &[trim(80, 140)]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on a", 30, 60), at("on b", 100, 140), at("on c", 180, 240), at("end", 280, 310)]);
+    // A head further out and a tail further in, at once.
+    h.apply("shorter", &[trim(100, 140)]).unwrap();
+    h.apply("mixed", &[trim(80, 120)]).unwrap();
+    assert_eq!(laid_over(h.project())[2], at("on c", 160, 220));
+    assert_v1_gapless(h.project());
+}
+
+#[test]
+fn deleting_closes_the_story_and_nothing_else() {
+    let (mut h, ids) = story();
+    let first_title = h.project().track("t1").unwrap().clips[0].id.clone();
+    h.apply("title", &[EditCommand::DeleteClips { clips: vec![first_title], ripple: true }]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("on b", 100, 140), at("on c", 180, 240), at("end", 280, 310)]);
+
+    // The file of b goes: like deleting b, with what is over it.
+    h.apply("crossfade", &[EditCommand::SetTransition {
+        clip: ids[2].clone(),
+        transition: Some(Transition { kind: TransitionKind::Crossfade, frames: 10 }),
+    }])
+    .unwrap();
+    h.apply("file", &[EditCommand::RemoveAsset { asset: "b".into() }]).unwrap();
+    assert_v1_gapless(h.project());
+    assert_eq!(laid_over(h.project()), [at("on c", 120, 180), at("end", 220, 250)]);
+    assert!(h.project().clip(&ids[2]).unwrap().1.transition.is_some(), "c comes right after a now");
+}
+
+#[test]
+fn a_cut_shortens_titles_and_pictures_without_breaking_them() {
+    let (mut h, _) = story();
+    h.apply("photo", &[
+        EditCommand::AddAsset { asset: sample_image("pic", "pic.png") },
+        EditCommand::AddClip { asset: "pic".into(), track: Some("v2".into()), at: Some(20), source_in: 0.0, source_out: Some(2.0), fit: None },
+        EditCommand::AddClip { asset: "new".into(), track: Some("v2".into()), at: Some(200), source_in: 0.0, source_out: None, fit: None },
+    ])
+    .unwrap();
+    // Inside the photo and the first title, and inside the overlaid video.
+    h.apply("cut", &[EditCommand::CutRange { start: 40, end: 50 }, EditCommand::CutRange { start: 200, end: 205 }]).unwrap();
+    assert_eq!(
+        laid_over(h.project()),
+        [
+            at("pic", 20, 70),
+            at("on a", 30, 50),
+            at("on b", 90, 130),
+            at("on c", 170, 225),
+            at("new", 190, 200),
+            at("new", 200, 215),
+            at("end", 265, 295)
+        ],
+        "only the video is in two pieces"
+    );
+}
+
+#[test]
+fn another_frame_rate_keeps_clips_together_and_comments_in_place() {
+    let mut h = History::new(Project::default());
+    h.apply("import", &[EditCommand::AddAsset { asset: sample_video("a", "a.mp4", 60.0) }]).unwrap();
+    // Awkward lengths, so that rounding each on its own would leave gaps.
+    for i in 0..20 {
+        let from = f64::from(i) * 1.1;
+        h.apply("place", &[EditCommand::AddClip {
+            asset: "a".into(),
+            track: None,
+            at: None,
+            source_in: from,
+            source_out: Some(from + 0.37 + f64::from(i % 5) * 0.09),
+            fit: None,
+        }])
+        .unwrap();
+    }
+    // Up to the very end of the file, where there is no frame to spare.
+    h.apply("last", &[EditCommand::AddClip { asset: "a".into(), track: None, at: Some(40), source_in: 59.51, source_out: None, fit: None }]).unwrap();
+    h.apply("fades", &[EditCommand::SetAllTransitions { transition: Some(Transition { kind: TransitionKind::Crossfade, frames: 6 }) }]).unwrap();
+    h.apply("note", &[EditCommand::AddComment { at: 150, text: "here".into() }]).unwrap();
+    for fps in [24, 60, 25, 30, 50] {
+        let seconds = h.project().seconds(h.project().comments[0].at);
+        h.apply("fps", &[EditCommand::SetCanvas { width: None, height: None, fps: Some(fps), background: None }]).unwrap();
+        assert_v1_gapless(h.project());
+        let clips = &h.project().track("v1").unwrap().clips;
+        assert!(clips.iter().skip(1).all(|c| c.transition.is_some()), "{fps} fps lost a crossfade");
+        let now = h.project().seconds(h.project().comments[0].at);
+        assert!((now - seconds).abs() < 0.05, "{fps}: the comment went from {seconds} to {now}");
+        assert_invariants(h.project());
+    }
+}
+
+/// One clip of someone saying `words`.
+fn talk(words: Vec<Word>, seconds: f64) -> (History, Id) {
+    let mut h = History::new(Project::default());
+    let mut asset = sample_video("talk", "talk.mp4", seconds);
+    asset.transcript = Some(Transcript { locale: "en-US".into(), words });
+    h.apply("import", &[EditCommand::AddAsset { asset }]).unwrap();
+    let id = h.apply("place", &[place("talk", None)]).unwrap()[0].created[0].clone();
+    (h, id)
+}
+
+#[test]
+fn a_word_hidden_from_captions_is_still_speech() {
+    let (mut h, _) = talk(vec![w("So", 0.2, 0.5), w("um", 1.2, 1.8), w("yes", 2.4, 2.8)], 3.0);
+    let loud = speech_curve(h.project());
+    h.apply("hide", &[EditCommand::EditWord { asset: "talk".into(), index: 1, text: String::new() }]).unwrap();
+    assert_eq!(timeline_words(h.project()).len(), 2);
+    assert_eq!(speech_curve(h.project()), loud, "music stays down while it is said");
+    h.apply("pauses", &[EditCommand::RemoveSilences { min_seconds: 0.5, keep_seconds: 0.1 }]).unwrap();
+    let kept: f64 = h.project().track("v1").unwrap().clips.iter().map(|c| h.project().seconds(c.duration)).sum();
+    assert!(kept > 1.7, "cut a spoken word: only {kept} s left");
+}
+
+#[test]
+fn what_is_heard_twice_is_captioned_once() {
+    let (mut h, id) = talk(vec![w("Hello", 0.2, 0.6), w("world", 0.7, 1.1)], 2.0);
+    let shown = |h: &History| timeline_words(h.project()).iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    h.apply("sound apart", &[EditCommand::DetachAudio { clip: id.clone() }]).unwrap();
+    assert_eq!(shown(&h), ["Hello", "world"], "from the sound, not from the silent picture");
+    h.apply("both heard", &[change(&id, None, None), EditCommand::UpdateClip {
+        clip: id.clone(),
+        volume: Some(1.0),
+        fade_in: None,
+        fade_out: None,
+        transform: None,
+        fit: None,
+        motion: None,
+        color: None,
+        text: None,
+        style: None,
+        behind: None,
+        duck: None,
+    }])
+    .unwrap();
+    assert_eq!(shown(&h), ["Hello", "world"]);
+    // Said again later is another matter.
+    h.apply("again", &[EditCommand::DuplicateClip { clip: id, at: None }]).unwrap();
+    assert_eq!(shown(&h), ["Hello", "world", "Hello", "world"]);
+}
+
+#[test]
+fn every_caption_gets_time_on_screen() {
+    // Two words in the same thirtieth of a second, the first of them the end of a sentence.
+    let (h, _) = talk(vec![w("Go.", 0.500, 0.505), w("Now", 0.506, 0.9), w("then.", 1.0, 1.3)], 2.0);
+    let cues = caption_cues(h.project());
+    assert!(cues.iter().all(|c| c.end > c.start), "{cues:?}");
+    assert_eq!(cues.iter().map(|c| c.words.len()).sum::<usize>(), 3);
+}
+
+#[test]
+fn a_picture_can_begin_earlier() {
+    let mut h = History::new(Project::default());
+    h.apply("import", &[EditCommand::AddAsset { asset: sample_image("pic", "pic.png") }]).unwrap();
+    let add = EditCommand::AddClip { asset: "pic".into(), track: Some("v2".into()), at: Some(60), source_in: 0.0, source_out: Some(1.0), fit: None };
+    let id = h.apply("place", &[add]).unwrap()[0].created[0].clone();
+    h.apply("earlier", &[EditCommand::Trim { clip: id, start: Some(20), end: None, ripple: false }]).unwrap();
+    assert_eq!(laid_over(h.project()), [at("pic", 20, 90)]);
+}
+
+#[test]
+fn new_things_find_an_unlocked_track() {
+    let mut h = History::new(Project::default());
+    h.apply("import", &[EditCommand::AddAsset { asset: sample_audio("song", "song.mp3", 5.0) }]).unwrap();
+    let lock = |track: &str| EditCommand::UpdateTrack { track: track.into(), muted: None, hidden: None, locked: Some(true), name: None };
+    h.apply("lock", &[lock("t1"), lock("a1")]).unwrap();
+    h.apply("add", &[title("Hi", 0, 30), place("song", Some(0))]).unwrap();
+    assert!(h.project().track("t1").unwrap().clips.is_empty() && h.project().track("a1").unwrap().clips.is_empty());
+    assert_eq!(h.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 2);
+    // A length rounded on its way here is no mistake; one that is far off is.
+    let until = |out| EditCommand::AddClip { asset: "song".into(), track: None, at: None, source_in: 1.0, source_out: Some(out), fit: None };
+    h.apply("rounded", &[until(5.04)]).unwrap();
+    assert!(h.apply("too long", &[until(7.0)]).is_err());
+}
+
+#[test]
+fn a_turn_can_be_undone_however_many_steps_came_before() {
+    let mut h = History::new(Project::default());
+    for i in 0..250 {
+        h.apply("rename", &[EditCommand::Rename { name: format!("Reel {i}") }]).unwrap();
+    }
+    let before = h.depth();
+    for i in 0..3 {
+        h.apply("turn", &[EditCommand::Rename { name: format!("Turn {i}") }]).unwrap();
+    }
+    assert_eq!(h.depth() - before, 3);
+    for _ in 0..3 {
+        h.undo();
+    }
+    assert_eq!((h.project().name.as_str(), h.depth()), ("Reel 249", before));
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("genshorts-core-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn saving_twice_at_once_never_breaks_the_file() {
+    let folder = scratch("saves");
+    let path = folder.join("reel.genshorts");
+    std::thread::scope(|s| {
+        for n in 0..8usize {
+            let path = &path;
+            s.spawn(move || {
+                // Of different lengths: a mix of two would not be a project.
+                let p = Project { name: "x".repeat(1 + n * 4000), ..Project::default() };
+                for _ in 0..10 {
+                    p.save(path).unwrap();
+                }
+            });
+        }
+        for _ in 0..50 {
+            if path.exists() {
+                Project::load(&path).unwrap();
+            }
+        }
+    });
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "leftovers beside the project");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_damaged_file_opens_as_a_sound_project() {
+    let folder = scratch("damaged");
+    let path = folder.join("reel.genshorts");
+    let open = |json: serde_json::Value| {
+        std::fs::write(&path, json.to_string()).unwrap();
+        let p = Project::load(&path).unwrap();
+        assert_invariants(&p);
+        assert_eq!(caption_cues(&p).len(), 0);
+        p
+    };
+    let clip = |id: &str, start: i64, duration: i64, asset: &str| json!({
+        "id": id, "start": start, "duration": duration, "volume": 1e39,
+        "content": { "type": "media", "asset": asset, "source_in": 0.0, "speed": 0.0 },
+        "fade_in": 900, "transition": { "kind": "crossfade", "frames": -4 },
+    });
+    let mut asset = serde_json::to_value(sample_video("m1", "a.mp4", 10.0)).unwrap();
+    asset["transcript"] = json!({ "locale": "en", "words": [] });
+    let p = open(json!({
+        "canvas": { "width": 1, "height": 90000, "fps": 0, "background": "#000000" },
+        "assets": [asset],
+        "tracks": [
+            { "id": "v1", "name": "Video", "kind": "video", "clips": [clip("c1", 50, 60, "m1"), clip("c1", -20, 60, "m1"), clip("c2", 80, 9000, "m1"), clip("c3", 0, 10, "gone")] },
+        ],
+    }));
+    let v1 = p.track("v1").unwrap();
+    assert_eq!(v1.clips.iter().map(|c| (c.start, c.duration)).collect::<Vec<_>>(), [(0, 60), (60, 60), (120, 300)]);
+    open(json!({ "tracks": [] }));
+    open(json!({}));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

@@ -2,7 +2,9 @@
 //! source files are seconds.
 use crate::style::{ColorAdjust, StylePack, TextStyle};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub type Frame = i64;
 pub type Id = String;
@@ -515,15 +517,25 @@ impl Project {
         self.comments.iter().filter(|c| !c.done)
     }
 
+    /// Reads a project and puts right what a damaged or hand-written file has wrong.
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        let mut project = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::edit::repair(&mut project);
+        Ok(project)
     }
 
-    /// Writes atomically: a crash never leaves half a project behind.
+    /// Writes atomically: a crash never leaves half a project behind, nor do two saves at once.
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        static SAVES: AtomicU64 = AtomicU64::new(0);
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("genshorts.tmp");
-        std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+        let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), SAVES.fetch_add(1, Ordering::Relaxed)));
+        let written = std::fs::File::create(&tmp)
+            .and_then(|mut file| file.write_all(&json).and_then(|()| file.sync_all()))
+            .and_then(|()| std::fs::rename(&tmp, path));
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })
     }
 }

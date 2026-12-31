@@ -1,6 +1,7 @@
 //! Captions: transcript words mapped through the timeline into on-screen cues.
 use crate::model::{ClipContent, Frame, Id, Project, TrackKind};
 use serde::Serialize;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CaptionWord {
@@ -21,10 +22,18 @@ pub struct CaptionCue {
     pub words: Vec<CaptionWord>,
 }
 
-/// Every spoken word audible on the timeline, in timeline order: walks unmuted video tracks' and
-/// audio tracks' media clips whose asset has a transcript, maps source times through
-/// `source_in`/`speed`, keeps a word when its midpoint is inside the clip, clamps to clip edges.
+/// Every spoken word audible on the timeline and not hidden from captions, in timeline order:
+/// walks unmuted video tracks' and audio tracks' media clips whose asset has a transcript, maps
+/// source times through `source_in`/`speed`, keeps a word when its midpoint is inside the clip,
+/// clamps to clip edges. A word heard from two clips at once is there once.
 pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
+    let mut words = said(project);
+    words.retain(|w| !w.text.trim().is_empty());
+    words
+}
+
+/// The same with the words hidden from captions.
+fn said(project: &Project) -> Vec<CaptionWord> {
     let fps = f64::from(project.canvas.fps);
     if fps <= 0.0 {
         return Vec::new();
@@ -38,6 +47,9 @@ pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
             let ClipContent::Media { asset: asset_id, source_in, speed, .. } = &clip.content else {
                 continue;
             };
+            if clip.volume <= 0.0 {
+                continue;
+            }
             let speed_f64 = f64::from(*speed);
             if !speed_f64.is_finite() || speed_f64 <= 0.0 || !source_in.is_finite() {
                 continue;
@@ -53,7 +65,7 @@ pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
             let src_end = src_start + (clip.duration as f64 / fps) * speed_f64;
 
             for (index, word) in transcript.words.iter().enumerate() {
-                if word.text.trim().is_empty() || !word.start.is_finite() || !word.end.is_finite() {
+                if !word.start.is_finite() || !word.end.is_finite() {
                     continue;
                 }
                 let mid = 0.5 * (word.start + word.end);
@@ -90,6 +102,13 @@ pub fn timeline_words(project: &Project) -> Vec<CaptionWord> {
             .then_with(|| a.index.cmp(&b.index))
             .then_with(|| a.clip.cmp(&b.clip))
     });
+    let mut heard: HashMap<(Id, usize), Frame> = HashMap::new();
+    out.retain(|w| {
+        let until = heard.entry((w.asset.clone(), w.index)).or_insert(Frame::MIN);
+        let again = w.start < *until;
+        *until = (*until).max(w.end);
+        !again
+    });
     out
 }
 
@@ -102,7 +121,7 @@ pub fn speech_curve(project: &Project) -> Vec<(f64, f64)> {
     const FALL: f64 = 0.35;
     let fps = f64::from(project.canvas.fps.max(1));
     let mut spans: Vec<(f64, f64)> = Vec::new();
-    for word in timeline_words(project) {
+    for word in said(project) {
         if project.clip(&word.clip).is_some_and(|(_, c)| c.duck > 0.0) {
             continue;
         }
@@ -151,13 +170,14 @@ pub fn caption_cues(project: &Project) -> Vec<CaptionCue> {
     let mut current: Vec<CaptionWord> = Vec::new();
 
     for word in words {
-        if let Some(prev) = current.last() {
+        if let (Some(first), Some(prev)) = (current.first(), current.last()) {
             let pause = project.seconds(word.start - prev.end);
             let should_break = current.len() >= max_words
                 || pause > 0.6
                 || ends_sentence(&prev.text)
                 || word.asset != prev.asset;
-            if should_break {
+            // Words that start together stay together, or the first cue would get no time at all.
+            if should_break && word.start > first.start {
                 groups.push(std::mem::take(&mut current));
             }
         }

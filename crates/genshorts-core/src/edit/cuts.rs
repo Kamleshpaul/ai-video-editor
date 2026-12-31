@@ -80,8 +80,8 @@ pub(crate) struct CutStats {
 
 /// Cuts normalized `[start, end)` ranges from the given non-audio track indices, leaving audio
 /// tracks untouched and closing every gap. Preserves clip IDs on the first kept piece, assigns
-/// fresh IDs to additional pieces created by internal cuts, drops clips fully inside a cut, and
-/// cleans up dangling transitions.
+/// fresh IDs to additional pieces of videos cut in the middle, drops clips fully inside a cut,
+/// and cleans up dangling transitions.
 pub(crate) fn cut_timeline_ranges(
     project: &mut Project,
     raw_ranges: &[(Frame, Frame)],
@@ -97,6 +97,9 @@ pub(crate) fn cut_timeline_ranges(
         ..CutStats::default()
     };
 
+    let pictures: Vec<Id> =
+        project.assets.iter().filter(|a| a.kind == AssetKind::Image).map(|a| a.id.clone()).collect();
+
     for &ti in track_indices {
         let orig_clips = std::mem::take(&mut project.tracks[ti].clips);
         let mut new_clips = Vec::with_capacity(orig_clips.len());
@@ -108,8 +111,16 @@ pub(crate) fn cut_timeline_ranges(
                 stats.removed_clips += 1;
                 continue;
             }
-            for (piece_idx, (ks, ke)) in kept.iter().copied().enumerate() {
-                let dur = ke - ks;
+            // A title or a picture is the same all along: a cut in the middle makes it shorter. In
+            // pieces, it would come in anew at every cut.
+            let whole = orig.asset_id().is_none_or(|a| pictures.iter().any(|p| p == a));
+            let pieces: Vec<(Frame, Frame, Frame)> = if whole {
+                let left = kept.iter().map(|(s, e)| e - s).sum();
+                vec![(kept[0].0, kept[kept.len() - 1].1, left)]
+            } else {
+                kept.iter().map(|&(s, e)| (s, e, e - s)).collect()
+            };
+            for (piece_idx, (ks, ke, dur)) in pieces.into_iter().enumerate() {
                 let shift = cut_len_before(&cuts, ks);
                 let new_start = ks - shift;
                 let id = if piece_idx == 0 {
@@ -417,9 +428,7 @@ pub(crate) fn apply_remove_silences(
             .words
             .iter()
             .filter(|w| {
-                if w.text.trim().is_empty() {
-                    return false;
-                }
+                // A word hidden from captions is still said.
                 let mid = 0.5 * (w.start + w.end);
                 mid >= src_in && mid < src_out
             })
