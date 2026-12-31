@@ -2,7 +2,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const APP: &str = "AI Video Editor";
+const APP: &str = "Genshorts";
+/// What the app was called up to version 0.2. Its folders are still looked in.
+pub const OLD_APP: &str = "AI Video Editor";
 
 /// "Mac" or "PC".
 pub const COMPUTER: &str = if cfg!(windows) { "PC" } else { "Mac" };
@@ -24,11 +26,33 @@ pub fn videos_dir() -> PathBuf {
     home().unwrap_or_else(|| PathBuf::from(".")).join(if cfg!(windows) { "Videos" } else { "Movies" })
 }
 
-/// Settings and working files: `~/Library/Application Support/AI Video Editor`, or
-/// `AppData\Roaming\AI Video Editor`.
+/// Settings and working files: `~/Library/Application Support/Genshorts`, or
+/// `AppData\Roaming\Genshorts`.
 pub fn support_dir() -> PathBuf {
+    // Tests leave the person's own settings, recent projects and conversations alone.
+    if cfg!(test) {
+        return std::env::temp_dir().join("genshorts-app-tests");
+    }
     let base = if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from) } else { home().map(|h| h.join("Library").join("Application Support")) };
-    base.unwrap_or_else(|| PathBuf::from(".")).join(APP)
+    let base = base.unwrap_or_else(|| PathBuf::from("."));
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| bring_over(&base.join(OLD_APP), &base.join(APP)));
+    base.join(APP)
+}
+
+/// Copies settings, recent projects and conversations kept under the app's old name, the first
+/// time it runs under the new one. The old ones stay as they are.
+fn bring_over(old: &Path, new: &Path) {
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new.join("chats"));
+    for name in ["settings.json", "recent.json"] {
+        let _ = std::fs::copy(old.join(name), new.join(name));
+    }
+    for chat in std::fs::read_dir(old.join("chats")).into_iter().flatten().flatten() {
+        let _ = std::fs::copy(chat.path(), new.join("chats").join(chat.file_name()));
+    }
 }
 
 /// "~/Movies" rather than the whole way from the root.
@@ -64,17 +88,17 @@ fn succeeds(cmd: &mut Command) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
-/// Runs PowerShell with the path in `$env:AIVIDEO_FILE`, where nothing in it can be taken for code.
+/// Runs PowerShell with the path in `$env:GENSHORTS_FILE`, where nothing in it can be taken for code.
 #[cfg(windows)]
 fn powershell(script: &str, path: &Path) -> bool {
-    succeeds(command("powershell").args(["-NoProfile", "-NonInteractive", "-Sta", "-Command", script]).env("AIVIDEO_FILE", path))
+    succeeds(command("powershell").args(["-NoProfile", "-NonInteractive", "-Sta", "-Command", script]).env("GENSHORTS_FILE", path))
 }
 
 /// *Blocking.* Moves a file where the person can still get it back.
 #[cfg(windows)]
 pub fn trash(path: &Path) -> bool {
     let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; \
-        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:AIVIDEO_FILE, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:GENSHORTS_FILE, 'OnlyErrorDialogs', 'SendToRecycleBin')";
     powershell(script, path)
 }
 
@@ -88,7 +112,7 @@ pub fn trash(path: &Path) -> bool {
 /// *Blocking.* Puts the file itself on the clipboard, to paste into a chat or a folder.
 #[cfg(windows)]
 pub fn copy_file(path: &Path) -> bool {
-    powershell("$ErrorActionPreference='Stop'; Set-Clipboard -LiteralPath $env:AIVIDEO_FILE", path)
+    powershell("$ErrorActionPreference='Stop'; Set-Clipboard -LiteralPath $env:GENSHORTS_FILE", path)
 }
 
 /// *Blocking.* Puts the file itself on the clipboard, to paste into a chat or a folder.
@@ -111,7 +135,7 @@ pub fn sign_in(program: &Path, args: &[&str]) -> bool {
     if cfg!(windows) { succeeds(command("cmd").args(["/C", "start", ""]).arg(&script)) } else { succeeds(command("open").arg(&script)) }
 }
 
-const DONE: &str = "Done? Go back to AI Video Editor and press Check again.";
+const DONE: &str = "Done? Go back to Genshorts and press Check again.";
 
 fn shell_sign_in(program: &Path, args: &[&str]) -> String {
     let quoted = program.to_string_lossy().replace('\'', "'\\''");
@@ -134,6 +158,24 @@ mod tests {
         assert!(script.contains("'/a b/it'\\''s' auth login"), "{script}");
         let script = batch_sign_in(Path::new("C:\\100% me\\claude.cmd"), &["auth", "login"]);
         assert!(script.contains("call \"C:\\100%% me\\claude.cmd\" auth login\r\n"), "{script}");
+    }
+
+    #[test]
+    fn what_was_kept_under_the_old_name_is_copied_once() {
+        let dir = std::env::temp_dir().join(format!("genshorts-bring-over-{}", std::process::id()));
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        std::fs::create_dir_all(old.join("chats")).unwrap();
+        std::fs::write(old.join("settings.json"), "first").unwrap();
+        std::fs::write(old.join("chats/a.json"), "hello").unwrap();
+        bring_over(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(new.join("chats/a.json")).unwrap(), "hello");
+        // Later changes under the new name are kept.
+        std::fs::write(new.join("settings.json"), "second").unwrap();
+        bring_over(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "second");
+        assert!(old.join("settings.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

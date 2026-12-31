@@ -1,14 +1,14 @@
 //! The AI's questions, above the message box.
 
 use crate::state::AppState;
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{Color, El, ScrollSpec, TextStyle, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 /// Longer lists scroll, so the conversation stays in sight.
 const TALLEST: f32 = 300.0;
 
-pub fn card(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
+pub fn card(s: &AppState, k: &Kit, t: GenshortsTokens) -> Option<El> {
     if s.questions.is_empty() {
         return None;
     }

@@ -38,16 +38,16 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo run --release -p ai-video-editor -- bundle --out dist
+        run: cargo run --release -p genshorts -- bundle --out dist
       - name: Check and zip
         run: |
-          app="dist/AI Video Editor.app"
+          app="dist/Genshorts.app"
           codesign --verify --deep --strict "$app"
           built="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
           test "$built" = "${VERSION%%-*}"
           cd dist
-          zip="AI-Video-Editor-$VERSION-mac-arm64.zip"
-          ditto -c -k --keepParent "AI Video Editor.app" "$zip"
+          zip="Genshorts-$VERSION-mac-arm64.zip"
+          ditto -c -k --keepParent "Genshorts.app" "$zip"
           shasum -a 256 "$zip" > "$zip.sha256"
       - name: Attach to the release
         env:
@@ -84,7 +84,7 @@ jobs:
         env:
           # Nothing else to install: the C runtime is inside the program.
           RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --release -p ai-video-editor
+        run: cargo build --release -p genshorts
       - name: Add Windows' media features, which its server edition leaves out
         shell: pwsh
         run: Install-WindowsFeature Server-Media-Foundation
@@ -92,22 +92,22 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          app=target/release/ai-video-editor.exe
-          "$app" new check.aivideo assets/icon.png | cat
-          "$app" export check.aivideo -o check.mp4 --size 360 | cat
+          app=target/release/genshorts.exe
+          "$app" new check.genshorts assets/icon.png | cat
+          "$app" export check.genshorts -o check.mp4 --size 360 | cat
           "$app" probe check.mp4 | tee probe.txt
           grep -q '"width": *360' probe.txt
-          "$app" new again.aivideo check.mp4 | cat
-          "$app" frame again.aivideo --at 1 -o frame.png | cat
+          "$app" new again.genshorts check.mp4 | cat
+          "$app" frame again.genshorts --at 1 -o frame.png | cat
           test -s frame.png
       - name: Zip
         run: |
-          mkdir -p "dist/AI Video Editor"
-          cp target/release/ai-video-editor.exe "dist/AI Video Editor/AI Video Editor.exe"
-          cp LICENSE THIRD_PARTY_NOTICES.md "dist/AI Video Editor/"
+          mkdir -p "dist/Genshorts"
+          cp target/release/genshorts.exe "dist/Genshorts/Genshorts.exe"
+          cp LICENSE THIRD_PARTY_NOTICES.md "dist/Genshorts/"
           cd dist
-          zip="AI-Video-Editor-$VERSION-windows-x64.zip"
-          7z a -tzip "$zip" "AI Video Editor"
+          zip="Genshorts-$VERSION-windows-x64.zip"
+          7z a -tzip "$zip" "Genshorts"
           sha256sum "$zip" > "$zip.sha256"
       - name: Attach to the release
         env:

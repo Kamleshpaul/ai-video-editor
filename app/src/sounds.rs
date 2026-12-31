@@ -462,18 +462,18 @@ mod tests {
         assert_eq!(plain_words("whoosh (fast) AND -\"x\"*"), "whoosh fast x");
     }
 
-    /// Uses the real internet: `cargo test -p ai-video-editor real_search -- --ignored --nocapture`.
+    /// Uses the real internet: `cargo test -p genshorts real_search -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn real_search_and_download() {
-        let folder = std::env::temp_dir().join("ai-video-sounds-test");
+        let folder = std::env::temp_dir().join("genshorts-sounds-test");
         let _ = std::fs::remove_dir_all(&folder);
         for (words, want) in [("whoosh", Want::Effect), ("romantic piano", Want::Music)] {
             let answer = search(words, want, None).expect("search");
             println!("{answer:#}");
             let id = answer["results"][0]["id"].as_str().expect("an id").to_string();
             let (path, sound) = download(&id, &folder).expect("download");
-            let info = ai_video_media::probe(&path).expect("playable");
+            let info = genshorts_media::probe(&path).expect("playable");
             println!("{} {} {:?}", path.display(), info.duration, sound.credit());
             assert!((info.duration - sound.seconds).abs() < 1.0);
         }

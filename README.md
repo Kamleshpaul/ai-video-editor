@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="AI Video Editor icon">
+  <img src="assets/icon.png" width="128" alt="Genshorts icon">
 </p>
 
-<h1 align="center">AI Video Editor</h1>
+<h1 align="center">Genshorts</h1>
 
 <p align="center">
   A video editor for Mac and Windows that you talk to.<br>
@@ -32,19 +32,19 @@ Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/ai-
 
 **Mac** (Apple silicon, macOS 14 or later)
 
-1. Open the zip, move AI Video Editor to your Applications folder and open it.
+1. Open the zip, move Genshorts to your Applications folder and open it.
 2. The app isn't notarized by Apple yet, so macOS blocks it the first time. Go to System Settings,
    Privacy & Security, and press "Open Anyway".
 
 **Windows** (64-bit Windows 10 or 11). This version is new and less tested than the Mac one.
 
-1. Right-click the zip, choose "Extract All", and open AI Video Editor in the new folder.
+1. Right-click the zip, choose "Extract All", and open Genshorts in the new folder.
 2. The app isn't signed yet, so Windows may warn you. Press "More info", then "Run anyway".
 3. iPhone videos are often HEVC. If one won't open, install "HEVC Video Extensions" from the
    Microsoft Store.
 
 Preview and export use your graphics card when it can do the work. If the picture looks wrong, set the
-environment variable `AIVIDEO_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
+environment variable `GENSHORTS_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
 Mac only for now.
 
 ## Editing by hand
@@ -71,14 +71,14 @@ You need [Rust](https://rustup.rs) 1.99 or later, and Xcode's command line tools
 Studio's C++ build tools on Windows.
 
 ```sh
-git clone https://github.com/Kamleshpaul/ai-video-editor.git
-cd ai-video-editor
-cargo run --release -p ai-video-editor -- bundle --out dist
-open "dist/AI Video Editor.app"
+git clone https://github.com/Kamleshpaul/ai-video-editor.git genshorts
+cd genshorts
+cargo run --release -p genshorts -- bundle --out dist
+open "dist/Genshorts.app"
 ```
 
 Open the app, not the bare binary: macOS only gives speech recognition to an app. On Windows, run
-`cargo run --release -p ai-video-editor`.
+`cargo run --release -p genshorts`.
 
 ## Make a reel
 
@@ -107,7 +107,7 @@ line to paste into your post. Famous and film songs aren't there, so drop in you
 
 ## Agents
 
-AI Video Editor uses the agent CLIs already installed and signed in on your computer: Claude Code, Codex,
+Genshorts uses the agent CLIs already installed and signed in on your computer: Claude Code, Codex,
 OpenCode, Antigravity, Gemini, Cursor and Copilot. Agents get the app's editing tools for the open
 project.
 
@@ -117,14 +117,14 @@ Press it to change them.
 ## Command line
 
 ```sh
-ai-video-editor new reel.aivideo talk.mp4 broll.mp4 music.m4a
-ai-video-editor prompt reel.aivideo "make a 20 second reel with captions" --agent claude --model sonnet --effort low
-ai-video-editor frame reel.aivideo --at 3 -o still.png
-ai-video-editor export reel.aivideo -o reel.mp4 --size 1080
+genshorts new reel.genshorts talk.mp4 broll.mp4 music.m4a
+genshorts prompt reel.genshorts "make a 20 second reel with captions" --agent claude --model sonnet --effort low
+genshorts frame reel.genshorts --at 3 -o still.png
+genshorts export reel.genshorts -o reel.mp4 --size 1080
 ```
 
-Run `ai-video-editor help` for the rest. In the installed app it is at
-`/Applications/AI Video Editor.app/Contents/MacOS/ai-video-editor`.
+Run `genshorts help` for the rest. In the installed app it is at
+`/Applications/Genshorts.app/Contents/MacOS/genshorts`.
 
 ## Contributing
 

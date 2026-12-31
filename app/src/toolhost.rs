@@ -1,4 +1,4 @@
-//! Implementation of `ai_video_agent::ToolHost`.
+//! Implementation of `genshorts_agent::ToolHost`.
 //!
 //! Server threads send each call to the UI thread via `JobSender` and block on a one-shot reply
 //! channel. Fast/mutating tools run on the UI thread against `History`; heavy tools (`view_frame`,
@@ -8,26 +8,26 @@
 use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
 use crate::sounds;
 use crate::state::AppState;
-use ai_video_agent::{ToolContent, ToolHost, ToolReply};
-use ai_video_core::{AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
-use ai_video_media::{CancelToken, MediaInfo, synth};
+use genshorts_agent::{ToolContent, ToolHost, ToolReply};
+use genshorts_core::{AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform, captions};
+use genshorts_media::{CancelToken, MediaInfo, synth};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-pub struct AiVideoToolHost {
+pub struct GenshortsToolHost {
     sender: JobSender,
 }
 
-impl AiVideoToolHost {
+impl GenshortsToolHost {
     pub fn new(sender: JobSender) -> Self {
         Self { sender }
     }
 }
 
-impl ToolHost for AiVideoToolHost {
+impl ToolHost for GenshortsToolHost {
     fn call(&self, name: &str, arguments: Value) -> ToolReply {
         let (reply_tx, reply_rx): (Sender<ToolReply>, Receiver<ToolReply>) = channel();
         self.sender.send(JobEvent::ToolCall(ToolRequest {
@@ -37,7 +37,7 @@ impl ToolHost for AiVideoToolHost {
         }));
         match reply_rx.recv() {
             Ok(reply) => reply,
-            Err(_) => ToolReply::error("AI Video Editor closed before handling this tool call."),
+            Err(_) => ToolReply::error("Genshorts closed before handling this tool call."),
         }
     }
 }
@@ -101,7 +101,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             thread::spawn(move || {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let list = if snapshot.is_empty() {
-                        ai_video_media::families()
+                        genshorts_media::families()
                     } else {
                         snapshot
                     };
@@ -128,7 +128,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                     let mut content = Vec::new();
                     for t in times {
                         let f = project.frames(t);
-                        match ai_video_media::render_png(&project, f, 720) {
+                        match genshorts_media::render_png(&project, f, 720) {
                             Ok(bytes) => {
                                 content.push(ToolContent::Text(format!("Frame at {t:.2}s (f{f})")));
                                 content.push(ToolContent::Image {
@@ -163,7 +163,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         return ToolReply::error("Audio assets have no video frames.");
                     }
                     if asset.kind == AssetKind::Image {
-                        match ai_video_media::load_image(&asset.path, 720) {
+                        match genshorts_media::load_image(&asset.path, 720) {
                             Ok(img) => match encode_thumb_png(&img) {
                                 Ok(bytes) => {
                                     return ToolReply {
@@ -185,7 +185,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                         times
                     };
                     let mut content = Vec::new();
-                    let err = ai_video_media::thumbnails(&asset.path, &req_times, 480, &mut |i, img| {
+                    let err = genshorts_media::thumbnails(&asset.path, &req_times, 480, &mut |i, img| {
                         let t = req_times.get(i).copied().unwrap_or(0.0);
                         if let Ok(bytes) = encode_thumb_png(&img) {
                             content.push(ToolContent::Text(format!("{} at {t:.2}s", asset.name)));
@@ -245,11 +245,11 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                     let Some(asset) = project.asset(&asset_id) else {
                         return ToolReply::error(format!("Unknown asset '{asset_id}'"));
                     };
-                    if let Err(reason) = ai_video_media::transcription_available() {
+                    if let Err(reason) = genshorts_media::transcription_available() {
                         return ToolReply::error(reason);
                     }
                     let cancel = CancelToken::default();
-                    match ai_video_media::transcribe(&asset.path, language.as_deref(), &|_| {}, &cancel) {
+                    match genshorts_media::transcribe(&asset.path, language.as_deref(), &|_| {}, &cancel) {
                         Ok(tr) => {
                             let words: Vec<Value> = tr
                                 .words
@@ -506,7 +506,7 @@ fn tool_download_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolRepl
     thread::spawn(move || {
         let got = std::panic::catch_unwind(|| {
             let (path, sound) = sounds::download(&id, &folder)?;
-            match ai_video_media::probe(&path) {
+            match genshorts_media::probe(&path) {
                 Ok(info) if info.has_audio => Ok((path, sound, info.duration)),
                 _ => {
                     let _ = std::fs::remove_file(&path);
@@ -539,7 +539,7 @@ fn tool_listen(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
     };
     thread::spawn(move || {
         const RATE: u32 = 100;
-        let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ai_video_media::waveform(&asset.path, RATE) {
+        let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match genshorts_media::waveform(&asset.path, RATE) {
             Err(e) => ToolReply::error(e.to_string()),
             Ok(peaks) if peaks.iter().all(|p| *p < 0.002) => ToolReply::text(format!("{} has no sound in it.", asset.name)),
             Ok(peaks) => {
@@ -652,7 +652,7 @@ fn parse_times(args: &Value, max_count: usize) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-fn encode_thumb_png(img: &ai_video_media::ThumbImage) -> Result<Vec<u8>, String> {
+fn encode_thumb_png(img: &genshorts_media::ThumbImage) -> Result<Vec<u8>, String> {
     rune::image::encode_png_rgba8(img.width, img.height, &img.rgba).map_err(|e| e.to_string())
 }
 
@@ -664,9 +664,9 @@ fn load_reference_images(path: &Path, content: &mut Vec<ToolContent>) {
         .to_lowercase();
     let is_video = matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "webm");
     if is_video {
-        let studied = ai_video_media::pace(path, 90.0).and_then(|pace| {
+        let studied = genshorts_media::pace(path, 90.0).and_then(|pace| {
             let times = pace.shot_middles(8);
-            Ok((ai_video_media::contact_sheet(path, &times)?, pace, times))
+            Ok((genshorts_media::contact_sheet(path, &times)?, pace, times))
         });
         match studied {
             Ok((sheet, pace, times)) => {
@@ -686,7 +686,7 @@ fn load_reference_images(path: &Path, content: &mut Vec<ToolContent>) {
             }
             Err(e) => content.push(ToolContent::Text(format!("Couldn't read this video: {e}"))),
         }
-    } else if let Ok(img) = ai_video_media::load_image(path, 720)
+    } else if let Ok(img) = genshorts_media::load_image(path, 720)
         && let Ok(bytes) = encode_thumb_png(&img) {
             content.push(ToolContent::Image {
                 mime: "image/png",

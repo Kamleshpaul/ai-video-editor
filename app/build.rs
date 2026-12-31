@@ -4,7 +4,7 @@ fn main() {
     #[cfg(windows)]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut about = winresource::WindowsResource::new();
-        about.set_icon("../assets/icon.ico").set("ProductName", "AI Video Editor").set("FileDescription", "AI Video Editor");
+        about.set_icon("../assets/icon.ico").set("ProductName", "Genshorts").set("FileDescription", "Genshorts");
         about.compile().expect("the program's icon");
     }
 }

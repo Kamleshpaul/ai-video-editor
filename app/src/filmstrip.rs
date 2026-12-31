@@ -3,7 +3,7 @@
 
 use crate::jobs;
 use crate::state::AppState;
-use ai_video_core::{AssetKind, ClipContent, Id, TrackKind};
+use genshorts_core::{AssetKind, ClipContent, Id, TrackKind};
 use rune::Pixels;
 use std::collections::HashMap;
 use std::path::PathBuf;

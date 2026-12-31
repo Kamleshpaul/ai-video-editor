@@ -1,8 +1,8 @@
 //! Hands finished preview frames to a Rune `NativeSurface`.
 //!
-//! This is the only file in the `ai-video-editor` binary crate that uses `unsafe`.
+//! This is the only file in the `genshorts` binary crate that uses `unsafe`.
 
-use ai_video_media::SharedPixelBuffer;
+use genshorts_media::SharedPixelBuffer;
 use rune::NativeSurface;
 
 /// Pushes an immutable, IOSurface-backed `CVPixelBuffer` onto `surface` without copying pixels.

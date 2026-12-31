@@ -2,14 +2,14 @@
 
 use crate::glyphs;
 use crate::state::{AppState, ExportPhase, ExportPreset, format_secs};
-use crate::theme::{AiVideoTokens, icons, mono_style};
+use crate::theme::{GenshortsTokens, icons, mono_style};
 use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Progress, TextInput,
 };
-use ai_video_media::ExportCodec;
+use genshorts_media::ExportCodec;
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
+pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
     if !s.export.open {
         return;
     }
@@ -63,7 +63,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
                 )
                 .child(Progress::new(Some(s.export.progress)).build(k).key("export-progress-bar"))
                 .child(
-                    text("Keep AI Video Editor open until it finishes.")
+                    text("Keep Genshorts open until it finishes.")
                         .font(k.ty.small)
                         .color(t.text_muted)
                         .wrap(),
@@ -190,7 +190,7 @@ fn credits(s: &AppState) -> String {
     lines.join("\n")
 }
 
-fn credits_box(credits: String, k: &Kit, t: AiVideoTokens) -> El {
+fn credits_box(credits: String, k: &Kit, t: GenshortsTokens) -> El {
     col()
         .w_full()
         .px(12.0)
@@ -224,7 +224,7 @@ fn credits_box(credits: String, k: &Kit, t: AiVideoTokens) -> El {
 }
 
 /// Name and length beside a picture of the video in its own shape.
-fn summary(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn summary(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
     let shape = p.canvas.width.max(1) as f32 / p.canvas.height.max(1) as f32;
     let (w, h) = if shape < 1.0 { (72.0 * shape, 72.0) } else { (96.0, 96.0 / shape) };
@@ -264,7 +264,7 @@ fn summary(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     )
 }
 
-fn quality_cards(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn quality_cards(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut cards = row().w_full().gap(8.0);
     for (side, name, note) in [(720, "720p", "Small file"), (1080, "1080p", "Best for reels"), (2160, "4K", "Large file")] {
         let active = s.export.short_side == side;
@@ -290,7 +290,7 @@ fn quality_cards(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     cards
 }
 
-fn save_to(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn save_to(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     row()
         .w_full()
         .h(36.0)
@@ -321,7 +321,7 @@ fn save_to(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         )
 }
 
-fn platforms(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn platforms(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let chosen = ExportPreset::ALL.iter().position(|p| *p == s.export.preset).unwrap_or(0);
     let tabs = export_pills("export-presets", &[(Some(&icons::BRAND_REEL), "Reels"), (Some(&icons::PLAY), "Shorts"), (Some(&icons::MUSIC), "TikTok"), (Some(&icons::SLIDERS), "Custom")], chosen, k, t, |st, i| {
         st.export.apply_preset(ExportPreset::ALL[i]);
@@ -339,7 +339,7 @@ fn platforms(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     part
 }
 
-fn fine_settings(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn fine_settings(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     const RATES: [u32; 3] = [24, 30, 60];
     let rate = RATES.iter().position(|r| *r == s.export.fps).unwrap_or(1);
     let rates = export_pills("export-fps", &[(None, "24"), (None, "30"), (None, "60")], rate, k, t, |st, i| st.export.fps = RATES[i]);
@@ -369,7 +369,7 @@ fn export_pills(
     labels: &[(Option<&'static rune::Icon>, &'static str)],
     active_idx: usize,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_pick: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     row()
@@ -406,7 +406,7 @@ fn export_pills(
         }))
 }
 
-fn field_row(label: &'static str, control: El, k: &Kit, t: AiVideoTokens) -> El {
+fn field_row(label: &'static str, control: El, k: &Kit, t: GenshortsTokens) -> El {
     col()
         .w_full()
         .gap(7.0)

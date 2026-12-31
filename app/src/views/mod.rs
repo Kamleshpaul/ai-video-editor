@@ -18,14 +18,14 @@ use crate::glyphs;
 use crate::theme::icons;
 use crate::projects::Screen;
 use crate::state::{AppState, ContextMenuKind};
-use crate::theme::AiVideoTokens;
-use ai_video_core::{EditCommand, TrackKind, Transition};
+use crate::theme::GenshortsTokens;
+use genshorts_core::{EditCommand, TrackKind, Transition};
 use rune::{Color, Cx, Drag, El, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, KitCx, Toast, ToastRegion};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
-    let t = AiVideoTokens::for_scheme(dark);
+    let t = GenshortsTokens::for_scheme(dark);
     let chrome = cx.chrome_insets();
 
     cx.with_kit(&s.theme, |cx| {
@@ -59,7 +59,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
         // Timeline right-click context menu.
         if let Some(menu) = &s.context_menu {
-            let window = cx.layout_size("aivideo-root").unwrap_or([1360.0, 860.0]);
+            let window = cx.layout_size("genshorts-root").unwrap_or([1360.0, 860.0]);
             overlays.push(context_menu_overlay(s, menu, window, k, t));
         }
 
@@ -116,7 +116,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         }
 
         let root = col()
-            .key("aivideo-root")
+            .key("genshorts-root")
             .w_full()
             .h_full()
             .fill(t.surface_canvas)
@@ -139,11 +139,11 @@ fn editor_shell(
     s: &AppState,
     cx: &mut Cx<AppState>,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     overlays: &mut Vec<El>,
 ) -> El {
     s.place_needle();
-    let win_size = cx.layout_size("aivideo-root").unwrap_or([1360.0, 860.0]);
+    let win_size = cx.layout_size("genshorts-root").unwrap_or([1360.0, 860.0]);
     let narrow = win_size[0] < 1120.0;
 
     let agent_w = if narrow {
@@ -204,7 +204,7 @@ fn editor_shell(
         .child(bottom)
 }
 
-pub fn h_rule(key: &str, t: AiVideoTokens) -> El {
+pub fn h_rule(key: &str, t: GenshortsTokens) -> El {
     el().key(key)
         .w_full()
         .h(1.0)
@@ -212,7 +212,7 @@ pub fn h_rule(key: &str, t: AiVideoTokens) -> El {
         .a11y_hidden()
 }
 
-pub fn v_rule(key: &str, t: AiVideoTokens) -> El {
+pub fn v_rule(key: &str, t: GenshortsTokens) -> El {
     el().key(key)
         .w(1.0)
         .h_full()
@@ -222,7 +222,7 @@ pub fn v_rule(key: &str, t: AiVideoTokens) -> El {
 
 fn v_resize_handle(
     key: &'static str,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_dx: fn(&mut AppState, f32),
 ) -> El {
     el().key(key)
@@ -241,7 +241,7 @@ fn v_resize_handle(
 
 fn h_resize_handle(
     key: &'static str,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_dy: impl Fn(&mut AppState, f32) + 'static,
 ) -> El {
     el().key(key)
@@ -263,7 +263,7 @@ fn context_menu_overlay(
     menu: &crate::state::ContextMenuState,
     window: [f32; 2],
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
 ) -> El {
     let dismiss = el()
         .key("ctx-menu-dismiss")
@@ -370,7 +370,7 @@ fn context_menu_overlay(
                 .child(ctx_item(&icons::TYPE_T, "Add title", "", k, t, move |st, _| {
                     let _ = st.apply_edit(
                         "Add title",
-                        &[ai_video_core::EditCommand::AddText {
+                        &[genshorts_core::EditCommand::AddText {
                             text: "New title".into(),
                             at: f,
                             duration: 90,
@@ -396,7 +396,7 @@ fn context_menu_overlay(
 }
 
 /// Choosing the transition into a clip, and how long it takes.
-fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: AiVideoTokens) -> El {
+fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
     let Some((track, clip)) = p.clip(clip_id) else { return card };
     let i = track.clips.iter().position(|c| c.id == clip_id).unwrap_or(0);
@@ -453,7 +453,7 @@ fn ctx_item(
     label: &'static str,
     shortcut: impl Into<String>,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut r = row()

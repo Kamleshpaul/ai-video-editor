@@ -2,12 +2,12 @@
 
 use crate::comments::INPUT_KEY;
 use crate::state::{AppState, format_tc};
-use crate::theme::{AiVideoTokens, icons, mono_medium};
+use crate::theme::{GenshortsTokens, icons, mono_medium};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
 /// In the transport bar.
-pub fn button(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+pub fn button(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let active = s.comment_draft.is_some();
     row()
         .key("comment-start")
@@ -26,7 +26,7 @@ pub fn button(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 }
 
 /// Between the picture and the transport bar while one is being written.
-pub fn draft_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
+pub fn draft_bar(s: &AppState, k: &Kit, t: GenshortsTokens) -> Option<El> {
     let draft = s.comment_draft.as_ref()?;
     let fps = s.history.project().canvas.fps;
     Some(
@@ -64,7 +64,7 @@ pub fn draft_bar(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
 }
 
 /// Above the message box: everything still to fix, and one button to fix it.
-pub fn list(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
+pub fn list(s: &AppState, k: &Kit, t: GenshortsTokens) -> Option<El> {
     let open = s.open_comments();
     if open.is_empty() {
         return None;
@@ -148,7 +148,7 @@ pub fn list(s: &AppState, k: &Kit, t: AiVideoTokens) -> Option<El> {
 }
 
 /// A dot on the ruler; press it to go there.
-pub fn pin(id: &str, x: f32, bottom: f32, frame: i64, t: AiVideoTokens) -> El {
+pub fn pin(id: &str, x: f32, bottom: f32, frame: i64, t: GenshortsTokens) -> El {
     el().key(format!("comment-pin-{id}"))
         .role("button")
         .label("Go to comment")

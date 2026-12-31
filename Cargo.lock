@@ -15,75 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
-name = "ai-video-agent"
-version = "0.2.0"
-dependencies = [
- "ai-video-core",
- "getrandom",
- "serde",
- "serde_json",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "ai-video-core"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "ai-video-editor"
-version = "0.2.0"
-dependencies = [
- "ai-video-agent",
- "ai-video-core",
- "ai-video-media",
- "anyhow",
- "objc2-core-foundation",
- "objc2-core-video",
- "rune",
- "rune-kit",
- "serde",
- "serde_json",
- "winresource",
-]
-
-[[package]]
-name = "ai-video-media"
-version = "0.2.0"
-dependencies = [
- "ai-video-core",
- "block2",
- "cosmic-text",
- "cpal",
- "dispatch2",
- "image",
- "objc2",
- "objc2-av-foundation",
- "objc2-avf-audio",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image",
- "objc2-core-media",
- "objc2-core-text",
- "objc2-core-video",
- "objc2-foundation",
- "objc2-image-io",
- "objc2-speech",
- "rayon",
- "serde",
- "serde_json",
- "symphonia",
- "thiserror 2.0.27",
- "tiny-skia",
- "wgpu",
- "windows",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -490,6 +421,75 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "genshorts"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "genshorts-agent",
+ "genshorts-core",
+ "genshorts-media",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
+name = "genshorts-agent"
+version = "0.2.0"
+dependencies = [
+ "genshorts-core",
+ "getrandom",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "genshorts-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "genshorts-media"
+version = "0.2.0"
+dependencies = [
+ "block2",
+ "cosmic-text",
+ "cpal",
+ "dispatch2",
+ "genshorts-core",
+ "image",
+ "objc2",
+ "objc2-av-foundation",
+ "objc2-avf-audio",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image",
+ "objc2-core-media",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-speech",
+ "rayon",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "thiserror 2.0.27",
+ "tiny-skia",
+ "wgpu",
+ "windows",
 ]
 
 [[package]]

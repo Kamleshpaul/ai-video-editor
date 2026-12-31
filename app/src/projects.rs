@@ -6,9 +6,9 @@ use rune::{Pixels, TextEdit};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use ai_video_agent::AgentKind;
-use ai_video_core::{AssetKind, EditCommand, History, Project};
-use ai_video_media::CancelToken;
+use genshorts_agent::AgentKind;
+use genshorts_core::{AssetKind, EditCommand, History, Project};
+use genshorts_media::CancelToken;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -47,7 +47,7 @@ impl AppState {
         let first = jobs::default_project_path(name);
         let stem = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let path = std::iter::once(first.clone())
-            .chain((2..).map(|n| first.with_file_name(format!("{stem} {n}.aivideo"))))
+            .chain((2..).map(|n| first.with_file_name(format!("{stem} {n}.genshorts"))))
             .find(|p| !self.shelf.claimed.contains(p) && !p.exists())
             .unwrap_or(first);
         self.shelf.claimed.insert(path.clone());
@@ -108,7 +108,7 @@ impl AppState {
         self.shelf.old_chats.insert(path.to_path_buf());
     }
 
-    pub fn report_missing(&mut self, missing: Vec<ai_video_core::Id>) {
+    pub fn report_missing(&mut self, missing: Vec<genshorts_core::Id>) {
         let names: Vec<String> = missing.iter().filter_map(|id| self.history.project().asset(id)).map(|a| a.name.clone()).collect();
         self.missing = missing.into_iter().collect();
         if let [first, rest @ ..] = names.as_slice() {

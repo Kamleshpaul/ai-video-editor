@@ -3,7 +3,7 @@
 //! composer with attachment/font drop target and agent+model picker.
 
 use crate::state::{AppState, ChatMessage, ChatRole};
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown, ScrollBar, Spinner, TextArea,
@@ -12,7 +12,7 @@ use rune_kit::{
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     width: f32,
     overlays: &mut Vec<El>,
 ) -> El {
@@ -110,7 +110,7 @@ pub fn view(
         .child(composer)
 }
 
-fn empty_thread(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn empty_thread(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let starters = s.starter_prompts();
     let wrap = col()
         .key("agent-empty")
@@ -156,7 +156,7 @@ fn empty_thread(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     wrap.child(chips)
 }
 
-fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: AiVideoTokens) -> El {
+fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: GenshortsTokens) -> El {
     match &msg.role {
         ChatRole::User => col()
             .key(format!("msg-{}", msg.id))
@@ -263,7 +263,7 @@ fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: AiVideoTokens) 
     }
 }
 
-fn working_row(k: &Kit, t: AiVideoTokens) -> El {
+fn working_row(k: &Kit, t: GenshortsTokens) -> El {
     row()
         .key("agent-working-bar")
         .w_full()
@@ -300,7 +300,7 @@ fn working_row(k: &Kit, t: AiVideoTokens) -> El {
 fn composer_box(
     s: &AppState,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     overlays: &mut Vec<El>,
 ) -> El {
     let mut box_col = col()

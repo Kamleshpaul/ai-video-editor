@@ -1,8 +1,8 @@
 //! CLI subcommands sharing the exact same binary as the GUI window.
 
 use anyhow::{Context, Result, bail};
-use ai_video_core::{AssetKind, EditCommand, Fit, History, Project};
-use ai_video_media::{CancelToken, ExportCodec, ExportSettings};
+use genshorts_core::{AssetKind, EditCommand, Fit, History, Project};
+use genshorts_media::{CancelToken, ExportCodec, ExportSettings};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,14 +23,14 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
     match args[1].as_str() {
         "mcp" => {
             let socket = require_flag(&args[2..], "--socket")
-                .context("usage: ai-video-editor mcp --socket PATH")?;
-            ai_video_agent::mcp::run_stdio(Path::new(&socket))
+                .context("usage: genshorts mcp --socket PATH")?;
+            genshorts_agent::mcp::run_stdio(Path::new(&socket))
                 .context("MCP stdio proxy failed")?;
             Ok(LaunchMode::Done)
         }
         "probe" => {
-            let file = args.get(2).context("usage: ai-video-editor probe FILE")?;
-            let info = ai_video_media::probe(Path::new(file))
+            let file = args.get(2).context("usage: genshorts probe FILE")?;
+            let info = genshorts_media::probe(Path::new(file))
                 .map_err(|e| anyhow::anyhow!("probe failed: {e}"))?;
             let json = serde_json::json!({
                 "path": file,
@@ -45,12 +45,12 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             Ok(LaunchMode::Done)
         }
         "transcribe" => {
-            let file = args.get(2).context("usage: ai-video-editor transcribe FILE [--locale LOC]")?;
+            let file = args.get(2).context("usage: genshorts transcribe FILE [--locale LOC]")?;
             let locale = optional_flag(&args[3..], "--locale");
-            ai_video_media::transcription_available()
+            genshorts_media::transcription_available()
                 .map_err(|msg| anyhow::anyhow!("{msg}"))?;
             let cancel = CancelToken::default();
-            let transcript = ai_video_media::transcribe(
+            let transcript = genshorts_media::transcribe(
                 Path::new(file),
                 locale.as_deref(),
                 &|_| {},
@@ -63,7 +63,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         "frame" => {
             let project_path = PathBuf::from(
                 args.get(2)
-                    .context("usage: ai-video-editor frame PROJECT --at SECS -o OUT.png [--size 1080]")?,
+                    .context("usage: genshorts frame PROJECT --at SECS -o OUT.png [--size 1080]")?,
             );
             let at_secs: f64 = require_flag(&args[3..], "--at")
                 .context("missing --at SECS")?
@@ -80,7 +80,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
 
             let project = load_project_resolved(&project_path)?;
             let frame = project.frames(at_secs);
-            let png = ai_video_media::render_png(&Arc::new(project), frame, max_side)
+            let png = genshorts_media::render_png(&Arc::new(project), frame, max_side)
                 .map_err(|e| anyhow::anyhow!("render_png failed: {e}"))?;
             fs::write(&out_path, png)
                 .with_context(|| format!("write {}", out_path.display()))?;
@@ -89,7 +89,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "export" => {
             let project_path = PathBuf::from(args.get(2).context(
-                "usage: ai-video-editor export PROJECT -o OUT.mp4 [--size 1080] [--fps 30] [--hevc]",
+                "usage: genshorts export PROJECT -o OUT.mp4 [--size 1080] [--fps 30] [--hevc]",
             )?);
             let out_path = PathBuf::from(
                 require_flag(&args[3..], "-o")
@@ -116,7 +116,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             };
             let cancel = CancelToken::default();
             let last_pct = std::cell::Cell::new(-1i32);
-            ai_video_media::export(&Arc::new(project), &out_path, &settings, &|p| {
+            genshorts_media::export(&Arc::new(project), &out_path, &settings, &|p| {
                 let pct = (p * 100.0).round() as i32;
                 if pct != last_pct.get() && pct % 10 == 0 {
                     last_pct.set(pct);
@@ -129,10 +129,10 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "edit" => {
             let project_path = PathBuf::from(
-                args.get(2).context("usage: ai-video-editor edit PROJECT EDITS.json")?,
+                args.get(2).context("usage: genshorts edit PROJECT EDITS.json")?,
             );
             let edits_path = PathBuf::from(
-                args.get(3).context("usage: ai-video-editor edit PROJECT EDITS.json")?,
+                args.get(3).context("usage: genshorts edit PROJECT EDITS.json")?,
             );
             let project = load_project_resolved(&project_path)?;
             let raw = fs::read_to_string(&edits_path)
@@ -152,7 +152,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                         .and_then(|v| v.as_str())
                         .with_context(|| format!("edit {i}: import requires a string 'path'"))?;
                     let path = resolve_against(Path::new(raw_path), base_dir.as_deref());
-                    let info = ai_video_media::probe(&path)
+                    let info = genshorts_media::probe(&path)
                         .map_err(|e| anyhow::anyhow!("edit {i}: probe {}: {e}", path.display()))?;
                     commands.push(EditCommand::AddAsset {
                         asset: info.into_asset(&path),
@@ -175,7 +175,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "new" => {
             let project_path = PathBuf::from(
-                args.get(2).context("usage: ai-video-editor new PROJECT.aivideo [FILES...]")?,
+                args.get(2).context("usage: genshorts new PROJECT.genshorts [FILES...]")?,
             );
             let mut project = Project::default();
             if let Some(stem) = project_path.file_stem().and_then(|s| s.to_str()) {
@@ -186,7 +186,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             for file in files {
                 let abs = crate::os::full_path(&file).unwrap_or(file.clone());
                 // One bad file shouldn't cost the others, just like dropping files on the window.
-                let info = match ai_video_media::probe(&abs) {
+                let info = match genshorts_media::probe(&abs) {
                     Ok(info) => info,
                     Err(e) => {
                         eprintln!("Skipped {}: {e}", file.display());
@@ -232,7 +232,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             Ok(LaunchMode::Done)
         }
         "prompt" => {
-            let usage = "usage: ai-video-editor prompt PROJECT \"what to do\" [--agent claude] [--model sonnet] [--effort medium]";
+            let usage = "usage: genshorts prompt PROJECT \"what to do\" [--agent claude] [--model sonnet] [--effort medium]";
             let path = PathBuf::from(args.get(2).context(usage)?);
             let text = args.get(3).context(usage)?;
             run_prompt(
@@ -253,18 +253,18 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "--help" | "-h" | "help" => {
             println!(
-                "AI Video Editor — prompt-driven short-form video editor\n\n\
+                "Genshorts — prompt-driven short-form video editor\n\n\
                  Commands:\n  \
-                   ai-video-editor [PROJECT.aivideo | FILES...]   Open editor window\n  \
-                   ai-video-editor new PROJECT [FILES...]        Create project and import files\n  \
-                   ai-video-editor edit PROJECT EDITS.json       Apply EditCommand array and save\n  \
-                   ai-video-editor probe FILE                    Inspect media file\n  \
-                   ai-video-editor transcribe FILE               Run speech-to-text\n  \
-                   ai-video-editor frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
-                   ai-video-editor export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
-                   ai-video-editor prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
-  ai-video-editor mcp --socket PATH             MCP stdio proxy\n  \
-                   ai-video-editor bundle [--out DIR]            Build dist/AI Video Editor.app"
+                   genshorts [PROJECT.genshorts | FILES...]   Open editor window\n  \
+                   genshorts new PROJECT [FILES...]        Create project and import files\n  \
+                   genshorts edit PROJECT EDITS.json       Apply EditCommand array and save\n  \
+                   genshorts probe FILE                    Inspect media file\n  \
+                   genshorts transcribe FILE               Run speech-to-text\n  \
+                   genshorts frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
+                   genshorts export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
+                   genshorts prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
+  genshorts mcp --socket PATH             MCP stdio proxy\n  \
+                   genshorts bundle [--out DIR]            Build dist/Genshorts.app"
             );
             Ok(LaunchMode::Done)
         }
@@ -274,7 +274,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
             Ok(LaunchMode::Gui { open_paths: Vec::new() })
         }
         _ => {
-            // Positional file arguments passed to `ai-video-editor file1 file2` -> open in GUI.
+            // Positional file arguments passed to `genshorts file1 file2` -> open in GUI.
             let open_paths = args[1..]
                 .iter()
                 .filter(|a| !a.starts_with('-'))
@@ -285,7 +285,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
     }
 }
 
-/// Loads a `.aivideo` file and resolves relative asset, font, and reference paths against the
+/// Loads a `.genshorts` file and resolves relative asset, font, and reference paths against the
 /// project file's parent directory.
 /// One agent turn on a project without a window: the same state, tools and session the app uses.
 fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String>, effort: Option<String>) -> Result<()> {

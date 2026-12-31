@@ -10,9 +10,9 @@ repository = "https://github.com/Kamleshpaul/ai-video-editor"
 rust-version = "1.99"
 
 [workspace.dependencies]
-ai-video-core = { path = "crates/ai-video-core" }
-ai-video-media = { path = "crates/ai-video-media" }
-ai-video-agent = { path = "crates/ai-video-agent" }
+genshorts-core = { path = "crates/genshorts-core" }
+genshorts-media = { path = "crates/genshorts-media" }
+genshorts-agent = { path = "crates/genshorts-agent" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "7fdade1969297c4aa32450b976551979b8ddd7fa" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7fdade1969297c4aa32450b976551979b8ddd7fa" }
 serde = { version = "1", features = ["derive"] }

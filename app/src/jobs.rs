@@ -3,9 +3,9 @@
 
 use crate::ai::Settings;
 use rune::Waker;
-use ai_video_agent::{AgentEvent, AgentInfo, ToolReply};
-use ai_video_core::{Frame, Id, Project, Transcript};
-use ai_video_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
+use genshorts_agent::{AgentEvent, AgentInfo, ToolReply};
+use genshorts_core::{Frame, Id, Project, Transcript};
+use genshorts_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -297,7 +297,7 @@ impl Queue {
 pub fn spawn_probe(sender: JobSender, paths: Vec<PathBuf>, auto_place: bool) {
     spawn_guarded(sender, "Importing files", move |s| {
         for path in paths {
-            let result = ai_video_media::probe(&path).map_err(|e| e.to_string());
+            let result = genshorts_media::probe(&path).map_err(|e| e.to_string());
             s.send(JobEvent::Probed { path, auto_place, result });
         }
     });
@@ -387,7 +387,7 @@ pub fn spawn_sort_files(sender: JobSender, paths: Vec<PathBuf>, zone: Zone) {
 /// One picture of a style reference.
 pub fn spawn_poster(sender: JobSender, id: Id, path: PathBuf) {
     Queue::shared().add(Turn::Picture, sender, "Reading a reference", move |s| {
-        let _ = ai_video_media::thumbnails(&path, &[1.0], 180, &mut |_, image| {
+        let _ = genshorts_media::thumbnails(&path, &[1.0], 180, &mut |_, image| {
             s.send(JobEvent::Poster { asset_id: id.clone(), image });
             true
         });
@@ -408,7 +408,7 @@ pub fn spawn_asset_analysis(
     let path_poster = path.clone();
     Queue::shared().add(Turn::Picture, s_poster, "Loading thumbnail", move |s| {
         if is_image {
-            if let Ok(image) = ai_video_media::load_image(&path_poster, 320) {
+            if let Ok(image) = genshorts_media::load_image(&path_poster, 320) {
                 s.send(JobEvent::Poster {
                     asset_id: id_poster,
                     image,
@@ -423,7 +423,7 @@ pub fn spawn_asset_analysis(
                     .collect()
             };
             let mut sent_poster = false;
-            let _ = ai_video_media::thumbnails(&path_poster, &times, 72, &mut |idx, img| {
+            let _ = genshorts_media::thumbnails(&path_poster, &times, 72, &mut |idx, img| {
                 if !sent_poster {
                     sent_poster = true;
                     s.send(JobEvent::Poster {
@@ -446,7 +446,7 @@ pub fn spawn_asset_analysis(
         let id_wave = asset_id.clone();
         let path_wave = path.clone();
         Queue::shared().add(Turn::Later, s_wave, "Analyzing waveform", move |s| {
-            if let Ok(peaks) = ai_video_media::waveform(&path_wave, 100) {
+            if let Ok(peaks) = genshorts_media::waveform(&path_wave, 100) {
                 s.send(JobEvent::Waveform {
                     asset_id: id_wave,
                     peaks,
@@ -462,7 +462,7 @@ pub fn spawn_details(sender: JobSender, path: PathBuf, moments: Vec<crate::films
         let times: Vec<f64> = moments.iter().map(|m| m.seconds()).collect();
         let slack = moments.first().map_or(0.5, |m| m.step() / 2.0).min(0.5);
         let mut made = 0;
-        let _ = ai_video_media::thumbnails_within(&path, &times, 72, slack, &mut |i, image| {
+        let _ = genshorts_media::thumbnails_within(&path, &times, 72, slack, &mut |i, image| {
             made = i + 1;
             s.send(JobEvent::Detail(moments[i].clone(), Some(image)));
             true
@@ -486,13 +486,13 @@ pub fn spawn_transcribe(
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     spawn_guarded(sender, "Transcription", move |s| {
         let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(reason) = ai_video_media::transcription_available() {
+        if let Err(reason) = genshorts_media::transcription_available() {
             s.send(JobEvent::TranscribeUnavailable(reason));
             return;
         }
         let s_prog = s.clone();
         let id_prog = asset_id.clone();
-        let result = ai_video_media::transcribe(
+        let result = genshorts_media::transcribe(
             &path,
             language.as_deref(),
             &|p| {
@@ -513,21 +513,21 @@ pub fn spawn_transcribe(
 
 pub fn spawn_load_fonts(sender: JobSender) {
     spawn_guarded(sender, "Loading fonts", move |s| {
-        let list = ai_video_media::families();
+        let list = genshorts_media::families();
         s.send(JobEvent::FontsLoaded(list));
     });
 }
 
 pub fn spawn_register_font(sender: JobSender, path: PathBuf) {
     spawn_guarded(sender, "Adding font", move |s| {
-        let result = ai_video_media::register_font(&path).map_err(|e| e.to_string());
+        let result = genshorts_media::register_font(&path).map_err(|e| e.to_string());
         s.send(JobEvent::FontRegistered { path, result });
     });
 }
 
 pub fn spawn_detect_agents(sender: JobSender) {
     spawn_guarded(sender, "Finding agents", move |s| {
-        let agents = ai_video_agent::detect();
+        let agents = genshorts_agent::detect();
         s.send(JobEvent::AgentsDetected(agents));
     });
 }
@@ -541,7 +541,7 @@ pub fn spawn_export(
 ) {
     spawn_guarded(sender, "Export", move |s| {
         let s_prog = s.clone();
-        let result = ai_video_media::export(
+        let result = genshorts_media::export(
             &project,
             &out_path,
             &settings,
@@ -581,9 +581,7 @@ fn chat_path(project: &Path) -> PathBuf {
     let name: String = project.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
     // Long paths don't fit in a file name; the end is what tells projects apart.
     let from = name.char_indices().rev().nth(180).map_or(0, |(i, _)| i);
-    // Tests leave the user's own conversations alone.
-    let base = if cfg!(test) { std::env::temp_dir().join("aivideo-app-tests") } else { support_dir() };
-    base.join("chats").join(format!("{}.json", &name[from..]))
+    support_dir().join("chats").join(format!("{}.json", &name[from..]))
 }
 
 /// Writes a project's conversation, or forgets it.
@@ -629,10 +627,10 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
     let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     spawn_guarded(sender, "Listing projects", move |s| {
         let mut paths = load_recent_projects().1;
-        if let Ok(dir) = std::fs::read_dir(projects_dir()) {
-            paths.extend(dir.flatten().map(|e| e.path()));
+        for dir in [projects_dir(), crate::os::videos_dir().join(crate::os::OLD_APP)] {
+            paths.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
         }
-        paths.retain(|p| p.extension().is_some_and(|e| e == "aivideo"));
+        paths.retain(|p| is_project(p));
         paths.sort();
         paths.dedup();
         let mut found: Vec<(ProjectCard, Project)> = paths
@@ -656,7 +654,7 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
                 continue;
             }
             let frame = project.duration() / 3;
-            if let Ok(image) = ai_video_media::render_frame(&Arc::new(project), frame, 360) {
+            if let Ok(image) = genshorts_media::render_frame(&Arc::new(project), frame, 360) {
                 s.send(JobEvent::ProjectPoster { path: card.path, modified: card.modified, image });
             }
         }
@@ -720,9 +718,17 @@ pub fn spawn_copy_file_to_clipboard(sender: JobSender, path: PathBuf) {
     });
 }
 
-/// Default folder for autosaved AI Video Editor projects: `~/Movies/AI Video Editor` on a Mac.
+/// A project file, including those made when the app was called AI Video Editor.
+pub fn is_project(path: &Path) -> bool {
+    path.extension().is_some_and(|e| PROJECT_EXTENSIONS.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// The one for new projects, then the old one.
+pub const PROJECT_EXTENSIONS: [&str; 2] = ["genshorts", "aivideo"];
+
+/// Default folder for autosaved Genshorts projects: `~/Movies/Genshorts` on a Mac.
 pub fn projects_dir() -> PathBuf {
-    crate::os::videos_dir().join("AI Video Editor")
+    crate::os::videos_dir().join("Genshorts")
 }
 
 pub fn default_project_path(name: &str) -> PathBuf {
@@ -739,9 +745,9 @@ pub fn default_project_path(name: &str) -> PathBuf {
         .trim()
         .to_string();
     let file = if slug.is_empty() {
-        "Untitled reel.aivideo".to_string()
+        "Untitled reel.genshorts".to_string()
     } else {
-        format!("{slug}.aivideo")
+        format!("{slug}.genshorts")
     };
     projects_dir().join(file)
 }
@@ -804,7 +810,7 @@ pub fn thumb_to_pixels(img: &ThumbImage) -> Option<rune::Pixels> {
 /// Helper used by `view_frame` / `view_asset` tool calls off the UI thread.
 #[allow(dead_code)]
 pub fn render_snapshot_png(project: &Arc<Project>, frame: Frame, max_side: u32) -> Result<Vec<u8>, String> {
-    ai_video_media::render_png(project, frame, max_side).map_err(|e| e.to_string())
+    genshorts_media::render_png(project, frame, max_side).map_err(|e| e.to_string())
 }
 
 /// Prevents unused warning while keeping shutdown coordination clean.

@@ -8,7 +8,7 @@ use crate::state::{
     AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
     TimelineFileDropPreview, format_secs,
 };
-use crate::theme::{AiVideoTokens, icons, mono_style};
+use crate::theme::{GenshortsTokens, icons, mono_style};
 use crate::views::inspector::{EFFECTS, TRANSITIONS};
 use rune::{
     Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
@@ -16,7 +16,7 @@ use rune::{
 };
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
-use ai_video_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind, Transition};
+use genshorts_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind, Transition};
 use std::path::Path;
 
 const HEADER_W: f32 = 138.0;
@@ -31,7 +31,7 @@ pub fn view(
     s: &AppState,
     cx: &mut Cx<AppState>,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     height: f32,
 ) -> El {
     let lanes_w = cx
@@ -59,7 +59,7 @@ pub fn view(
         .child(body)
 }
 
-fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn media_strip(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
 
     let add_btn = row()
@@ -236,7 +236,7 @@ fn media_strip(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(items)
 }
 
-fn strip_tab(s: &AppState, mark: &'static rune::Icon, name: &'static str, strip: Strip, k: &Kit, t: AiVideoTokens) -> El {
+fn strip_tab(s: &AppState, mark: &'static rune::Icon, name: &'static str, strip: Strip, k: &Kit, t: GenshortsTokens) -> El {
     let on = s.strip == strip;
     row()
         .key(format!("strip-tab-{name}"))
@@ -255,7 +255,7 @@ fn strip_tab(s: &AppState, mark: &'static rune::Icon, name: &'static str, strip:
 }
 
 /// A transition or effect to drag onto the timeline, or press to use where you are.
-fn look_chip(s: &AppState, name: &'static str, look: Look, k: &Kit, t: AiVideoTokens) -> El {
+fn look_chip(s: &AppState, name: &'static str, look: Look, k: &Kit, t: GenshortsTokens) -> El {
     let dragged = matches!(&s.timeline_drag, TimelineDrag::AddLook { look: l, .. } if *l == look);
     row()
         .key(format!("look-{name}"))
@@ -317,7 +317,7 @@ fn wheel_zoom(ev: &rune::WheelEvent) -> Option<f64> {
     })
 }
 
-fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) -> El {
+fn timeline_toolbar(s: &AppState, k: &Kit, t: GenshortsTokens, compact_h: bool) -> El {
     let split_btn = row()
         .key("tl-split-btn")
         .role("button")
@@ -473,7 +473,7 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: AiVideoTokens, compact_h: bool) ->
 
 /// The tracks: names on the left, clips on the right. When there are more than fit, both scroll
 /// up and down together under the ruler, which stays put.
-fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: f32) -> El {
+fn timeline_body(s: &AppState, k: &Kit, t: GenshortsTokens, lanes_w: f32, body_h: f32) -> El {
     let p = s.shown();
     let fps = f64::from(p.canvas.fps.max(1));
     let ppf = s.zoom_ppf;
@@ -691,7 +691,7 @@ fn timeline_body(s: &AppState, k: &Kit, t: AiVideoTokens, lanes_w: f32, body_h: 
         )
 }
 
-fn track_header(track: &Track, k: &Kit, t: AiVideoTokens) -> El {
+fn track_header(track: &Track, k: &Kit, t: GenshortsTokens) -> El {
     let h = track_height(track.kind);
     let tid_mute = track.id.clone();
     let tid_lock = track.id.clone();
@@ -779,7 +779,7 @@ fn track_header(track: &Track, k: &Kit, t: AiVideoTokens) -> El {
         .child(toggles)
 }
 
-fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: AiVideoTokens) -> El {
+fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTokens) -> El {
     let h = track_height(track.kind);
     let tid_accept = track.id.clone();
     let tid_hover = track.id.clone();
@@ -937,7 +937,7 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: AiVideoToke
 
 /// What shows where two clips meet: the transition there, as long as it lasts, or a place to add
 /// one. Transitions can also start a clip that has nothing before it.
-fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: AiVideoTokens) -> Vec<El> {
+fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTokens) -> Vec<El> {
     let clip = &track.clips[i];
     let before = is_cut(&track.clips, i).then(|| &track.clips[i - 1]);
     if track.locked && clip.transition.is_none() || before.is_none() && clip.transition.is_none() {
@@ -1052,7 +1052,7 @@ fn finish_or_try(
     }
 }
 
-fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTokens) -> El {
+fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: GenshortsTokens) -> El {
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
     let x = frame_to_x(clip.start as f64, scroll, ppf);
@@ -1273,7 +1273,7 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: AiVideoTo
     box_el
 }
 
-fn captions_lane(s: &AppState, lane_w: f32, t: AiVideoTokens) -> El {
+fn captions_lane(s: &AppState, lane_w: f32, t: GenshortsTokens) -> El {
     let p = s.shown();
     let mut lane = el()
         .key("lane-captions")
@@ -1322,7 +1322,7 @@ fn active_drop_placement(s: &AppState) -> Option<&DropPlacement> {
     }
 }
 
-fn lane_drop_highlight(s: &AppState, track_id: &str, t: AiVideoTokens) -> (Color, Option<Color>) {
+fn lane_drop_highlight(s: &AppState, track_id: &str, t: GenshortsTokens) -> (Color, Option<Color>) {
     if let Some(fp) = &s.file_drop_preview
         && fp.track_id == track_id
     {
@@ -1909,7 +1909,7 @@ fn v1_packed_order_unchanged(project: &Project, clip_id: &str, start: Frame) -> 
     insert_idx == orig_idx
 }
 
-fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: AiVideoTokens) -> El {
+fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: GenshortsTokens) -> El {
     let p = s.history.project();
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
@@ -2185,7 +2185,7 @@ fn drag_preview_asset_el(
     kind: AssetKind,
     name: &str,
     dur_text: &str,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
 ) -> El {
     let thumb = if let Some(px) = s.asset_posters.get(asset_id) {
         el().size(34.0, 22.0)
@@ -2242,7 +2242,7 @@ fn drag_preview_asset_el(
         )
 }
 
-fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: AiVideoTokens) -> El {
+fn drag_preview_clip_el(kind: TrackKind, label: &str, dur_text: &str, t: GenshortsTokens) -> El {
     let kind_icon = match kind {
         TrackKind::Video => &icons::FILM,
         TrackKind::Audio => &icons::MUSIC,

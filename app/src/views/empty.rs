@@ -1,11 +1,11 @@
 //! Empty-project state: one calm, inviting drop zone plus Open button.
 
 use crate::state::AppState;
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let zone = col()
         .key("empty-drop-zone")
         .w(460.0)

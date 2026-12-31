@@ -2,8 +2,8 @@
 //! trims that show as they're made, copies, and getting from cut to cut.
 
 use crate::state::AppState;
-use ai_video_core::captions::{CaptionCue, caption_cues};
-use ai_video_core::{Clip, ClipContent, EditCommand, Effect, EffectKind, Frame, Id, Project, TrackKind, Transition, TransitionKind};
+use genshorts_core::captions::{CaptionCue, caption_cues};
+use genshorts_core::{Clip, ClipContent, EditCommand, Effect, EffectKind, Frame, Id, Project, TrackKind, Transition, TransitionKind};
 use rune::{Live, LiveText, Tx};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};

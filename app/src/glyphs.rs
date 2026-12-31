@@ -2,13 +2,13 @@
 //! the sliders. They sit beside the words, so a choice can be found by eye.
 
 use crate::state::AspectPreset;
-use ai_video_core::{EffectKind, Motion, TransitionKind};
+use genshorts_core::{EffectKind, Motion, TransitionKind};
 use rune::Icon;
 
 macro_rules! glyphs {
     ($($name:ident $id:literal $body:literal)*) => {
         $(pub static $name: Icon = Icon {
-            name: concat!("aivideo-glyph-", $id),
+            name: concat!("genshorts-glyph-", $id),
             view: 16.0,
             body: concat!(
                 r#"<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">"#,

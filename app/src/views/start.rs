@@ -4,16 +4,16 @@ use crate::glyphs;
 use crate::brief::{LENGTHS};
 use crate::jobs::Zone;
 use crate::state::{AppState, AspectPreset, format_secs};
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{Align, Color, El, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextArea};
-use ai_video_core::{AssetKind, EditCommand};
+use genshorts_core::{AssetKind, EditCommand};
 
 const WIDTH: f32 = 900.0;
 const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
 const HEADING: TextStyle = TextStyle::new(13.0, 600.0);
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
+pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> El {
     let page = col()
         .w_full()
         .max_w(WIDTH + 48.0)
@@ -50,7 +50,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> 
         .child(footer(s, k, t, overlays))
 }
 
-fn section(mark: &'static Icon, title: &'static str, note: &'static str, t: AiVideoTokens) -> El {
+fn section(mark: &'static Icon, title: &'static str, note: &'static str, t: GenshortsTokens) -> El {
     row()
         .gap(8.0)
         .center_y()
@@ -59,7 +59,7 @@ fn section(mark: &'static Icon, title: &'static str, note: &'static str, t: AiVi
         .child(text(note).font(SMALL).color(t.text_muted))
 }
 
-fn footage(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn footage(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut tiles = Vec::new();
     for a in &s.history.project().assets {
         let tag = if s.is_broll_asset(&a.id) {
@@ -79,7 +79,7 @@ fn footage(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .grow(3.0)
 }
 
-fn references(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn references(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut tiles = Vec::new();
     for r in &s.history.project().references {
         let name = r.path.as_ref().and_then(|p| p.file_name()).map_or(r.note.clone(), |n| n.to_string_lossy().into());
@@ -108,7 +108,7 @@ fn zone(
     note: &'static str,
     tiles: Vec<El>,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
 ) -> El {
     let over = s.brief.hover == Some(zone);
     let name = if zone == Zone::References { "references" } else { "footage" };
@@ -185,7 +185,7 @@ fn tile(
     poster: Option<&Pixels>,
     remove: EditCommand,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
 ) -> El {
     let mut picture = el().w_full().h(58.0).radius(6.0).clip_rounded(6.0).fill(k.c.layer_03).center();
     picture = match poster {
@@ -224,7 +224,7 @@ fn tile(
         .child(text(name.to_string()).font(TextStyle::new(10.5, 400.0)).color(t.text_secondary).truncate())
 }
 
-fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn details(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let chip = |key: String, mark: Option<&'static Icon>, label: String, active: bool| {
         row()
             .key(key)
@@ -284,7 +284,7 @@ fn details(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(col().gap(10.0).child(section(&glyphs::GLOBE, "Spoken language", "For captions", t)).child(languages))
 }
 
-fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn about(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let about = TextArea::new(&s.brief.about)
         .label("What do you want?")
         .placeholder("Describe the video: what it is about, the mood, the music, the effects and titles you like, anything to keep or leave out.")
@@ -296,7 +296,7 @@ fn about(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
     col().w_full().gap(10.0).child(section(&icons::COMMENT, "What do you want?", "In any language", t)).child(about)
 }
 
-fn footer(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) -> El {
+fn footer(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> El {
     let mut right = row().gap(8.0).center_y();
     if !s.is_empty() {
         right = right.child(

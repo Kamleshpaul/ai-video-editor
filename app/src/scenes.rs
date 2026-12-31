@@ -7,13 +7,13 @@ use crate::state::{
     AppState, ChatMessage, ChatRole, ExportPhase, InspectorTab,
 };
 use rune::Pixels;
-use ai_video_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
-use ai_video_core::{
+use genshorts_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
+use genshorts_core::{
     Asset, AssetKind, Canvas, CaptionSettings, Clip, ClipContent, ColorAdjust, EditCommand, Fit, Motion,
     Project, Rgba, StylePack, StyleReference, TextAnimation, TextStyle, Track, TrackKind,
     Transcript, Transform, Transition, TransitionKind, Word, Highlight, Align,
 };
-use ai_video_media::FontInfo;
+use genshorts_media::FontInfo;
 use std::path::PathBuf;
 
 #[allow(clippy::type_complexity)]
@@ -47,7 +47,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
 fn scene_empty(s: &mut AppState) {
     s.scene_mode = true;
     s.open_empty_window = true;
-    s.history = ai_video_core::History::new(Project::default());
+    s.history = genshorts_core::History::new(Project::default());
     s.messages.clear();
     s.selected_clips.clear();
     s.detected_agents = fake_agents();
@@ -68,7 +68,7 @@ fn scene_start(s: &mut AppState) {
 fn scene_comments(s: &mut AppState) {
     populate_rich_project(s);
     for (at, text) in [(45, "Start closer on my face"), (190, "This shot is too long"), (330, "Bigger title, and make it yellow")] {
-        let _ = s.history.apply("Comment", &[ai_video_core::EditCommand::AddComment { at, text: text.into() }]);
+        let _ = s.history.apply("Comment", &[genshorts_core::EditCommand::AddComment { at, text: text.into() }]);
     }
     s.comment_draft = Some(crate::comments::CommentDraft { at: s.playhead, text: rune::TextEdit::new("Music is too loud here") });
 }
@@ -110,7 +110,7 @@ pub fn scene_home(s: &mut AppState) {
     for (i, (name, seconds, mins)) in
         [("Kyoto in 48 hours", 14.5, 4), ("Coffee launch", 28.0, 190), ("Untitled reel", 0.0, 3000)].iter().enumerate()
     {
-        let path = PathBuf::from(format!("/Users/demo/Movies/AI Video Editor/{name}.aivideo"));
+        let path = PathBuf::from(format!("/Users/demo/Movies/Genshorts/{name}.genshorts"));
         let modified = now - std::time::Duration::from_secs(mins * 60);
         if *seconds > 0.0 {
             let picture = synth_preview_reel(180 + i as u32, 320);
@@ -655,8 +655,8 @@ pub fn populate_rich_project(s: &mut AppState) {
     };
 
     let name = project.name.clone();
-    s.history = ai_video_core::History::new(project);
-    s.project_path = Some(PathBuf::from("/Users/demo/Movies/AI Video Editor/Kyoto 48h Reel.aivideo"));
+    s.history = genshorts_core::History::new(project);
+    s.project_path = Some(PathBuf::from("/Users/demo/Movies/Genshorts/Kyoto 48h Reel.genshorts"));
     s.rename_edit = rune::TextEdit::new(&name);
     s.export = crate::state::ExportState::new(&name);
     s.playhead = 62;

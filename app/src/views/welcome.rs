@@ -5,12 +5,12 @@ use crate::glyphs;
 use crate::jobs;
 use crate::projects::Screen;
 use crate::state::AppState;
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
-use ai_video_agent::AgentInfo;
+use genshorts_agent::AgentInfo;
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut list = col().w_full().gap(6.0);
     if s.detected_agents.is_empty() {
         list = list.child(
@@ -66,6 +66,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(
             col()
                 .gap(6.0)
+                .child(rune::el().pb(8.0).child(icon(&icons::LOGO, 40.0).color(t.text_primary)))
                 .child(
                     text(if first_time { "How do you want to edit?" } else { "Connect an AI" })
                         .font(TextStyle::new(22.0, 600.0).lh(28.0))
@@ -94,7 +95,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(el().grow(1.0))
 }
 
-fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: AiVideoTokens) -> El {
+fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El {
     let kind = agent.kind;
     let installed = agent.path.is_some();
     let using = !s.settings.by_hand && s.settings.welcomed && s.settings.agent == Some(kind) && agent.ready();

@@ -1,4 +1,4 @@
-//! AI Video Editor — prompt-driven short-form video editor for macOS and Windows.
+//! Genshorts — prompt-driven short-form video editor for macOS and Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")] // No console behind the window.
 
 mod ai;
@@ -37,7 +37,7 @@ fn main() {
         Ok(LaunchMode::Done) => {}
         Ok(LaunchMode::Gui { open_paths }) => {
             let initial = AppState::new(open_paths);
-            let spec = AppSpec::without_init("AI Video Editor", (1360.0, 860.0), views::view);
+            let spec = AppSpec::without_init("Genshorts", (1360.0, 860.0), views::view);
             let spec = AppSpec {
                 min_size: Some((1000.0, 640.0)),
                 scenes: scenes::SCENES,

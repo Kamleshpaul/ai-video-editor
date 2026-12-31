@@ -3,7 +3,7 @@
 use super::picker::brand;
 use crate::jobs::ProjectCard;
 use crate::state::{AppState, format_secs};
-use crate::theme::{AiVideoTokens, icons};
+use crate::theme::{GenshortsTokens, icons};
 use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit};
 use std::time::SystemTime;
@@ -11,7 +11,7 @@ use std::time::SystemTime;
 const CARD_W: f32 = 216.0;
 const COLUMN_W: f32 = CARD_W * 4.0 + 16.0 * 3.0;
 
-pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let count = s.shelf.cards.len();
     let head = row()
         .w_full()
@@ -73,7 +73,7 @@ pub fn view(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
 }
 
 /// Which AI new edits go to.
-fn ai_line(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn ai_line(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut line = row()
         .key("home-ai")
         .role("button")
@@ -98,7 +98,7 @@ fn ai_line(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         .child(text("Change").font(TextStyle::new(12.5, 500.0)).color(t.accent_text))
 }
 
-fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: AiVideoTokens) -> El {
+fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: GenshortsTokens) -> El {
     let picture = el().w_full().h(150.0).fill(t.surface_stage).center();
     let picture = match s.shelf.posters.get(&card.path) {
         Some((_, px)) => picture.child(el().w_full().h_full().pixels_fit(px, SurfaceFit::Fit)),
@@ -152,7 +152,7 @@ fn project_card(s: &AppState, index: usize, card: &ProjectCard, k: &Kit, t: AiVi
 }
 
 /// Asks before a project goes to the Trash.
-pub fn confirm_delete(s: &AppState, k: &Kit, t: AiVideoTokens, overlays: &mut Vec<El>) {
+pub fn confirm_delete(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
     let Some(card) = &s.shelf.deleting else { return };
     let path = card.path.clone();
     let body = text(format!(

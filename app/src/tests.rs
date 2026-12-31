@@ -4,8 +4,8 @@ use crate::scenes;
 use crate::state::{AppState, ChatRole, DropPlacement, TimelineDrag};
 use crate::views;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
-use ai_video_agent::AgentEvent;
-use ai_video_core::{EditCommand, Frame, Project};
+use genshorts_agent::AgentEvent;
+use genshorts_core::{EditCommand, Frame, Project};
 use std::path::PathBuf;
 
 fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
@@ -14,7 +14,7 @@ fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     let spec = AppSpec {
         setup: Some(|s: &mut AppState, w| s.setup_runtime(w)),
         poll: Some(|s: &mut AppState, secs, tx| s.poll(secs) | s.follow_playhead(tx)),
-        ..AppSpec::without_init("AI Video Editor Test", (1360.0, 860.0), views::view)
+        ..AppSpec::without_init("Genshorts Test", (1360.0, 860.0), views::view)
     };
     App::new(spec)
         .with_state(state)
@@ -58,7 +58,7 @@ fn v1_duration(rt: &Runtime<AppState>) -> Frame {
 #[test]
 fn split_delete_trim_move_and_undo_through_history() {
     if !sample_project_ready() {
-        eprintln!("skipping edit engine test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping edit engine test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -127,7 +127,7 @@ fn split_delete_trim_move_and_undo_through_history() {
 #[test]
 fn transcript_cut_removes_spoken_words() {
     if !sample_project_ready() {
-        eprintln!("skipping transcript cut test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping transcript cut test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -232,7 +232,7 @@ fn lane_point_for_frame(rt: &Runtime<AppState>, lane_key: &str, frame: Frame) ->
 #[test]
 fn drag_asset_onto_v1_inserts_selects_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -278,7 +278,7 @@ fn drag_asset_onto_v1_inserts_selects_and_undoes() {
 #[test]
 fn drag_asset_onto_v2_shows_ghost_places_and_undoes() {
     if !sample_project_ready() {
-        eprintln!("skipping drag asset v2 test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping drag asset v2 test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -403,7 +403,7 @@ fn drag_asset_escape_cancels_without_editing() {
 #[test]
 fn plain_click_on_asset_still_appends_to_v1() {
     if !sample_project_ready() {
-        eprintln!("skipping plain click test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping plain click test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -423,7 +423,7 @@ fn plain_click_on_asset_still_appends_to_v1() {
 #[test]
 fn drag_clip_vertically_v1_to_v2_and_refuses_occupied_or_wrong_kind() {
     if !sample_project_ready() {
-        eprintln!("skipping clip drag test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping clip drag test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -536,7 +536,7 @@ fn finder_drop_on_lane_records_target_track_and_frame() {
 #[test]
 fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
     if !sample_project_ready() {
-        eprintln!("skipping occupied v2 asset drag test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping occupied v2 asset drag test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -580,7 +580,7 @@ fn drag_asset_onto_occupied_v2_signals_new_track_matching_core() {
 #[test]
 fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
     if !sample_project_ready() {
-        eprintln!("skipping v2->v1 clip drag test while ai-video-core::edit::apply is still stubbed");
+        eprintln!("skipping v2->v1 clip drag test while genshorts-core::edit::apply is still stubbed");
         return;
     }
 
@@ -652,7 +652,7 @@ fn working_state() -> AppState {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aivideo-app-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("genshorts-app-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -667,7 +667,7 @@ fn a_new_project_never_takes_another_ones_file() {
     let first = s.claim_project_path("Same name");
     let second = s.claim_project_path("Same name");
     assert_ne!(first, second);
-    assert!(second.ends_with("Same name 2.aivideo"), "{second:?}");
+    assert!(second.ends_with("Same name 2.genshorts"), "{second:?}");
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn switching_projects_keeps_each_ones_work_apart() {
     use crate::jobs::JobEvent;
     use crate::projects::Screen;
     let dir = temp_dir("switch");
-    let (a, b) = (dir.join("a.aivideo"), dir.join("b.aivideo"));
+    let (a, b) = (dir.join("a.genshorts"), dir.join("b.genshorts"));
     let mut s = working_state();
     s.open_loaded_project(named("A"), a.clone());
     assert!(!s.autosave_dirty, "opening is not an edit");
@@ -721,7 +721,7 @@ fn switching_projects_keeps_each_ones_work_apart() {
 #[test]
 fn a_project_cannot_be_left_during_an_export() {
     let mut s = working_state();
-    s.open_loaded_project(named("A"), "/nowhere/a.aivideo".into());
+    s.open_loaded_project(named("A"), "/nowhere/a.genshorts".into());
     s.export.phase = crate::state::ExportPhase::Running;
     s.new_project();
     assert_eq!(s.history.project().name, "A");
@@ -730,7 +730,7 @@ fn a_project_cannot_be_left_during_an_export() {
 
 #[test]
 fn the_model_choice_is_kept_and_always_named() {
-    use ai_video_agent::AgentKind;
+    use genshorts_agent::AgentKind;
     let mut s = working_state();
     s.settings.agent = Some(AgentKind::Claude);
     s.settings.model = Some("claude-sonnet-5-6".into());
@@ -917,7 +917,7 @@ fn comments_are_written_at_the_playhead_and_sent_together() {
 }
 
 /// The whole way through with a real agent, on a copy of a project whose footage has transcripts:
-/// `LIVE_PROJECT=copy.aivideo LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
+/// `LIVE_PROJECT=copy.genshorts LIVE_REFERENCE=ref.mp4 cargo test … live -- --ignored --nocapture`.
 #[test]
 #[ignore = "uses a signed-in Claude account"]
 fn live_start_screen_then_comments() {
@@ -939,9 +939,9 @@ fn live_start_screen_then_comments() {
         println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
     };
     wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
-    s.choose_model(ai_video_agent::AgentKind::Claude, None);
+    s.choose_model(genshorts_agent::AgentKind::Claude, None);
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
-    s.choose_model(ai_video_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_model(genshorts_agent::AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
 
     s.brief.open = true;
@@ -952,7 +952,7 @@ fn live_start_screen_then_comments() {
     assert!(s.agent_busy);
     wait(&mut s, "edit", &|s| !s.agent_busy);
     let edited = s.history.project().clone();
-    edited.save(&path.with_file_name("live-edit.aivideo")).unwrap();
+    edited.save(&path.with_file_name("live-edit.genshorts")).unwrap();
 
     for (at, text) in [(10, "Zoom in closer here"), (90, "Make the captions yellow from here on, whole video is fine")] {
         s.apply_edit("Comment", &[EditCommand::AddComment { at, text: text.into() }]).unwrap();
@@ -963,7 +963,7 @@ fn live_start_screen_then_comments() {
         println!("[{:?}] {}", m.role, m.text);
     }
     println!("{:.1} s long, {} open", s.history.project().seconds(s.history.project().duration()), s.open_comments().len());
-    s.history.project().save(&path.with_file_name("live-fixed.aivideo")).unwrap();
+    s.history.project().save(&path.with_file_name("live-fixed.genshorts")).unwrap();
     assert!(s.open_comments().is_empty());
 }
 
@@ -1025,9 +1025,9 @@ fn questions_that_cannot_be_shown_are_refused() {
     assert!(s.questions.is_empty());
 }
 
-fn title_style(rt: &Runtime<AppState>) -> ai_video_core::TextStyle {
+fn title_style(rt: &Runtime<AppState>) -> genshorts_core::TextStyle {
     match &rt.state.history.project().clip("c_t1").unwrap().1.content {
-        ai_video_core::ClipContent::Text { style, .. } => style.clone(),
+        genshorts_core::ClipContent::Text { style, .. } => style.clone(),
         _ => panic!("c_t1 is a title"),
     }
 }
@@ -1074,7 +1074,7 @@ fn a_typed_title_is_kept_without_enter_and_undone_at_once() {
     rt.state.select_clip("c_t1".into(), false);
     rt.frame(0.016);
     let text = |rt: &Runtime<AppState>| match &rt.state.history.project().clip("c_t1").unwrap().1.content {
-        ai_video_core::ClipContent::Text { text, .. } => text.clone(),
+        genshorts_core::ClipContent::Text { text, .. } => text.clone(),
         _ => String::new(),
     };
     let (before, steps) = (text(&rt), rt.state.history.depth());
@@ -1156,7 +1156,7 @@ fn a_lost_file_is_reconnected_when_imported_again() {
 #[test]
 fn a_conversation_is_still_there_after_a_restart() {
     let dir = temp_dir("chat");
-    let path = dir.join("Trip.aivideo");
+    let path = dir.join("Trip.genshorts");
     named("Trip").save(&path).unwrap();
     let wait = |s: &mut AppState, done: &dyn Fn(&AppState) -> bool| {
         for i in 0..400 {
@@ -1219,9 +1219,9 @@ fn live_the_ai_asks_and_goes_on_with_the_answer() {
         println!("== {what}: {:.0} s", from.elapsed().as_secs_f64());
     };
     wait(&mut s, "agents", &|s| !s.detected_agents.is_empty());
-    s.choose_model(ai_video_agent::AgentKind::Claude, None);
+    s.choose_model(genshorts_agent::AgentKind::Claude, None);
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
-    s.choose_model(ai_video_agent::AgentKind::Claude, Some(sonnet));
+    s.choose_model(genshorts_agent::AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
     s.send_prompt("Add a title with my shop's name at the start. You don't know the name or which look I want, so ask me first.");
     wait(&mut s, "questions", &|s| !s.questions.is_empty());
@@ -1373,13 +1373,13 @@ fn the_wheel_and_a_pinch_zoom_where_the_pointer_is() {
     assert!((under(&rt) - frame).abs() < 1.0);
 }
 
-fn transition_into(rt: &Runtime<AppState>, clip: &str) -> Option<ai_video_core::Transition> {
+fn transition_into(rt: &Runtime<AppState>, clip: &str) -> Option<genshorts_core::Transition> {
     rt.state.history.project().clip(clip).unwrap().1.transition
 }
 
 #[test]
 fn a_transition_is_dropped_on_a_cut_changed_there_and_stretched() {
-    use ai_video_core::TransitionKind;
+    use genshorts_core::TransitionKind;
     let mut rt = test_runtime(scenes::populate_rich_project);
     rt.state.selected_clips.clear();
     let _ = rt.state.history.apply("clear", &[EditCommand::SetAllTransitions { transition: None }]);
@@ -1444,7 +1444,7 @@ fn an_effect_is_dropped_on_a_clip() {
     rt.pointer_up(to.0, to.1);
     rt.frame(0.016);
     let effects = &rt.state.history.project().clip("c_ov1").unwrap().1.effects;
-    assert_eq!(effects.iter().map(|e| e.kind).collect::<Vec<_>>(), [ai_video_core::EffectKind::Glow]);
+    assert_eq!(effects.iter().map(|e| e.kind).collect::<Vec<_>>(), [genshorts_core::EffectKind::Glow]);
 }
 
 #[test]
@@ -1517,9 +1517,9 @@ fn click(rt: &mut Runtime<AppState>, (x, y): (f32, f32)) {
 
 /// Zoomed in on a real file, every picture is the one from its own moment.
 #[test]
-#[ignore = "needs a video: AIVIDEO_SAMPLE=clip.mp4"]
+#[ignore = "needs a video: GENSHORTS_SAMPLE=clip.mp4"]
 fn live_zooming_in_loads_closer_pictures() {
-    let path = PathBuf::from(std::env::var("AIVIDEO_SAMPLE").unwrap());
+    let path = PathBuf::from(std::env::var("GENSHORTS_SAMPLE").unwrap());
     let mut rt = test_runtime(|_| {});
     rt.frame(0.016);
     rt.update(|s, _| s.import_paths(std::slice::from_ref(&path)));
@@ -1552,7 +1552,7 @@ fn live_zooming_in_loads_closer_pictures() {
 
 /// A long edit: 120 clips, 3,000 spoken words and a long chat.
 fn long_project(s: &mut AppState) {
-    use ai_video_core::Word;
+    use genshorts_core::Word;
     scenes::populate_rich_project(s);
     let words = (0..3000).map(|i| Word { text: format!("word{i}"), start: f64::from(i) * 0.4, end: f64::from(i) * 0.4 + 0.3 }).collect();
     let mut p = Project::clone(s.history.project());
@@ -1566,13 +1566,13 @@ fn long_project(s: &mut AppState) {
             let mut clip = first.clone();
             clip.id = format!("long{i}");
             (clip.start, clip.duration) = (i * 60, 60);
-            if let ai_video_core::ClipContent::Media { source_in, .. } = &mut clip.content {
+            if let genshorts_core::ClipContent::Media { source_in, .. } = &mut clip.content {
                 *source_in = i as f64 * 2.0;
             }
             clip
         })
         .collect();
-    s.history = ai_video_core::History::new(p);
+    s.history = genshorts_core::History::new(p);
     let talk = s.messages.clone();
     for i in 0..20u64 {
         s.messages.extend(talk.iter().cloned().map(|mut m| {
@@ -1628,7 +1628,7 @@ fn only_captions_and_words_in_view_are_built() {
 }
 
 /// How long a frame takes while playing, scrolling, zooming and dragging a slider:
-/// `cargo test -p ai-video-editor how_long -- --ignored --nocapture --test-threads 1`.
+/// `cargo test -p genshorts how_long -- --ignored --nocapture --test-threads 1`.
 #[test]
 #[ignore = "a measurement"]
 fn how_long_frames_take() {
@@ -1665,7 +1665,7 @@ fn how_long_frames_take() {
         time("a slider", &mut |rt, i| {
             rt.update(|s, _| {
                 s.trying = true;
-                let transform = ai_video_core::Transform { opacity: 0.3 + i as f32 * 0.01, ..Default::default() };
+                let transform = genshorts_core::Transform { opacity: 0.3 + i as f32 * 0.01, ..Default::default() };
                 let _ = s.apply_edit("Set opacity", &[EditCommand::UpdateClip {
                     clip: "long1".into(), volume: None, fade_in: None, fade_out: None,
                     transform: Some(transform), fit: None, motion: None, color: None, text: None, style: None,
@@ -1702,4 +1702,12 @@ fn deleting_a_project_asks_first() {
     rt.click("delete-confirm-btn");
     rt.frame(0.016);
     assert_eq!(names(&rt), [before[0].clone(), before[2].clone()]);
+}
+
+#[test]
+fn projects_from_before_the_app_was_renamed_still_open() {
+    use crate::jobs::is_project;
+    use std::path::Path;
+    assert!(is_project(Path::new("/a/Trip.genshorts")) && is_project(Path::new("/a/Trip.aivideo")) && is_project(Path::new("/a/TRIP.AIVIDEO")));
+    assert!(!is_project(Path::new("/a/Trip.mp4")) && !is_project(Path::new("/a/aivideo")));
 }

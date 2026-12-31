@@ -5,7 +5,7 @@ use crate::projects::Screen;
 use crate::state::AppState;
 use rune::TextEdit;
 use std::path::PathBuf;
-use ai_video_core::{AssetKind, EditCommand};
+use genshorts_core::{AssetKind, EditCommand};
 
 pub const LENGTHS: [Option<u32>; 5] = [None, Some(15), Some(30), Some(60), Some(90)];
 

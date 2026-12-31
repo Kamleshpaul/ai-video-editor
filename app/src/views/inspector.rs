@@ -5,13 +5,13 @@
 
 use crate::glyphs;
 use crate::state::{AppState, InspectorTab};
-use crate::theme::{AiVideoTokens, icons, mono_style, section_label_style};
+use crate::theme::{GenshortsTokens, icons, mono_style, section_label_style};
 use crate::views::preview::rgba_to_color;
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch, TextInput,
 };
-use ai_video_core::{
+use genshorts_core::{
     Clip, ClipContent, ColorAdjust, EditCommand, Effect, EffectKind, Fit, Highlight, Motion, Rgba,
     TransitionKind, Word,
 };
@@ -20,7 +20,7 @@ use std::ops::Range;
 pub fn view(
     s: &AppState,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     width: f32,
     _overlays: &mut Vec<El>,
 ) -> El {
@@ -91,7 +91,7 @@ pub fn view(
         )
 }
 
-fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn style_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
     // Font picker with search + Add font file…
     let query = s.font_search.text.trim().to_lowercase();
@@ -254,7 +254,7 @@ fn style_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
         )
 }
 
-fn clip_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let Some(clip) = s.selected_clip() else {
         return col()
             .key("inspector-clip-empty")
@@ -497,7 +497,7 @@ pub const EFFECTS: [(&str, EffectKind); 10] = [
 ];
 
 /// Press to add or remove; each one on gets a strength.
-fn effects_section(clip: &Clip, k: &Kit, t: AiVideoTokens) -> El {
+fn effects_section(clip: &Clip, k: &Kit, t: GenshortsTokens) -> El {
     let (id, now) = (clip.id.clone(), clip.effects.clone());
     let mut part = section(&icons::WAND, "Effects", t).child(chips("clip-effect", &EFFECTS, glyphs::effect, |kind| clip.effects.iter().any(|e| e.kind == kind), k, t, move |st, kind| {
         let mut next = now.clone();
@@ -530,7 +530,7 @@ pub fn chips<T: Copy + 'static>(
     mark: impl Fn(T) -> &'static Icon,
     active: impl Fn(T) -> bool,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_pick: impl Fn(&mut AppState, T) + Clone + 'static,
 ) -> El {
     row().w_full().gap(5.0).flex_wrap().children(choices.iter().map(|&(label, value)| {
@@ -553,7 +553,7 @@ pub fn chips<T: Copy + 'static>(
     }))
 }
 
-fn captions_tab(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn captions_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
 
     let toggle = Switch::new(p.captions.enabled)
@@ -741,7 +741,7 @@ fn paragraphs(words: &[Word]) -> Vec<Range<usize>> {
     parts
 }
 
-fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: AiVideoTokens) -> El {
+fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: GenshortsTokens) -> El {
     let mut flow = row().w_full().gap(3.0).flex_wrap();
     let p = s.history.project();
     let Some(words) = p.asset(asset).and_then(|a| a.transcript.as_ref()).map(|tr| &tr.words) else { return flow };
@@ -761,7 +761,7 @@ fn paragraph(s: &AppState, asset: &str, part: Range<usize>, k: &Kit, t: AiVideoT
     flow
 }
 
-fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: AiVideoTokens) -> El {
+fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: GenshortsTokens) -> El {
     let id = asset.to_string();
     if s.word_edit_target.as_ref().is_some_and(|(a, at)| a == asset && *at == i) {
         return el().w(84.0).child(
@@ -804,7 +804,7 @@ fn spoken_word(s: &AppState, asset: &str, i: usize, word: &Word, k: &Kit, t: AiV
         )
 }
 
-fn language_list(s: &AppState, k: &Kit, t: AiVideoTokens) -> El {
+fn language_list(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut lines = col().key("captions-language").w_full().gap(4.0);
     // Two to a line: the names don't fit across the panel together.
     for pair in crate::ai::LANGUAGES.chunks(2) {
@@ -842,7 +842,7 @@ fn pill_row(
     labels: &[(&'static Icon, &'static str)],
     active_idx: usize,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_pick: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     row()
@@ -879,7 +879,7 @@ fn pill_row(
 }
 
 /// The name of a control, above it.
-fn caption(mark: &'static Icon, label: &'static str, k: &Kit, t: AiVideoTokens) -> El {
+fn caption(mark: &'static Icon, label: &'static str, k: &Kit, t: GenshortsTokens) -> El {
     row()
         .gap(6.0)
         .center_y()
@@ -887,7 +887,7 @@ fn caption(mark: &'static Icon, label: &'static str, k: &Kit, t: AiVideoTokens) 
         .child(text(label).font(k.ty.small).color(t.text_secondary))
 }
 
-fn section(mark: &'static Icon, title: &str, t: AiVideoTokens) -> El {
+fn section(mark: &'static Icon, title: &str, t: GenshortsTokens) -> El {
     col()
         .w_full()
         .gap(8.0)
@@ -910,7 +910,7 @@ pub fn slider_row(
     readout: String,
     key: &'static str,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     on_set: impl Fn(&mut AppState, f32) + 'static,
 ) -> El {
     col()
@@ -955,7 +955,7 @@ fn grade_slider(
     max: f32,
     key: &'static str,
     k: &Kit,
-    t: AiVideoTokens,
+    t: GenshortsTokens,
     update: impl Fn(ColorAdjust, f32) -> ColorAdjust + 'static,
 ) -> El {
     let readout = format!("{value:+.2}");

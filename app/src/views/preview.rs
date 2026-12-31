@@ -3,13 +3,13 @@
 //! optional safe-area guides, and transport controls underneath.
 
 use crate::state::{AppState, Placement, PreviewDrag, format_tc};
-use crate::theme::{AiVideoTokens, icons, mono_medium, mono_style};
+use crate::theme::{GenshortsTokens, icons, mono_medium, mono_style};
 use rune::{Color, Drag, El, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
-use ai_video_core::{AssetKind, Clip, ClipContent, EditCommand, Fit, Project, Rgba, Transform};
+use genshorts_core::{AssetKind, Clip, ClipContent, EditCommand, Fit, Project, Rgba, Transform};
 
 /// `room` is how wide the pane is.
-pub fn view(s: &AppState, room: f32, k: &Kit, t: AiVideoTokens) -> El {
+pub fn view(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
     let proj = s.history.project();
     let ratio = (proj.canvas.width.max(1) as f32) / (proj.canvas.height.max(1) as f32);
 
@@ -214,10 +214,10 @@ fn scene_overlays(s: &AppState) -> El {
             };
             let is_hi = i == active_idx;
             let mut chip = el().px(if is_hi { 4.0 } else { 0.0 }).py(1.0).radius(4.0);
-            if is_hi && p.style.caption.highlight == ai_video_core::Highlight::Box {
+            if is_hi && p.style.caption.highlight == genshorts_core::Highlight::Box {
                 chip = chip.fill(hi);
             }
-            let c = if is_hi && p.style.caption.highlight == ai_video_core::Highlight::Box {
+            let c = if is_hi && p.style.caption.highlight == genshorts_core::Highlight::Box {
                 Color::BLACK
             } else if is_hi {
                 hi
@@ -257,7 +257,7 @@ fn scene_overlays(s: &AppState) -> El {
     layer
 }
 
-fn safe_area_overlay(t: AiVideoTokens) -> El {
+fn safe_area_overlay(t: GenshortsTokens) -> El {
     el().key("safe-area-guides")
         .absolute(0.0, 0.0)
         .w_full()
@@ -304,7 +304,7 @@ pub fn place(clip: &Clip, at: Placement) -> EditCommand {
     let (mut transform, mut style) = (None, None);
     match &clip.content {
         ClipContent::Text { style: now, .. } => {
-            style = Some(ai_video_core::TextStyle { x: at.x, y: at.y, size: at.scale, ..now.clone() });
+            style = Some(genshorts_core::TextStyle { x: at.x, y: at.y, size: at.scale, ..now.clone() });
         }
         ClipContent::Media { .. } => {
             transform = Some(Transform { x: at.x - 0.5, y: at.y - 0.5, scale: at.scale, ..clip.transform });
@@ -374,7 +374,7 @@ fn boxed(key: String, at: Placement, (w, h): (f32, f32)) -> El {
 
 /// The selected clip's frame and handle, and every visible title, ready to be pressed or dragged.
 /// Selecting a title keeps its key, so the press that selects it can go on to move it.
-fn handles(s: &AppState, t: AiVideoTokens) -> El {
+fn handles(s: &AppState, t: GenshortsTokens) -> El {
     let p = s.history.project();
     let mut layer = el().key("preview-handles").absolute(0.0, 0.0).w_full().h_full();
     let mut corner = None;
@@ -487,7 +487,7 @@ fn drag_clip(st: &mut AppState, id: &str, drag: Drag, scaling: bool, tx: &mut Tx
     }
 }
 
-fn transport_bar(s: &AppState, room: f32, k: &Kit, t: AiVideoTokens) -> El {
+fn transport_bar(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
     let fps = p.canvas.fps;
     let total = p.duration();

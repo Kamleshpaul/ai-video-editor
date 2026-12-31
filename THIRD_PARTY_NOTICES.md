@@ -1,6 +1,6 @@
 # Third-party notices
 
-AI Video Editor is an independent project. It is not made or endorsed by T3 Tools Inc.
+Genshorts is an independent project. It is not made or endorsed by T3 Tools Inc.
 
 ## T3 Code
 

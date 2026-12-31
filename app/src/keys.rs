@@ -3,7 +3,7 @@
 use crate::jobs::Zone;
 use crate::projects::Screen;
 use crate::state::AppState;
-use ai_video_core::Frame;
+use genshorts_core::Frame;
 use rune::{Key, KeyEvent, Tx};
 
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -262,7 +262,7 @@ pub fn open_zone_dialog(zone: Zone, folder: bool, tx: &mut Tx) {
 
 pub fn open_project_dialog(tx: &mut Tx) {
     let mut opts = rune::FileDialogOptions::new()
-        .filter("AI Video Editor Project", &["aivideo"]);
+        .filter("Genshorts Project", &crate::jobs::PROJECT_EXTENSIONS);
     opts.title = "Open project".into();
     tx.open_file(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(path)) = res {
