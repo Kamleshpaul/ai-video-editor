@@ -27,6 +27,7 @@ struct Photo<P> {
     /// None when it can't be opened, so that not every frame tries again.
     picture: Option<P>,
     bytes: usize,
+    /// When it was last used, or found not to open.
     used: Instant,
 }
 
@@ -42,10 +43,15 @@ struct Shelf<P> {
 }
 
 impl<P: Clone> Shelf<P> {
-    fn take(&mut self, key: &Key) -> Option<Option<P>> {
+    /// None when it isn't here, or couldn't be opened longer than `again` ago.
+    fn take(&mut self, key: &Key, again: Duration) -> Option<Option<P>> {
         let at = self.photos.iter().position(|p| p.key == *key)?;
         let mut photo = self.photos.remove(at)?;
-        photo.used = Instant::now();
+        if photo.picture.is_some() {
+            photo.used = Instant::now();
+        } else if photo.used.elapsed() > again {
+            return None;
+        }
         let picture = photo.picture.clone();
         self.photos.push_back(photo);
         Some(picture)
@@ -61,6 +67,8 @@ pub(crate) struct Photos<P> {
     /// How many bytes to keep, but for those used within `recent`: the next frame may show them too.
     most: usize,
     recent: Duration,
+    /// How long until one that couldn't be opened is tried again. It may be on its way from iCloud.
+    again: Duration,
 }
 
 /// Lets the others know that nobody is opening this one any more, however that ended.
@@ -84,6 +92,7 @@ impl<P> Photos<P> {
             open,
             most: 192 << 20,
             recent: Duration::from_secs(1),
+            again: Duration::from_secs(3),
         }
     }
 
@@ -98,7 +107,7 @@ impl<P: Clone + Send> Photos<P> {
         let key = Key::of(path, side)?;
         let mut shelf = self.shelf();
         loop {
-            if let Some(there) = shelf.take(&key) {
+            if let Some(there) = shelf.take(&key, self.again) {
                 return there;
             }
             if !shelf.busy.contains(&key) {
@@ -147,7 +156,7 @@ impl<P: Clone + Send> Photos<P> {
         }
         let mut shelf = self.shelf();
         for key in soon {
-            if shelf.take(&key).is_none() && !shelf.busy.contains(&key) && !shelf.soon.contains(&key) {
+            if shelf.take(&key, self.again).is_none() && !shelf.busy.contains(&key) && !shelf.soon.contains(&key) {
                 shelf.soon.push_back(key);
             }
         }
@@ -184,7 +193,11 @@ pub(crate) fn side(project: &Project, asset: &Asset, clip: &Clip, fit: Fit, canv
     }
     // Half as large again: with less it comes out soft, and moves and effects bring it closer still.
     let steps = (want * 1.5).max(64.0).log2() * 2.0;
-    2_f64.powf(steps.ceil() / 2.0).ceil().min(8192.0) as u32
+    // At most as many pixels as a photo 8192 long has, about 200 MB. A long screenshot may be
+    // longer then, up to what graphics cards take, or there would be too few across.
+    let (w, h) = (f64::from(asset.width.max(1)), f64::from(asset.height.max(1)));
+    let most = (8192.0 * 6144.0 * w.max(h) / w.min(h)).sqrt().clamp(8192.0, 16384.0);
+    2_f64.powf(steps.ceil() / 2.0).ceil().min(most) as u32
 }
 
 #[cfg(test)]
@@ -252,6 +265,20 @@ mod tests {
             assert_eq!(photos.get(&path, 512), None);
         }
         assert_eq!(OPENED.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn one_that_could_not_be_opened_is_tried_again_later() {
+        let mut photos = Photos::new(read);
+        let path = file("cloud.jpg", "broken");
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(photos.get(&path, 512), None);
+        // It has arrived, and says it is as old as ever.
+        std::fs::write(&path, "sea").unwrap();
+        std::fs::File::options().append(true).open(&path).unwrap().set_modified(written).unwrap();
+        assert_eq!(photos.get(&path, 512), None, "not on the next frame");
+        photos.again = Duration::ZERO;
+        assert_eq!(photos.get(&path, 512).as_deref(), Some("sea at 512"));
     }
 
     #[test]
@@ -326,6 +353,12 @@ mod tests {
         sizes.dedup();
         assert!(sizes.len() <= 8, "{sizes:?}");
         project.tracks[0].clips[0].transform.scale = 5.0;
-        assert!(of(&project, 0, 2160.0, 3840.0) <= 8192.0, "no larger than graphics cards take");
+        assert!(of(&project, 0, 2160.0, 3840.0) <= 8192.0, "no larger than the memory allows");
+        // A long screenshot as wide as the canvas: 1290x20000 has to have about 1080 across.
+        project.tracks[0].clips[0].transform.scale = 1.0;
+        (project.assets[0].width, project.assets[0].height) = (1290, 20000);
+        let long = of(&project, 0, 1080.0, 1920.0);
+        assert!(long / 20000.0 * 1290.0 > 1080.0 * 0.95, "{long}");
+        assert!(long <= 16384.0, "no longer than graphics cards take");
     }
 }

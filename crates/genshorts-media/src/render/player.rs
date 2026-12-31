@@ -48,6 +48,10 @@ struct WakeState {
 
 struct FallbackClock {
     active: bool,
+    /// How often it was stopped, to notice that while a reader is being made.
+    stops: u64,
+    /// Nothing has come from the reader yet.
+    fresh: bool,
     start_instant: Instant,
     start_frame: Frame,
     /// Since when the picture has been without AVPlayer's clock.
@@ -503,26 +507,41 @@ impl PlayerInner {
             }
             fb.video_out = None;
             fb.active = false;
+            fb.stops += 1;
         }
+        self.forget_stall();
+    }
+
+    fn forget_stall(&self) {
         if let Ok(mut s) = self.avp_stall_since.lock() {
             *s = None;
         }
     }
 
+    /// Reads on from `start_frame`, also when it was reading elsewhere. It counts as running all
+    /// the while, so whoever pauses or seeks meanwhile knows that AVPlayer stayed behind.
     fn start_fallback_reader(&self, start_frame: Frame, stalled_at: f64, alone_since: Instant) {
-        self.stop_fallback();
+        let stops = match self.fallback.lock() {
+            Ok(mut fb) => {
+                if let Some(r) = fb.reader.take() {
+                    // SAFETY: a live reader, used on our serial queue.
+                    unsafe { r.0.cancelReading() };
+                }
+                fb.video_out = None;
+                fb.stops
+            }
+            Err(_) => return,
+        };
+        self.forget_stall();
         let fps = self.fps.load(Ordering::SeqCst).max(1);
         let dur = self.duration_frames.load(Ordering::SeqCst);
-        if dur <= 0 {
-            return;
-        }
-        let clamped = start_frame.clamp(0, dur.saturating_sub(1));
-        let (comp, vc) = {
-            let bg = self.built.lock().ok();
-            let Some(Some(entry)) = bg.as_deref() else {
-                return;
-            };
-            (entry.built.composition.clone(), entry.built.video_composition.clone())
+        let clamped = start_frame.clamp(0, dur.saturating_sub(1).max(0));
+        let built = self.built.lock().ok().and_then(|b| {
+            let entry = b.as_ref().filter(|_| dur > 0)?;
+            Some((entry.built.composition.clone(), entry.built.video_composition.clone()))
+        });
+        let Some((comp, vc)) = built else {
+            return self.stop_fallback();
         };
         let created = autoreleasepool(|_| unsafe {
             let video_media = objc2_av_foundation::AVMediaTypeVideo?;
@@ -550,10 +569,18 @@ impl PlayerInner {
             }
             Some((SendAssetReader(reader), SendVideoReaderOut(vout)))
         });
-        if let Some((reader, vout)) = created
-            && let Ok(mut fb) = self.fallback.lock()
-        {
-            fb.active = true;
+        let Ok(mut fb) = self.fallback.lock() else { return };
+        // Paused, moved or played anew meanwhile: that is what counts.
+        if fb.stops != stops {
+            if let Some((reader, _)) = created {
+                // SAFETY: a live reader nobody else has.
+                unsafe { reader.0.cancelReading() };
+            }
+            return;
+        }
+        fb.active = created.is_some();
+        if let Some((reader, vout)) = created {
+            fb.fresh = true;
             fb.start_instant = Instant::now();
             fb.start_frame = clamped;
             fb.alone_since = alone_since;
@@ -628,7 +655,7 @@ impl PlayerInner {
                 self.start_fallback_reader(now, stalled_at, alone_since);
             }
             let delivered = {
-                let fb = match self.fallback.lock() {
+                let mut fb = match self.fallback.lock() {
                     Ok(g) => g,
                     Err(e) => e.into_inner(),
                 };
@@ -671,6 +698,11 @@ impl PlayerInner {
                     if f >= target_f || from.elapsed() > SLOW {
                         break;
                     }
+                }
+                if fb.fresh && let Some((_, f)) = &latest {
+                    // The first picture can take long. The clock starts with it, or the next would
+                    // seem late already and it would all begin again.
+                    (fb.fresh, fb.start_frame, fb.start_instant) = (false, *f, Instant::now());
                 }
                 (latest, hit_eof, max_f)
             };
@@ -964,6 +996,8 @@ impl PreviewPlayer {
             muted: AtomicBool::new(false),
             fallback: Mutex::new(FallbackClock {
                 active: false,
+                stops: 0,
+                fresh: false,
                 start_instant: Instant::now(),
                 start_frame: 0,
                 alone_since: Instant::now(),
