@@ -1609,6 +1609,7 @@ impl AppState {
             JobEvent::Poster { asset_id, image } => {
                 if let Some(px) = thumb_to_pixels(&image) {
                     self.asset_posters.insert(asset_id, px);
+                    self.filmstrip.changed();
                 }
             }
             JobEvent::Thumbnail {
@@ -1622,6 +1623,7 @@ impl AppState {
                         entry.resize(index + 1, None);
                     }
                     entry[index] = Some(px);
+                    self.filmstrip.changed();
                 }
             }
             JobEvent::Detail(moment, image) => {
@@ -1630,6 +1632,7 @@ impl AppState {
             JobEvent::DetailsDone => self.filmstrip.done(),
             JobEvent::Waveform { asset_id, peaks } => {
                 self.waveforms.insert(asset_id, peaks);
+                self.filmstrip.changed();
             }
             JobEvent::TranscribeProgress { asset_id, progress } => self.listened(&asset_id, progress),
             JobEvent::Transcribed { asset_id, result, song } => self.heard(&asset_id, result, song),

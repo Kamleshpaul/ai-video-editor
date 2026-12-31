@@ -5,7 +5,7 @@ use crate::brief::{LENGTHS};
 use crate::jobs::Zone;
 use crate::state::{AppState, AspectPreset, format_secs};
 use crate::theme::{GenshortsTokens, icons};
-use rune::{Align, Color, El, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextArea};
 use genshorts_core::{AssetKind, EditCommand};
 
@@ -326,7 +326,7 @@ fn footer(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> 
         .w_full()
         .h(60.0)
         .justify_center()
-        .align(Align::Center)
+        .center_y()
         .fill(t.surface_chrome)
         .child(row().w_full().max_w(WIDTH + 48.0).px(24.0).center_y().justify_between().child(left).child(right))
 }

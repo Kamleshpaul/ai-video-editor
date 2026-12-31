@@ -168,7 +168,7 @@ impl AppState {
         self.playing = false;
         self.asset_posters.clear();
         self.clip_thumbs.clear();
-        self.filmstrip = Default::default();
+        self.filmstrip.clear();
         self.trial = None;
         self.timeline_x = 0.0;
         self.copied.clear();

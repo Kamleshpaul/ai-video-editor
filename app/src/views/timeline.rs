@@ -13,11 +13,14 @@ use crate::theme::{GenshortsTokens, icons, mono_style};
 use crate::views::inspector::{EFFECTS, TRANSITIONS};
 use rune::{
     Color, Cx, Drag, DragAutoScroll, DragPayload, El, PayloadDragOutcome, PayloadHover, Phase,
-    ScrollFade, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
+    ScrollFade, ScrollSpec, Shadow, Shape, SurfaceFit, TextStyle, Tx, col, el, icon,
+    memo, row, text,
 };
 use rune_kit::timeline::{compute_ruler_ticks, find_best_snap, frame_to_x, x_to_frame};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Slider};
 use genshorts_core::{Asset, AssetKind, Clip, ClipContent, EditCommand, Frame, Project, Track, TrackKind, Transition};
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 const HEADER_W: f32 = 138.0;
@@ -60,7 +63,62 @@ pub fn view(
         .child(body)
 }
 
+fn hash_color(h: &mut DefaultHasher, c: Color) {
+    c.r.to_bits().hash(h);
+    c.g.to_bits().hash(h);
+    c.b.to_bits().hash(h);
+    c.a.to_bits().hash(h);
+}
+
+fn hash_clip_content(h: &mut DefaultHasher, content: &ClipContent) {
+    match content {
+        ClipContent::Media { asset, source_in, speed, .. } => {
+            0u8.hash(h);
+            asset.hash(h);
+            source_in.to_bits().hash(h);
+            speed.to_bits().hash(h);
+        }
+        ClipContent::Text { text, .. } => {
+            1u8.hash(h);
+            text.hash(h);
+        }
+    }
+}
+
 fn media_strip(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
+    let p = s.history.project();
+    let mut hasher = DefaultHasher::new();
+    std::mem::discriminant(&s.strip).hash(&mut hasher);
+    match s.strip {
+        Strip::Media => {
+            // A replaced file gets a new picture, and a dragged one is as long as the frame rate says.
+            s.filmstrip.version().hash(&mut hasher);
+            p.canvas.fps.hash(&mut hasher);
+            for asset in &p.assets {
+                asset.id.hash(&mut hasher);
+                asset.name.hash(&mut hasher);
+                std::mem::discriminant(&asset.kind).hash(&mut hasher);
+                asset.duration.to_bits().hash(&mut hasher);
+                s.asset_posters.contains_key(&asset.id).hash(&mut hasher);
+            }
+            if let TimelineDrag::AddAsset { asset_id, .. } = &s.timeline_drag {
+                asset_id.hash(&mut hasher);
+            }
+        }
+        Strip::Transitions | Strip::Effects => {
+            if let TimelineDrag::AddLook { look, .. } = &s.timeline_drag {
+                match look {
+                    Look::Transition(kind) => (0u8, std::mem::discriminant(kind)).hash(&mut hasher),
+                    Look::Effect(kind) => (1u8, std::mem::discriminant(kind)).hash(&mut hasher),
+                }
+            }
+        }
+    }
+    let version = hasher.finish();
+    memo("media-strip", version, || media_strip_inner(s, k, t))
+}
+
+fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let p = s.history.project();
 
     let add_btn = row()
@@ -467,116 +525,147 @@ fn timeline_body(s: &AppState, k: &Kit, t: GenshortsTokens, lanes_w: f32, body_h
     let content_h = (RULER_H + tracks_h + TRACK_H_CAPTIONS).max(body_h);
 
     // Track headers (left column, fixed)
-    let mut headers = col()
-        .key("tl-headers")
-        .w(HEADER_W)
-        .h_full()
-        .fill(t.surface_chrome)
-        .child(
-            // Corner above track headers
+    let mut hdr_hash = DefaultHasher::new();
+    p.tracks.len().hash(&mut hdr_hash);
+    for track in &p.tracks {
+        track.id.hash(&mut hdr_hash);
+        track.name.hash(&mut hdr_hash);
+        std::mem::discriminant(&track.kind).hash(&mut hdr_hash);
+        track.muted.hash(&mut hdr_hash);
+        track.hidden.hash(&mut hdr_hash);
+        track.locked.hash(&mut hdr_hash);
+    }
+    p.captions.enabled.hash(&mut hdr_hash);
+    let headers = memo("tl-headers", hdr_hash.finish(), || {
+        let mut headers = col()
+            .key("tl-headers")
+            .w(HEADER_W)
+            .h_full()
+            .fill(t.surface_chrome)
+            .child(
+                // Corner above track headers
+                row()
+                    .key("tl-corner")
+                    .w_full()
+                    .h(RULER_H)
+                    .sticky_top(0.0)
+                    .fill(t.surface_chrome)
+                    .px(10.0)
+                    .center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
+                    .child(text("TRACKS").font(TextStyle::new(9.5, 600.0).tracking(0.4)).color(t.text_muted)),
+            );
+
+        for track in &p.tracks {
+            headers = headers.child(track_header(track, k, t));
+        }
+
+        // Derived captions lane header
+        headers.child(
             row()
-                .key("tl-corner")
+                .key("hdr-captions")
                 .w_full()
-                .h(RULER_H)
-                .sticky_top(0.0)
-                .fill(t.surface_chrome)
+                .h(TRACK_H_CAPTIONS)
                 .px(10.0)
+                .gap(6.0)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
-                .child(text("TRACKS").font(TextStyle::new(9.5, 600.0).tracking(0.4)).color(t.text_muted)),
-        );
-
-    for track in &p.tracks {
-        headers = headers.child(track_header(track, k, t));
-    }
-
-    // Derived captions lane header
-    headers = headers.child(
-        row()
-            .key("hdr-captions")
-            .w_full()
-            .h(TRACK_H_CAPTIONS)
-            .px(10.0)
-            .gap(6.0)
-            .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
-            .child(icon(&icons::CAPTIONS, 11.0).color(t.text_muted))
-            .child(
-                text("Captions")
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(if p.captions.enabled { t.text_secondary } else { t.text_muted }),
-            ),
-    );
+                .child(icon(&icons::CAPTIONS, 11.0).color(t.text_muted))
+                .child(
+                    text("Captions")
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(if p.captions.enabled { t.text_secondary } else { t.text_muted }),
+                ),
+        )
+    });
 
     // Ruler with ticks from rune_kit::timeline::compute_ruler_ticks
     let from = window.0.max(0.0);
-    let ticks = compute_ruler_ticks(f64::from(from) / ppf, ppf, window.1.min(track_area_w) - from, fps);
-    let mut ruler = el()
-        .key("tl-ruler")
-        .w(track_area_w)
-        .h(RULER_H)
-        .sticky_top(0.0)
-        .fill(t.surface_chrome)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
-        // A plain scroll here zooms: there is nothing else for it to do.
-        .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
-            let Some(factor) = wheel_zoom(&ev) else { return false };
-            st.zoom_at(factor, Some(ev.x - st.timeline_x as f32), tx);
-            true
-        })
-        .on_press(move |st: &mut AppState, _tx: &mut Tx| {
-            st.pause();
-        })
-        .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
-            let f = x_to_frame(drag.x, st.scroll_frame, st.zoom_ppf);
-            st.pause();
-            st.seek(f);
-            if matches!(drag.phase, Phase::Up) {
-                st.timeline_drag = TimelineDrag::None;
-            }
-            tx.instant();
-        });
-
-    for tick in ticks {
-        let tx_pos = from + tick.x;
-        let tick_h = if tick.major { 9.0 } else { 4.5 };
-        ruler = ruler.child(
-            el().absolute(tx_pos, RULER_H - tick_h)
-                .w(1.0)
-                .h(tick_h)
-                .fill(if tick.major { t.border_strong } else { t.border_hairline }),
-        );
-        if tick.major {
-            let lbl = crate::state::format_tc(tick.frame, p.canvas.fps);
-            ruler = ruler.child(
-                el().absolute(tx_pos + 4.0, 3.0)
-                    .child(text(lbl).font(mono_style(9.5)).color(t.text_muted)),
-            );
-        }
-    }
-
-    for (at, comment) in s.open_comments() {
-        let x = frame_to_x(at as f64, scroll, ppf);
+    let ruler_to = window.1.min(track_area_w);
+    let open_comments = s.open_comments();
+    let mut ruler_hash = DefaultHasher::new();
+    track_area_w.to_bits().hash(&mut ruler_hash);
+    from.to_bits().hash(&mut ruler_hash);
+    ruler_to.to_bits().hash(&mut ruler_hash);
+    ppf.to_bits().hash(&mut ruler_hash);
+    scroll.to_bits().hash(&mut ruler_hash);
+    p.canvas.fps.hash(&mut ruler_hash);
+    for (at, comment) in &open_comments {
+        let x = frame_to_x(*at as f64, scroll, ppf);
         if (0.0..track_area_w).contains(&x) {
-            ruler = ruler.child(super::comments::pin(&comment.id, x, RULER_H, at, t));
+            at.hash(&mut ruler_hash);
+            comment.id.hash(&mut ruler_hash);
         }
     }
-
-    // The ruler is drawn over the lanes, so it carries its own piece of the playhead.
-    ruler = ruler.child(
-        el().key("tl-playhead-cap")
-            .absolute(0.0, 0.0)
-            .live_offset(&s.needle.offset)
-            .w(1.5)
+    let ruler = memo("tl-ruler", ruler_hash.finish(), || {
+        let ticks = compute_ruler_ticks(f64::from(from) / ppf, ppf, ruler_to - from, fps);
+        let mut ruler = el()
+            .key("tl-ruler")
+            .w(track_area_w)
             .h(RULER_H)
-            .fill(t.playhead)
-            .child(
-                el().absolute(-4.5, 0.0)
-                    .size(10.0, 10.0)
-                    .radius(2.0)
-                    .fill(t.playhead),
-            ),
-    );
+            .sticky_top(0.0)
+            .fill(t.surface_chrome)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
+            // A plain scroll here zooms: there is nothing else for it to do.
+            .on_wheel(|st: &mut AppState, ev: rune::WheelEvent, tx: &mut Tx| {
+                let Some(factor) = wheel_zoom(&ev) else { return false };
+                st.zoom_at(factor, Some(ev.x - st.timeline_x as f32), tx);
+                true
+            })
+            .on_press(move |st: &mut AppState, _tx: &mut Tx| {
+                st.pause();
+            })
+            .on_drag(move |st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+                let f = x_to_frame(drag.x, st.scroll_frame, st.zoom_ppf);
+                st.pause();
+                st.seek(f);
+                if matches!(drag.phase, Phase::Up) {
+                    st.timeline_drag = TimelineDrag::None;
+                }
+                tx.instant();
+            });
+
+        for tick in ticks {
+            let tx_pos = from + tick.x;
+            let tick_h = if tick.major { 9.0 } else { 4.5 };
+            ruler = ruler.child(
+                el().absolute(tx_pos, RULER_H - tick_h)
+                    .w(1.0)
+                    .h(tick_h)
+                    .fill(if tick.major { t.border_strong } else { t.border_hairline }),
+            );
+            if tick.major {
+                let lbl = crate::state::format_tc(tick.frame, p.canvas.fps);
+                ruler = ruler.child(
+                    el().absolute(tx_pos + 4.0, 3.0)
+                        .child(text(lbl).font(mono_style(9.5)).color(t.text_muted)),
+                );
+            }
+        }
+
+        for (at, comment) in open_comments {
+            let x = frame_to_x(at as f64, scroll, ppf);
+            if (0.0..track_area_w).contains(&x) {
+                ruler = ruler.child(super::comments::pin(&comment.id, x, RULER_H, at, t));
+            }
+        }
+
+        // The ruler is drawn over the lanes, so it carries its own piece of the playhead.
+        ruler.child(
+            el().key("tl-playhead-cap")
+                .absolute(0.0, 0.0)
+                .live_offset(&s.needle.offset)
+                .w(1.5)
+                .h(RULER_H)
+                .fill(t.playhead)
+                .child(
+                    el().absolute(-4.5, 0.0)
+                        .size(10.0, 10.0)
+                        .radius(2.0)
+                        .fill(t.playhead),
+                ),
+        )
+    });
 
     // Track lanes
     let mut lanes_col = col()
@@ -762,6 +851,134 @@ fn track_header(track: &Track, k: &Kit, t: GenshortsTokens) -> El {
 
 fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTokens) -> El {
     let h = track_height(track.kind);
+    let (lane_fill, lane_border) = lane_drop_highlight(s, &track.id, t);
+    let (from, to) = s.timeline_window();
+    let in_view = |clip: &Clip| {
+        let x = frame_to_x(clip.start as f64, s.scroll_frame, s.zoom_ppf);
+        x <= to && x + (clip.duration as f64 * s.zoom_ppf).max(12.0) as f32 >= from
+    };
+    let active_clip = s.active_clip();
+    // Only the clip actually being trimmed or moved stays built when offscreen.
+    let kept = |clip: &Clip| {
+        active_clip == Some(clip.id.as_str())
+            || matches!(&s.timeline_drag, TimelineDrag::MoveClip { clip_id, .. } if clip_id == &clip.id)
+    };
+    let selected_set: Option<HashSet<&str>> = (s.selected_clips.len() > 8)
+        .then(|| s.selected_clips.iter().map(String::as_str).collect());
+    let is_selected = |id: &str| match &selected_set {
+        Some(set) => set.contains(id),
+        None => s.selected_clips.iter().any(|sel| sel == id),
+    };
+    let p = s.shown();
+    let open_cut = match &s.context_menu {
+        Some(ContextMenuState { kind: ContextMenuKind::Cut(at), .. }) => Some(at.as_str()),
+        _ => None,
+    };
+
+    let mut hasher = DefaultHasher::new();
+    track.id.hash(&mut hasher);
+    track.name.hash(&mut hasher);
+    std::mem::discriminant(&track.kind).hash(&mut hasher);
+    track.muted.hash(&mut hasher);
+    track.hidden.hash(&mut hasher);
+    track.locked.hash(&mut hasher);
+    lane_w.to_bits().hash(&mut hasher);
+    h.to_bits().hash(&mut hasher);
+    s.zoom_ppf.to_bits().hash(&mut hasher);
+    s.scroll_frame.to_bits().hash(&mut hasher);
+    from.to_bits().hash(&mut hasher);
+    to.to_bits().hash(&mut hasher);
+    p.canvas.fps.hash(&mut hasher);
+    hash_color(&mut hasher, lane_fill);
+    if let Some(bc) = lane_border {
+        true.hash(&mut hasher);
+        hash_color(&mut hasher, bc);
+    } else {
+        false.hash(&mut hasher);
+    }
+    s.filmstrip.version().hash(&mut hasher);
+    let mut visible_count = 0usize;
+    for (i, clip) in track.clips.iter().enumerate() {
+        if !(in_view(clip) || kept(clip)) {
+            continue;
+        }
+        visible_count += 1;
+        clip.id.hash(&mut hasher);
+        clip.start.hash(&mut hasher);
+        clip.duration.hash(&mut hasher);
+        hash_clip_content(&mut hasher, &clip.content);
+        if let Some(tr) = clip.transition {
+            true.hash(&mut hasher);
+            std::mem::discriminant(&tr.kind).hash(&mut hasher);
+            tr.frames.hash(&mut hasher);
+        } else {
+            false.hash(&mut hasher);
+        }
+        is_selected(&clip.id).hash(&mut hasher);
+        (active_clip == Some(clip.id.as_str())).hash(&mut hasher);
+        matches!(&s.timeline_drag, TimelineDrag::MoveClip { clip_id, .. } if clip_id == &clip.id).hash(&mut hasher);
+        (open_cut == Some(clip.id.as_str())).hash(&mut hasher);
+        if track.kind == TrackKind::Video {
+            if let Some(before) = is_cut(&track.clips, i).then(|| &track.clips[i - 1]) {
+                true.hash(&mut hasher);
+                before.start.hash(&mut hasher);
+                before.duration.hash(&mut hasher);
+            } else {
+                false.hash(&mut hasher);
+            }
+        }
+        if let ClipContent::Media { asset, .. } = &clip.content {
+            if let Some(a) = p.asset(asset) {
+                a.name.hash(&mut hasher);
+                a.duration.to_bits().hash(&mut hasher);
+            }
+            if track.kind == TrackKind::Video {
+                if let Some(few) = s.clip_thumbs.get(asset) {
+                    few.len().hash(&mut hasher);
+                    (few.as_ptr() as usize).hash(&mut hasher);
+                    few.iter().filter(|x| x.is_some()).count().hash(&mut hasher);
+                } else {
+                    0usize.hash(&mut hasher);
+                }
+            } else if track.kind == TrackKind::Audio {
+                if let Some(peaks) = s.waveforms.get(asset) {
+                    peaks.len().hash(&mut hasher);
+                    (peaks.as_ptr() as usize).hash(&mut hasher);
+                    peaks.first().map(|v| v.to_bits()).hash(&mut hasher);
+                    peaks.last().map(|v| v.to_bits()).hash(&mut hasher);
+                } else {
+                    0usize.hash(&mut hasher);
+                }
+            }
+        }
+        if s.trial.is_some()
+            && let Some((_, whole)) = s.history.project().clip(&clip.id)
+        {
+            whole.start.hash(&mut hasher);
+            whole.duration.hash(&mut hasher);
+        }
+    }
+    visible_count.hash(&mut hasher);
+    let version = hasher.finish();
+
+    memo(format!("lane-{}", track.id), version, || {
+        track_lane_inner(s, track, lane_w, h, lane_fill, lane_border, in_view, kept, is_selected, t)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn track_lane_inner(
+    s: &AppState,
+    track: &Track,
+    lane_w: f32,
+    h: f32,
+    lane_fill: Color,
+    lane_border: Option<Color>,
+    in_view: impl Fn(&Clip) -> bool,
+    kept: impl Fn(&Clip) -> bool,
+    is_selected: impl Fn(&str) -> bool,
+    t: GenshortsTokens,
+) -> El {
     let tid_accept = track.id.clone();
     let tid_hover = track.id.clone();
     let tid_drop = track.id.clone();
@@ -769,8 +986,6 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTo
     let tid_fhover = track.id.clone();
     let tid_fmove = track.id.clone();
     let tid_fdrop = track.id.clone();
-
-    let (lane_fill, lane_border) = lane_drop_highlight(s, &track.id, t);
 
     let mut lane = el()
         .key(format!("lane-{}", track.id))
@@ -894,20 +1109,11 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTo
         );
     }
 
-    let (from, to) = s.timeline_window();
-    let in_view = |clip: &Clip| {
-        let x = frame_to_x(clip.start as f64, s.scroll_frame, s.zoom_ppf);
-        x <= to && x + (clip.duration as f64 * s.zoom_ppf).max(12.0) as f32 >= from
-    };
-    // A dragged clip stays, or its drag would end when the timeline scrolls under it.
-    let dragged = |clip: &Clip| {
-        s.selected_clips.contains(&clip.id) || matches!(&s.timeline_drag, TimelineDrag::MoveClip { clip_id, .. } if *clip_id == clip.id)
-    };
-    for clip in track.clips.iter().filter(|c| in_view(c) || dragged(c)) {
-        lane = lane.child(clip_view(s, track, clip, h, t));
+    for clip in track.clips.iter().filter(|c| in_view(c) || kept(c)) {
+        lane = lane.child(clip_view(s, track, clip, h, is_selected(&clip.id), t));
     }
     if track.kind == TrackKind::Video {
-        for i in (0..track.clips.len()).filter(|&i| in_view(&track.clips[i])) {
+        for i in (0..track.clips.len()).filter(|&i| in_view(&track.clips[i]) || kept(&track.clips[i])) {
             lane = lane.children(cut_marks(s, track, i, h, t));
         }
     }
@@ -925,15 +1131,13 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTok
     let ppf = s.zoom_ppf;
     let x = frame_to_x(clip.start as f64, s.scroll_frame, ppf);
     let mut marks = Vec::new();
-    if let Some(transition) = clip.transition {
-        // As long as it can be drawn: no further than either clip goes.
-        let most = before.map_or(clip.duration, |b| b.duration.min(clip.duration)) * 2;
-        let frames = transition.frames.min(most);
-        let w = (frames as f64 * ppf) as f32;
+    if let Some((left, right)) = clip.transition_reach(before) {
+        let span_x = x - (left as f64 * ppf) as f32;
+        let w = ((left + right) as f64 * ppf) as f32;
         if w >= 6.0 {
             marks.push(
                 el().key(format!("cut-span-{}", clip.id))
-                    .absolute(x - w / 2.0, 3.0)
+                    .absolute(span_x, 3.0)
                     .w(w)
                     .h(lane_h - 6.0)
                     .radius(4.0)
@@ -942,14 +1146,21 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTok
                     .a11y_hidden(),
             );
         }
-        if w >= 44.0 && !track.locked {
-            for (side, end) in [(-1.0f32, "l"), (1.0, "r")] {
+        let standalone = left == 0;
+        let min_w = if standalone { 22.0 } else { 44.0 };
+        if w >= min_w && !track.locked {
+            let handles: &[(f32, &str, f32)] = if standalone {
+                &[(1.0, "r", span_x + w)]
+            } else {
+                &[(-1.0, "l", span_x), (1.0, "r", span_x + w)]
+            };
+            for &(side, end, hx) in handles {
                 let id = clip.id.clone();
                 marks.push(
                     el().key(format!("cut-{end}-{}", clip.id))
                         .role("slider")
                         .label("Transition length")
-                        .absolute(x + side * w / 2.0 - 4.0, 3.0)
+                        .absolute(hx - 4.0, 3.0)
                         .w(8.0)
                         .h(lane_h - 6.0)
                         .cursor(rune::Cursor::ResizeEw)
@@ -963,7 +1174,7 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTok
         }
     }
     // Room for it beside the trim handles.
-    let narrow = before.map_or(clip.duration, |b| b.duration.min(clip.duration)) as f64 * ppf < 40.0;
+    let narrow = clip.longest_transition(before) as f64 * ppf < 40.0;
     if clip.transition.is_some() || !narrow {
         let size = if clip.transition.is_some() { 18.0 } else { 14.0 };
         let id = clip.id.clone();
@@ -993,24 +1204,38 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTok
     marks
 }
 
-/// Dragging either end of a transition; it stays centred on the cut.
+/// Dragging an end of a transition: centred on a cut between two clips, or from the clip's start
+/// when nothing comes before it.
 fn stretch_transition(st: &mut AppState, clip: &str, side: f32, drag: Drag, tx: &mut Tx) {
     let p = st.history.project();
-    let Some((track, now)) = p.clip(clip) else { return };
-    let Some(transition) = now.transition else { return };
+    let Some((track, now)) = p.clip(clip) else {
+        if drag.phase == Phase::Up {
+            st.set_active_clip(None);
+        }
+        return;
+    };
+    let Some(transition) = now.transition else {
+        if drag.phase == Phase::Up {
+            st.set_active_clip(None);
+        }
+        return;
+    };
     let i = track.clips.iter().position(|c| c.id == clip).unwrap_or(0);
-    let most = if is_cut(&track.clips, i) { track.clips[i - 1].duration.min(now.duration) } else { now.duration } * 2;
-    let by = (f64::from(drag.dx * side) * 2.0 / st.zoom_ppf).round() as Frame;
+    let before = is_cut(&track.clips, i).then(|| &track.clips[i - 1]);
+    let most = now.longest_transition(before);
+    let scale = if before.is_some() { 2.0 } else { 1.0 };
+    let by = (f64::from(drag.dx * side) * scale / st.zoom_ppf).round() as Frame;
     let frames = (transition.frames.min(most) + by).clamp(2, most.clamp(2, 600));
     let start = now.start;
     let command = EditCommand::SetTransition { clip: clip.into(), transition: Some(Transition { kind: transition.kind, frames }) };
-    finish_or_try(st, "Transition length", command, frames != transition.frames, drag, move |_| Some(start));
+    finish_or_try(st, clip, "Transition length", command, frames != transition.frames, drag, move |_| Some(start));
     tx.instant();
 }
 
 /// Shows an edit while it's dragged, and makes it when let go.
 fn finish_or_try(
     st: &mut AppState,
+    clip_id: &str,
     label: &str,
     command: EditCommand,
     changes: bool,
@@ -1018,10 +1243,17 @@ fn finish_or_try(
     look_at: impl Fn(&Project) -> Option<Frame>,
 ) {
     match drag.phase {
-        Phase::Down => {}
-        Phase::Move if changes => st.try_out(command, look_at),
-        Phase::Move => st.end_trial(),
+        Phase::Down => st.set_active_clip(Some(clip_id)),
+        Phase::Move if changes => {
+            st.set_active_clip(Some(clip_id));
+            st.try_out(command, look_at);
+        }
+        Phase::Move => {
+            st.set_active_clip(Some(clip_id));
+            st.end_trial();
+        }
         Phase::Up => {
+            st.set_active_clip(None);
             st.snap_line_frame = None;
             st.end_trial();
             if changes && !drag.escaped {
@@ -1031,12 +1263,11 @@ fn finish_or_try(
     }
 }
 
-fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: GenshortsTokens) -> El {
+fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, selected: bool, t: GenshortsTokens) -> El {
     let ppf = s.zoom_ppf;
     let scroll = s.scroll_frame;
     let x = frame_to_x(clip.start as f64, scroll, ppf);
     let w = ((clip.duration as f64) * ppf).max(12.0) as f32;
-    let selected = s.selected_clips.contains(&clip.id);
 
     let bg = match (&clip.content, track.kind) {
         (ClipContent::Text { .. }, _) => t.surface_clip_text,
@@ -1101,14 +1332,16 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: Genshorts
         let count = ((w - 8.0) / BAR).floor().max(1.0) as usize;
         let first = (((from - x) / BAR).floor().max(0.0) as usize).min(count);
         let last = (((to - x) / BAR).ceil().max(0.0) as usize).min(count);
+        let mut shape = Shape::with_capacity(last.saturating_sub(first));
         for i in first..last {
             let place = |left: f32| ((source_in + f64::from(left) * step) * a_second).max(0.0) as usize;
             let (a, b) = (place(i as f32 * BAR), place((i + 1) as f32 * BAR));
             let a = a.min(peaks.len() - 1);
             let loud = peaks[a..b.clamp(a + 1, peaks.len())].iter().copied().fold(0.0f32, f32::max);
             let (room, tall) = (lane_h - 19.0, (loud * (lane_h - 20.0)).max(2.0));
-            box_el = box_el.child(el().absolute(4.0 + i as f32 * BAR, 12.0 + (room - tall) / 2.0).w(2.5).h(tall).radius(1.0).fill(t.waveform_bar));
+            shape = shape.rounded_rect([4.0 + i as f32 * BAR, 12.0 + (room - tall) / 2.0, 2.5, tall], 1.0, t.waveform_bar);
         }
+        box_el = box_el.shape(shape);
     }
 
     // Clip title badge
@@ -1254,42 +1487,70 @@ fn clip_view(s: &AppState, track: &Track, clip: &Clip, lane_h: f32, t: Genshorts
 
 fn captions_lane(s: &AppState, lane_w: f32, t: GenshortsTokens) -> El {
     let p = s.shown();
-    let mut lane = el()
-        .key("lane-captions")
-        .w(lane_w)
-        .h(TRACK_H_CAPTIONS)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline);
-    if !p.captions.enabled {
-        return lane;
-    }
-
     let (from, to) = s.timeline_window();
     let ppf = s.zoom_ppf;
-    // An hour of talk has thousands: only those in view are drawn.
-    for cue in s.shown_cues().iter() {
-        let x = frame_to_x(cue.start as f64, s.scroll_frame, ppf);
-        let w = ((cue.end - cue.start).max(1) as f64 * ppf).max(18.0) as f32;
-        if x + w < from {
-            continue;
+    let scroll = s.scroll_frame;
+    let mut hasher = DefaultHasher::new();
+    p.captions.enabled.hash(&mut hasher);
+    lane_w.to_bits().hash(&mut hasher);
+    from.to_bits().hash(&mut hasher);
+    to.to_bits().hash(&mut hasher);
+    scroll.to_bits().hash(&mut hasher);
+    ppf.to_bits().hash(&mut hasher);
+    let cues = p.captions.enabled.then(|| s.shown_cues());
+    if let Some(cues) = &cues {
+        for cue in cues.iter() {
+            let x = frame_to_x(cue.start as f64, scroll, ppf);
+            let w = ((cue.end - cue.start).max(1) as f64 * ppf).max(18.0) as f32;
+            if x + w < from {
+                continue;
+            }
+            if x > to {
+                break;
+            }
+            cue.start.hash(&mut hasher);
+            cue.end.hash(&mut hasher);
+            for w in &cue.words {
+                w.text.hash(&mut hasher);
+            }
         }
-        if x > to {
-            break;
-        }
-        let line = cue.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        lane = lane.child(
-            el().key(format!("cue-{}", cue.start))
-                .absolute(x, 3.0)
-                .w(w)
-                .h(TRACK_H_CAPTIONS - 6.0)
-                .px(5.0)
-                .radius(4.0)
-                .fill(t.surface_clip_caption)
-                .border(1.0, t.border_hairline)
-                .center_y()
-                .child(text(line).font(TextStyle::new(9.5, 400.0)).color(t.text_secondary).truncate()),
-        );
     }
-    lane
+    memo("lane-captions", hasher.finish(), || {
+        let mut lane = el()
+            .key("lane-captions")
+            .w(lane_w)
+            .h(TRACK_H_CAPTIONS)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline);
+        let Some(cues) = cues else {
+            return lane;
+        };
+
+        // An hour of talk has thousands: only those in view are drawn.
+        for cue in cues.iter() {
+            let x = frame_to_x(cue.start as f64, scroll, ppf);
+            let w = ((cue.end - cue.start).max(1) as f64 * ppf).max(18.0) as f32;
+            if x + w < from {
+                continue;
+            }
+            if x > to {
+                break;
+            }
+            let line = cue.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            lane = lane.child(
+                el().key(format!("cue-{}", cue.start))
+                    .absolute(x, 3.0)
+                    .w(w)
+                    .h(TRACK_H_CAPTIONS - 6.0)
+                    .px(5.0)
+                    .radius(4.0)
+                    .fill(t.surface_clip_caption)
+                    .border(1.0, t.border_hairline)
+                    .center_y()
+                    .child(text(line).font(TextStyle::new(9.5, 400.0)).color(t.text_secondary).truncate()),
+            );
+        }
+        lane
+    })
 }
 
 fn active_drop_placement(s: &AppState) -> Option<&DropPlacement> {
@@ -2265,7 +2526,7 @@ fn handle_trim_head(st: &mut AppState, clip_id: &str, origin_start: Frame, origi
     let start = start.clamp(first, origin_end - shortest(origin_end - origin_start));
     let command = EditCommand::Trim { clip: clip_id.into(), start: Some(start), end: None, ripple: story };
     let id = clip_id.to_string();
-    finish_or_try(st, "Trim clip start", command, start != origin_start, drag, move |p| p.clip(&id).map(|(_, c)| c.start));
+    finish_or_try(st, clip_id, "Trim clip start", command, start != origin_start, drag, move |p| p.clip(&id).map(|(_, c)| c.start));
     tx.instant();
 }
 
@@ -2277,11 +2538,16 @@ fn handle_trim_tail(st: &mut AppState, clip_id: &str, origin_end: Frame, drag: D
     } else if let Some(line) = st.snap_line_frame {
         end = line;
     }
-    let Some((_, clip)) = st.history.project().clip(clip_id) else { return };
+    let Some((_, clip)) = st.history.project().clip(clip_id) else {
+        if drag.phase == Phase::Up {
+            st.set_active_clip(None);
+        }
+        return;
+    };
     let end = end.max(clip.start + shortest(clip.duration));
     let command = EditCommand::Trim { clip: clip_id.into(), start: None, end: Some(end), ripple: story };
     let id = clip_id.to_string();
-    finish_or_try(st, "Trim clip end", command, end != origin_end, drag, move |p| p.clip(&id).map(|(_, c)| (c.end() - 1).max(0)));
+    finish_or_try(st, clip_id, "Trim clip end", command, end != origin_end, drag, move |p| p.clip(&id).map(|(_, c)| (c.end() - 1).max(0)));
     tx.instant();
 }
 

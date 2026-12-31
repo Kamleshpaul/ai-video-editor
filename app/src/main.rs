@@ -26,6 +26,8 @@ mod views;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timeline_tests;
 
 use cli::LaunchMode;
 use rune::{App, AppSpec, QuitReason, QuitResponse, Titlebar, Tx, Waker};

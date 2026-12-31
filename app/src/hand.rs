@@ -41,11 +41,13 @@ pub struct Needle {
     at: Frame,
     /// What the clips under it were, for what else depends on where it is.
     over: u64,
+    /// The clip currently being trimmed or having its transition dragged, if any.
+    active: Option<Id>,
 }
 
 impl Default for Needle {
     fn default() -> Self {
-        Self { offset: Live::new([0.0, 0.0]), clock: LiveText::new(""), at: -1, over: 0 }
+        Self { offset: Live::new([0.0, 0.0]), clock: LiveText::new(""), at: -1, over: 0, active: None }
     }
 }
 
@@ -181,6 +183,17 @@ impl AppState {
     /// The project as the timeline shows it: with the trim being dragged, if there is one.
     pub fn shown(&self) -> &Project {
         self.trial.as_deref().unwrap_or(self.history.project())
+    }
+
+    /// The clip whose trim or transition handle is currently being dragged.
+    pub(crate) fn active_clip(&self) -> Option<&str> {
+        self.needle.active.as_deref()
+    }
+
+    pub(crate) fn set_active_clip(&mut self, clip: Option<&str>) {
+        if self.needle.active.as_deref() != clip {
+            self.needle.active = clip.map(Into::into);
+        }
     }
 
     /// Shows `command` without making it; `at` is the frame to look at meanwhile.

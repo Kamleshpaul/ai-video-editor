@@ -40,6 +40,8 @@ impl Moment {
 #[derive(Default)]
 pub struct Filmstrip {
     pictures: HashMap<Moment, Option<Pixels>>,
+    /// Goes up with every picture or waveform that arrives, and when they are cleared.
+    version: u64,
     loading: bool,
     /// What was in view when it was last looked over.
     seen: Option<(u64, u64, i64, u64)>,
@@ -48,6 +50,21 @@ pub struct Filmstrip {
 impl Filmstrip {
     pub fn got(&mut self, moment: Moment, picture: Option<Pixels>) {
         self.pictures.insert(moment, picture);
+        self.changed();
+    }
+
+    /// Something else the timeline draws from a file arrived: a thumbnail or a waveform.
+    pub fn changed(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// For another project. The version goes on, so nothing drawn for the last one is reused.
+    pub fn clear(&mut self) {
+        *self = Self { version: self.version.wrapping_add(1), ..Self::default() };
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn done(&mut self) {

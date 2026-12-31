@@ -583,15 +583,19 @@ pub fn spawn_details(sender: JobSender, path: PathBuf, moments: Vec<crate::films
         let _done = Done(s.clone());
         let times: Vec<f64> = moments.iter().map(|m| m.seconds()).collect();
         let slack = moments.first().map_or(0.5, |m| m.step() / 2.0).min(0.5);
-        let mut made = 0;
+        let mut got = vec![false; moments.len()];
         let _ = genshorts_media::thumbnails_within(&path, &times, 72, slack, &mut |i, image| {
-            made = i + 1;
+            if let Some(slot) = got.get_mut(i) {
+                *slot = true;
+            }
             s.send(JobEvent::Detail(moments[i].clone(), Some(image)));
             true
         });
         // Not asked for again.
-        for moment in &moments[made..] {
-            s.send(JobEvent::Detail(moment.clone(), None));
+        for (moment, done) in moments.iter().zip(got) {
+            if !done {
+                s.send(JobEvent::Detail(moment.clone(), None));
+            }
         }
     });
 }
@@ -801,10 +805,56 @@ pub fn spawn_load_project(sender: JobSender, path: PathBuf) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+fn load_project_cards(
+    paths: Vec<PathBuf>,
+    cache: &mut HashMap<PathBuf, (FileStamp, ProjectCard)>,
+    load: &mut impl FnMut(&Path) -> Option<Project>,
+) -> Vec<(ProjectCard, Option<Project>)> {
+    let mut found = Vec::with_capacity(paths.len());
+    let mut seen = std::collections::HashSet::with_capacity(paths.len());
+    for path in paths {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            cache.remove(&path);
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            cache.remove(&path);
+            continue;
+        };
+        let stamp = FileStamp { modified, len: meta.len() };
+        seen.insert(path.clone());
+        if let Some((cached_stamp, card)) = cache.get(&path)
+            && *cached_stamp == stamp
+        {
+            found.push((card.clone(), None));
+            continue;
+        }
+        let Some(project) = load(&path) else {
+            cache.remove(&path);
+            continue;
+        };
+        let seconds = project.duration() as f64 / f64::from(project.canvas.fps.max(1));
+        let clips = project.tracks.iter().map(|t| t.clips.len()).sum();
+        let card = ProjectCard { path: path.clone(), name: project.name.clone(), modified, seconds, clips };
+        cache.insert(path, (stamp, card.clone()));
+        found.push((card, Some(project)));
+    }
+    cache.retain(|path, _| seen.contains(path));
+    found.sort_by_key(|(card, _)| std::cmp::Reverse(card.modified));
+    found
+}
+
 /// Lists every saved project, newest first, then draws a picture of each one that has changed
 /// since the picture we `have`.
 pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>) {
     static LATEST: AtomicU64 = AtomicU64::new(0);
+    static CARDS: OnceLock<Mutex<HashMap<PathBuf, (FileStamp, ProjectCard)>>> = OnceLock::new();
     let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     spawn_guarded(sender, "Listing projects", move |s| {
         let mut paths = load_recent_projects();
@@ -815,26 +865,26 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
         paths.retain(|p| is_project(p));
         paths.sort();
         paths.dedup();
-        let mut found: Vec<(ProjectCard, Project)> = paths
-            .into_iter()
-            .filter_map(|path| {
-                let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-                let project = crate::cli::load_project_resolved(&path).ok()?;
-                let seconds = project.duration() as f64 / f64::from(project.canvas.fps.max(1));
-                let clips = project.tracks.iter().map(|t| t.clips.len()).sum();
-                Some((ProjectCard { path, name: project.name.clone(), modified, seconds, clips }, project))
-            })
-            .collect();
-        found.sort_by_key(|(card, _)| std::cmp::Reverse(card.modified));
+        let cache_cell = CARDS.get_or_init(Mutex::default);
+        let mut snapshot = cache_cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let found = load_project_cards(paths, &mut snapshot, &mut |path| {
+            crate::cli::load_project_resolved(path).ok()
+        });
+        if LATEST.load(Ordering::SeqCst) == run {
+            *cache_cell.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+        }
         s.send(JobEvent::ProjectsListed(found.iter().map(|(card, _)| card.clone()).collect()));
 
-        for (card, project) in found.into_iter().take(48) {
+        for (card, loaded) in found.into_iter().take(48) {
             if LATEST.load(Ordering::SeqCst) != run {
                 return;
             }
             if card.clips == 0 || have.get(&card.path) == Some(&card.modified) {
                 continue;
             }
+            let Some(project) = loaded.or_else(|| crate::cli::load_project_resolved(&card.path).ok()) else {
+                continue;
+            };
             let frame = project.duration() / 3;
             if let Ok(image) = genshorts_media::render_frame(&Arc::new(project), frame, 360) {
                 s.send(JobEvent::ProjectPoster { path: card.path, modified: card.modified, image });
@@ -1034,5 +1084,59 @@ mod tests {
         drop(shut);
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(2));
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn project_cards_cache_skips_unchanged_files() {
+        let dir = std::env::temp_dir().join(format!("genshorts-card-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("one.genshorts");
+        let p2 = dir.join("two.genshorts");
+        let proj1 = Project { name: "First".into(), ..Default::default() };
+        proj1.save(&p1).unwrap();
+        let mut proj2 = Project { name: "Second".into(), ..Default::default() };
+        proj2.save(&p2).unwrap();
+
+        let mut cache = HashMap::new();
+        let scan = |cache: &mut HashMap<PathBuf, (FileStamp, ProjectCard)>, paths: Vec<PathBuf>| {
+            let mut loads = 0usize;
+            let found = load_project_cards(paths, cache, &mut |path| {
+                loads += 1;
+                Project::load(path).ok()
+            });
+            (loads, found)
+        };
+
+        // First scan parses both files.
+        let (loads, first) = scan(&mut cache, vec![p1.clone(), p2.clone()]);
+        assert_eq!(loads, 2);
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|(_, p)| p.is_some()));
+
+        // Second scan reuses cache without loading either file.
+        let (loads, second) = scan(&mut cache, vec![p1.clone(), p2.clone()]);
+        assert_eq!(loads, 0);
+        let cards_1: Vec<_> = first.iter().map(|(c, _)| c).collect();
+        let cards_2: Vec<_> = second.iter().map(|(c, _)| c).collect();
+        assert_eq!(cards_1, cards_2);
+        assert!(second.iter().all(|(_, p)| p.is_none()));
+
+        // Changing one file re-parses only that file.
+        proj2.name = "Second Updated".into();
+        proj2.save(&p2).unwrap();
+        let (loads, third) = scan(&mut cache, vec![p1.clone(), p2.clone()]);
+        assert_eq!(loads, 1);
+        assert!(third.iter().any(|(c, p)| c.name == "Second Updated" && p.is_some()));
+        assert!(third.iter().any(|(c, p)| c.name == "First" && p.is_none()));
+
+        // Removing a file drops it from both results and cache.
+        std::fs::remove_file(&p1).unwrap();
+        let (loads, fourth) = scan(&mut cache, vec![p1.clone(), p2.clone()]);
+        assert_eq!(loads, 0);
+        assert_eq!(fourth.len(), 1);
+        assert!(!cache.contains_key(&p1));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

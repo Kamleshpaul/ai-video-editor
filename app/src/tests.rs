@@ -8,7 +8,7 @@ use genshorts_agent::{AgentEvent, AgentKind};
 use genshorts_core::{EditCommand, Frame, Project};
 use std::path::PathBuf;
 
-fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
+pub(crate) fn test_runtime(init_scene: fn(&mut AppState)) -> Runtime<AppState> {
     let mut state = AppState::new(Vec::new());
     init_scene(&mut state);
     let spec = AppSpec {
@@ -207,7 +207,7 @@ fn export_window_sets_quality_and_never_overwrites() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+pub(crate) fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
@@ -215,7 +215,7 @@ fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
         .rect
 }
 
-fn drag_pointer(rt: &mut Runtime<AppState>, from: (f32, f32), to: (f32, f32), steps: usize) {
+pub(crate) fn drag_pointer(rt: &mut Runtime<AppState>, from: (f32, f32), to: (f32, f32), steps: usize) {
     rt.pointer_move(from.0, from.1);
     rt.pointer_down(from.0, from.1);
     rt.frame(0.016);
@@ -651,7 +651,7 @@ fn drag_clip_from_v2_to_v1_inserts_gapless_and_auto_scrolls_near_edge() {
 }
 
 /// Like the real app, but with nothing looked up and nothing kept outside the given folder.
-fn working_state() -> AppState {
+pub(crate) fn working_state() -> AppState {
     let mut s = AppState::new(Vec::new());
     s.jobs = Some(crate::jobs::JobBridge::new());
     s
@@ -1031,7 +1031,7 @@ fn title_style(rt: &Runtime<AppState>) -> genshorts_core::TextStyle {
     }
 }
 
-fn centre(r: [f32; 4]) -> (f32, f32) {
+pub(crate) fn centre(r: [f32; 4]) -> (f32, f32) {
     (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
 }
 
@@ -1375,7 +1375,7 @@ fn the_wheel_and_a_pinch_zoom_where_the_pointer_is() {
     assert!((under(&rt) - frame).abs() < 1.0);
 }
 
-fn transition_into(rt: &Runtime<AppState>, clip: &str) -> Option<genshorts_core::Transition> {
+pub(crate) fn transition_into(rt: &Runtime<AppState>, clip: &str) -> Option<genshorts_core::Transition> {
     rt.state.history.project().clip(clip).unwrap().1.transition
 }
 
@@ -1509,7 +1509,7 @@ fn copies_and_cuts_from_the_keyboard() {
     assert_eq!(rt.state.playhead, 0);
 }
 
-fn click(rt: &mut Runtime<AppState>, (x, y): (f32, f32)) {
+pub(crate) fn click(rt: &mut Runtime<AppState>, (x, y): (f32, f32)) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -1553,7 +1553,7 @@ fn live_zooming_in_loads_closer_pictures() {
 }
 
 /// A long edit: 120 clips, 3,000 spoken words and a long chat.
-fn long_project(s: &mut AppState) {
+pub(crate) fn long_project(s: &mut AppState) {
     use genshorts_core::Word;
     scenes::populate_rich_project(s);
     let words = (0..3000).map(|i| Word { text: format!("word{i}"), start: f64::from(i) * 0.4, end: f64::from(i) * 0.4 + 0.3 }).collect();

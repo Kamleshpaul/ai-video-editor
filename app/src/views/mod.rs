@@ -415,7 +415,8 @@ fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: GenshortsTokens) 
     let p = s.history.project();
     let Some((track, clip)) = p.clip(clip_id) else { return card };
     let i = track.clips.iter().position(|c| c.id == clip_id).unwrap_or(0);
-    let between = crate::hand::is_cut(&track.clips, i);
+    let before = crate::hand::is_cut(&track.clips, i).then(|| &track.clips[i - 1]);
+    let between = before.is_some();
     let choices: Vec<_> = inspector::TRANSITIONS.iter().copied().filter(|(_, kind)| between || kind.is_none_or(|k| k.stands_alone())).collect();
     let id = clip_id.to_string();
     let mut card = card
@@ -433,7 +434,7 @@ fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: GenshortsTokens) 
         )));
     if let Some(now) = clip.transition {
         let fps = p.canvas.fps.max(1) as f32;
-        let most = if between { track.clips[i - 1].duration.min(clip.duration) } else { clip.duration } * 2;
+        let most = clip.longest_transition(before);
         let longest = (most as f32 / fps).clamp(0.2, 3.0);
         let seconds = (now.frames as f32 / fps).min(longest);
         let id = clip_id.to_string();
@@ -448,7 +449,7 @@ fn cut_card(s: &AppState, card: El, clip_id: &str, k: &Kit, t: GenshortsTokens) 
             k,
             t,
             move |st, seconds| {
-                let frames = ((seconds * fps).round() as i64).max(2);
+                let frames = ((seconds * fps).round() as i64).clamp(2, most.max(2));
                 let transition = Some(Transition { kind: now.kind, frames });
                 let _ = st.apply_edit("Transition length", &[EditCommand::SetTransition { clip: id.clone(), transition }]);
             },
