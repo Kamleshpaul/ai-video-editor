@@ -1,6 +1,6 @@
 name: Release
 
-# Publish a release on GitHub with a tag like v0.2.0. This builds the app with that version and
+# Publish a release on GitHub with a tag like v0.3.0. This builds the app with that version and
 # attaches it to the release.
 on:
   release:

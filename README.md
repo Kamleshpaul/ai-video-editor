@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://genshorts.kamleshpaul.com/">Website</a> ·
-  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: six reel styles with prompts to copy</a>
+  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: reel styles and how-tos with prompts to copy</a>
 </p>
 
 <p align="center">
@@ -25,11 +25,20 @@
 - **More than cuts.** It layers clips and titles and adds transitions, camera moves and effects.
 - **Words behind the person.** A big title can sit behind someone's head, cut out frame by frame. Mac
   only for now: on Windows the title stays in front.
-- **Its own graphics.** The AI draws cards, stars, arrows and checklists to match your video.
+- **Graphics that move.** The AI draws cards, arrows and checklists to match your video, charts that
+  grow, lines that draw themselves, lists that arrive one by one and numbers that count up, timed to
+  your words. It's all made inside the app: no After Effects and nothing extra to install.
+- **Layouts for talking videos.** Full face, half and half with a graphic, a small card in a corner, or
+  framed. The picture glides from one to the next.
+- **3D graphics.** Solid text, logos from any SVG, boxes, balls and rings, and phones and cards with
+  your picture on them. They spin, drop, fly in and count up, with light and shadow.
 - **Sound included.** The AI makes music and sound effects, or finds free ones on the internet.
 - **Levels done for you.** Voices come out at -14 LUFS and music gets softer while someone speaks.
 - **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.
-- **Comment like a client.** Pause, write what's wrong, and let the AI fix every comment at once.
+- **Comment like a client.** Press C, drag over a part of the picture or click a title, and write
+  what's wrong. The AI fixes every comment at once.
+- **Remember my style.** One button saves your fonts, colours, pace and corrections, and the AI uses
+  them in your next video.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
 - **Export for Reels, Shorts and TikTok.**
 
@@ -54,7 +63,7 @@ Get the zip for your computer from [Releases](https://github.com/Kamleshpaul/gen
 
 Preview and export use your graphics card when it can do the work. If the picture looks wrong, set the
 environment variable `GENSHORTS_CPU` to `1` to do without it. Captions from speech and "Remove pauses" are
-Mac only for now.
+Mac only for now, and so is timing graphics to your words: on Windows, write the seconds in your prompt.
 
 ## Editing by hand
 
@@ -73,6 +82,10 @@ where two clips meet to change what happens there.
 | Go to the next or last cut | ↓ or ↑ |
 
 On Windows use Ctrl for ⌘ and Alt for ⌥. Right-click a clip for more, such as separating its audio.
+
+To change where a person sits in the picture, select the clip and choose a layout in the clip panel: full,
+one half, a corner or a framed card. There you can also set its size, choose which part of the picture is
+seen, and turn on "Glide here from the last clip".
 
 ## Build it yourself
 
@@ -99,13 +112,31 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
 4. Choose a length and shape, and press "Edit my video". On a Mac, allow speech recognition when
    it asks: captions and "Remove pauses" need it.
 5. If the AI asks something, press an option, type your own answer, or press "You decide".
-6. Double-click the preview to watch it full screen. Pause anywhere and press C to leave a comment. Add as many as you like, then press
-   "Fix all".
+6. Double-click the preview to watch it full screen. Pause anywhere and press C to leave a comment.
+   Drag over the part you mean, or click a title, to point at it. Add as many as you like, then press "Fix all".
 7. Drag a title in the preview to move it, or its corner to resize it.
-8. Press Export.
+8. If you like how it looks, press "Remember my style" to use it again in the next video.
+9. Press Export.
 
 Everything an agent does is a normal edit, so you can undo it or adjust it by hand. Each project keeps
 its conversation for the next time you open it.
+
+## Moving graphics and 3D
+
+Ask for them in your prompt and say what they show, how they come in and when:
+
+```text
+When I talk about my savings, go half and half: me at the bottom, a bar chart at the top.
+The bars grow one by one as I say the months: April $600, May $750, June $900.
+```
+
+```text
+Put "10,000" in thick gold 3D letters in the middle. It counts up from 0 in 2 seconds.
+```
+
+To show your app on a 3D phone, drop in a screenshot. To use your logo in 3D, drop in its SVG file. The
+[guide](https://genshorts.kamleshpaul.com/guide.html#explainer) has full prompts for an explainer, a
+3D number and an app promo.
 
 ## Sounds from the internet
 
