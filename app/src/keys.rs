@@ -11,6 +11,9 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     let text_focused = tx.text_focused();
 
     if s.screen != Screen::Editor {
+        if ev.key == Key::Escape {
+            return std::mem::take(&mut s.theme_menu_open);
+        }
         let Key::Command(c) = ev.key else { return false };
         match c.to_ascii_lowercase() {
             'n' if s.screen == Screen::Home => s.new_project(),

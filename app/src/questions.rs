@@ -5,21 +5,22 @@
 
 use crate::state::AppState;
 use rune::TextEdit;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const MOST_QUESTIONS: usize = 4;
 const MOST_OPTIONS: usize = 6;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Choice {
     pub label: String,
     #[serde(default)]
     pub description: String,
 }
 
-#[derive(Deserialize)]
-struct Asked {
+/// A question as the AI asks it, and as it is kept with the chat.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Asked {
     question: String,
     #[serde(default)]
     options: Vec<Choice>,
@@ -36,7 +37,17 @@ pub struct Question {
     pub typed: TextEdit,
 }
 
+impl From<Asked> for Question {
+    fn from(q: Asked) -> Self {
+        Self { text: q.question, options: q.options, several: q.several, picked: BTreeSet::new(), typed: TextEdit::new("") }
+    }
+}
+
 impl Question {
+    pub fn asked(&self) -> Asked {
+        Asked { question: self.text.clone(), options: self.options.clone(), several: self.several }
+    }
+
     fn answer(&self) -> Option<String> {
         let mut parts: Vec<&str> = self.picked.iter().filter_map(|i| self.options.get(*i)).map(|o| o.label.as_str()).collect();
         let typed = self.typed.text.trim();
@@ -57,16 +68,7 @@ impl AppState {
         if asked.iter().any(|q| q.question.trim().is_empty() || q.options.len() > MOST_OPTIONS || q.options.iter().any(|o| o.label.trim().is_empty())) {
             return Err(format!("Each question needs text and at most {MOST_OPTIONS} options, each with a label."));
         }
-        self.questions = asked
-            .into_iter()
-            .map(|q| Question {
-                text: q.question,
-                options: q.options,
-                several: q.several,
-                picked: BTreeSet::new(),
-                typed: TextEdit::new(""),
-            })
-            .collect();
+        self.questions = asked.into_iter().map(Question::from).collect();
         Ok(())
     }
 
@@ -109,7 +111,11 @@ impl AppState {
         if !self.agent_busy && self.agent_ready() {
             return self.send_message(&reply, "");
         }
-        self.answer_waiting = Some(reply);
+        // It may ask again in the same turn: what was answered first still counts.
+        self.answer_waiting = Some(match self.answer_waiting.take() {
+            Some(first) => format!("{first}\n\n{reply}"),
+            None => reply,
+        });
         if !self.agent_busy {
             self.keep_answer();
         }

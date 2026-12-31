@@ -104,24 +104,28 @@ impl AppState {
     pub fn toggle_comment(&mut self, tx: &mut Tx) {
         if let Some(draft) = self.comment_draft.take() {
             // What was typed is there again the next time.
-            self.comment_kept = draft.text.text.clone();
+            self.comment_kept = draft;
             return;
         }
         if self.settings.by_hand || self.history.project().duration() == 0 {
             return;
         }
         self.pause();
+        let kept = std::mem::take(&mut self.comment_kept);
         self.comment_draft = Some(CommentDraft {
             at: self.playhead,
-            text: TextEdit::new(std::mem::take(&mut self.comment_kept)),
-            ..CommentDraft::default()
+            text: TextEdit::new(&kept.text.text),
+            // Elsewhere in the video there is something else in that place.
+            area: kept.area.filter(|_| self.near(kept.at)),
+            pointing: None,
         });
         self.stop_watching(tx);
         tx.focus(INPUT_KEY, false);
     }
 
+    /// Adds the comment. One that points at something and has no words yet stays open for them.
     pub fn finish_comment(&mut self) {
-        let Some(draft) = self.comment_draft.take() else { return };
+        let Some(draft) = self.comment_draft.take_if(|d| d.area.is_none() || !d.text.text.trim().is_empty()) else { return };
         if !draft.text.text.trim().is_empty() {
             let _ = self.apply_edit("Comment", &[EditCommand::AddComment { at: draft.at, text: draft.text.text.clone(), area: draft.area }]);
         }

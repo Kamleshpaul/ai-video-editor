@@ -310,7 +310,7 @@ fn tool_get_project(state: &AppState) -> ToolReply {
                     if c.volume != 1.0 {
                         clip["volume"] = json!(c.volume);
                     }
-                    for (key, frames) in [("fade_in", c.fade_in), ("fade_out", c.fade_out)] {
+                    for (key, frames) in [("fade_in", c.fade_in), ("fade_out", c.fade_out), ("glide", c.glide)] {
                         if frames != 0 {
                             clip[key] = json!(frames);
                         }

@@ -2,6 +2,7 @@
 
 use crate::captioning::all_selected;
 use crate::jobs::{self, ProjectCard};
+use crate::questions::{Asked, Question};
 use crate::state::{AppState, ChatMessage, ExportPhase, ExportState};
 use rune::{Pixels, TextEdit, Tx};
 use std::collections::{HashMap, HashSet};
@@ -23,10 +24,16 @@ pub enum Screen {
 }
 
 /// A project's conversation while it isn't open.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Chat {
     messages: Vec<ChatMessage>,
     conversation: Option<(AgentKind, String)>,
+    /// What the AI asked and nobody has answered yet.
+    #[serde(default)]
+    questions: Vec<Asked>,
+    /// A message that was typed and not sent.
+    #[serde(default)]
+    draft: String,
 }
 
 #[derive(Default)]
@@ -67,11 +74,10 @@ impl AppState {
         if self.playing {
             self.pause();
         }
+        self.keep_answer();
         if let Some(path) = self.project_path.clone().filter(|_| !self.messages.is_empty()) {
-            let chat = Chat {
-                messages: std::mem::take(&mut self.messages),
-                conversation: self.conversation.take(),
-            };
+            let chat = self.chat();
+            (self.messages, self.conversation) = Default::default();
             if self.keep_settings
                 && let Some(sender) = self.jobs_sender()
             {
@@ -86,13 +92,21 @@ impl AppState {
         true
     }
 
+    fn chat(&self) -> Chat {
+        Chat {
+            messages: self.messages.clone(),
+            conversation: self.conversation.clone(),
+            questions: self.questions.iter().map(Question::asked).collect(),
+            draft: self.composer.text.clone(),
+        }
+    }
+
     /// Keeps the conversation for the next time the app runs.
     pub fn save_chat(&self) {
         if self.keep_settings
             && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
         {
-            let chat = Chat { messages: self.messages.clone(), conversation: self.conversation.clone() };
-            jobs::spawn_save_chat(sender, path, Some(chat));
+            jobs::spawn_save_chat(sender, path, Some(self.chat()));
         }
     }
 
@@ -180,7 +194,6 @@ impl AppState {
         (self.my_styles.naming, self.my_styles.deleting) = (None, None);
         self.comment_draft = None;
         self.active_tool_ids.clear();
-        self.composer = TextEdit::new("");
         self.last_saved_text = None;
         self.save_failed = false;
         self.cancel_timeline_drag();
@@ -188,15 +201,16 @@ impl AppState {
         self.rename_edit = TextEdit::new(&name);
         self.preview_composite = None;
 
-        self.questions.clear();
         self.answer_waiting = None;
         self.ai_turn = Default::default();
         self.missing.clear();
         self.preview_drag = None;
-        self.comment_kept.clear();
+        self.comment_kept = Default::default();
         self.ending_chat = false;
-        let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p));
-        (self.messages, self.conversation) = chat.map(|c| (c.messages, c.conversation)).unwrap_or_default();
+        let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p)).unwrap_or_default();
+        (self.messages, self.conversation) = (chat.messages, chat.conversation);
+        self.questions = chat.questions.into_iter().map(Question::from).collect();
+        self.composer = TextEdit::new(&chat.draft);
         self.project_path = path;
         self.after_project_change();
         // Nothing has been edited yet.

@@ -1020,6 +1020,37 @@ fn escape_takes_the_area_back_before_the_comment() {
     assert!(rt.state.comment_draft.is_none());
 }
 
+#[test]
+fn an_area_without_words_waits_for_them() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.brief.open = false;
+    rt.frame(0.016);
+    let count = |rt: &Runtime<AppState>| rt.state.history.project().comments.len();
+    let before = count(&rt);
+    write_comment(&mut rt);
+    let [x, y, w, h] = rect_of(&rt, "preview-frame");
+    let (from, to) = ((x + w * 0.2, y + h * 0.2), (x + w * 0.6, y + h * 0.6));
+    drag_pointer(&mut rt, from, to, 3);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+    let area = |rt: &Runtime<AppState>| rt.state.comment_draft.as_ref().and_then(|d| d.area);
+    let drawn = area(&rt);
+    assert!(drawn.is_some());
+    rt.click("comment-add");
+    assert_eq!((area(&rt), count(&rt)), (drawn, before));
+
+    // Put away and opened again it points at the same thing, but not in another part of the video.
+    rt.click("comment-start");
+    assert!(rt.state.comment_draft.is_none());
+    write_comment(&mut rt);
+    assert_eq!(area(&rt), drawn);
+    rt.click("comment-start");
+    rt.state.seek(rt.state.playhead + 60);
+    rt.frame(0.016);
+    write_comment(&mut rt);
+    assert_eq!(area(&rt), None);
+}
+
 /// A small video over the main one can be pointed at, and the AI is told which clips are meant.
 #[test]
 fn a_click_takes_the_overlay_and_the_ai_hears_its_name() {
@@ -1146,6 +1177,49 @@ fn an_answer_given_early_waits_for_the_turn_to_end() {
     rt.state.handle_agent_event(AgentEvent::Finished);
     assert_eq!(rt.state.messages.last().unwrap().text, "How long?\n15 s");
     assert!(rt.state.answer_waiting.is_none());
+}
+
+#[test]
+fn both_answers_of_one_turn_go_out() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.agent_busy = true;
+    for option in [0, 1] {
+        rt.state.ask(&one_question(false)).unwrap();
+        rt.state.pick_option(0, option);
+    }
+    rt.state.handle_agent_event(AgentEvent::Finished);
+    assert_eq!(rt.state.messages.last().unwrap().text, "How long?\n15 s\n\nHow long?\n30 s");
+}
+
+#[test]
+fn a_question_is_there_again_after_a_look_at_another_project() {
+    let mut s = AppState::new(Vec::new());
+    s.jobs = Some(crate::jobs::JobBridge::new());
+    scenes::populate_rich_project(&mut s);
+    let (path, project) = (PathBuf::from("/nowhere/asked.genshorts"), Project::clone(s.history.project()));
+    let back = |s: &mut AppState| {
+        s.autosave_dirty = false;
+        s.new_project();
+        assert!(s.questions.is_empty() && s.composer.text.is_empty() && s.messages.is_empty());
+        s.open_loaded_project(project.clone(), path.clone());
+    };
+    (s.project_path, s.agent_busy) = (Some(path.clone()), false);
+    s.composer = rune::TextEdit::new("half a message");
+    s.ask(&one_question(false)).unwrap();
+    back(&mut s);
+    assert_eq!((s.questions.len(), s.questions[0].text.as_str(), s.questions[0].options.len()), (1, "How long?", 2));
+    assert_eq!(s.composer.text, "half a message");
+
+    // An answer that waited for the turn to end is there to be sent.
+    s.agent_busy = true;
+    s.pick_option(0, 1);
+    back(&mut s);
+    assert!(s.questions.is_empty() && !s.agent_busy);
+    assert_eq!(s.composer.text, "How long?\n30 s\n\nhalf a message");
+
+    // One kept before there were questions in it still opens.
+    let old = serde_json::json!({ "messages": [], "conversation": null });
+    assert!(serde_json::from_value::<crate::projects::Chat>(old).is_ok());
 }
 
 #[test]
@@ -2076,6 +2150,47 @@ fn a_title_is_added_wherever_there_is_room_and_ready_to_type_in() {
     assert!(rt.state.toasts.is_empty(), "{:?}", rt.state.toasts.iter().map(|t| &t.message).collect::<Vec<_>>());
 }
 
+#[test]
+fn a_locked_track_says_so_once_and_the_selection_stays() {
+    let mut rt = test_runtime(scenes::populate_rich_project);
+    rt.state.select_clip("c1".into(), false);
+    let lock = EditCommand::UpdateTrack { track: "v1".into(), muted: None, hidden: None, locked: Some(true), name: None };
+    rt.state.apply_edit("Lock", &[lock]).unwrap();
+    rt.state.toasts.clear();
+    rt.frame(0.016);
+    rt.click("clip-layout-Top");
+    assert_eq!(rt.state.toasts.len(), 1);
+    rt.state.toasts.clear();
+    rt.state.delete_selected();
+    assert_eq!((rt.state.toasts.len(), rt.state.selected_clips.as_slice()), (1, &["c1".to_string()][..]));
+}
+
+#[test]
+fn the_ai_is_told_which_clips_glide() {
+    let mut s = AppState::new(Vec::new());
+    scenes::populate_rich_project(&mut s);
+    let glide: EditCommand = serde_json::from_value(serde_json::json!({ "op": "update_clip", "clip": "c2", "glide": 12 })).unwrap();
+    s.apply_edit("Glide", &[glide]).unwrap();
+    let (reply_tx, reply) = std::sync::mpsc::channel();
+    crate::toolhost::handle_tool_call(&mut s, crate::jobs::ToolRequest { name: "get_project".into(), arguments: serde_json::json!({}), reply_tx });
+    let genshorts_agent::ToolContent::Text(said) = reply.recv().unwrap().content.remove(0) else { panic!("words") };
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let clips: Vec<&serde_json::Value> = said["tracks"].as_array().unwrap().iter().flat_map(|t| t["clips"].as_array().unwrap()).collect();
+    assert_eq!(clips.iter().find(|c| c["id"] == "c2").unwrap()["glide"], 12);
+    assert!(clips.iter().find(|c| c["id"] == "c1").unwrap().get("glide").is_none());
+}
+
+#[test]
+fn escape_closes_the_light_and_dark_menu_everywhere() {
+    for name in ["home", "welcome"] {
+        let mut rt = test_runtime(scene(name));
+        rt.state.theme_menu_open = true;
+        rt.frame(0.016);
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(!rt.state.theme_menu_open, "{name}");
+    }
+}
+
 /// What lies under the export window, or isn't on a full screen, must not change unseen.
 #[test]
 fn keys_only_reach_what_can_be_seen() {
@@ -2485,6 +2600,9 @@ fn a_new_project_starts_in_the_style_that_is_on() {
     assert!(!s.brief_message().0.contains("in my style"));
     s.new_project();
     assert_ne!(font(&s), "Futura", "and it stays off");
+    s.switch_my_style("Mine");
+    assert_eq!(font(&s), "Futura");
+    assert!(!s.autosave_dirty, "nor does it get one by choosing a style");
     let _ = std::fs::remove_dir_all(dir);
 }
 

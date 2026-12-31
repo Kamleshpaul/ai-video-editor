@@ -526,9 +526,7 @@ fn layout_section(p: &Project, clip: &Clip, track: Option<String>, k: &Kit, t: G
     let here = Layout::of(&canvas, &now);
     let mut part = section(&glyphs::FRAMED, "Layout", t).child(chips("clip-layout", &LAYOUTS, glyphs::layout, |l| here == Some(l), k, t, move |st, layout| {
         let edit = EditCommand::SetLayout { layout, from: Some(from), to: Some(to), track: track.clone(), size: None, focus_x: None, focus_y: None, glide: None };
-        if let Err(why) = st.apply_edit("Change layout", &[edit]) {
-            st.push_toast(why, true);
-        }
+        let _ = st.apply_edit("Change layout", &[edit]);
     }));
     if let Some(l) = here.filter(|l| *l != Layout::Full) {
         let size = if matches!(l, Layout::Top | Layout::Bottom) { now.height } else { now.width };

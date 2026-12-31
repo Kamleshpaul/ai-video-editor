@@ -210,13 +210,15 @@ impl AppState {
     /// A press on a style's name on the start screen.
     pub fn switch_my_style(&mut self, name: &str) {
         let on = self.chosen_style().is_some_and(|s| key(&s.name) == key(name));
-        if on {
-            self.take_off_my_style();
-            self.settings.my_style = None;
-        } else {
-            self.settings.my_style = Some(name.to_string());
-            self.put_on_my_style();
-        }
+        self.without_a_file(|s| {
+            if on {
+                s.take_off_my_style();
+                s.settings.my_style = None;
+            } else {
+                s.settings.my_style = Some(name.to_string());
+                s.put_on_my_style();
+            }
+        });
         self.save_settings();
     }
 
@@ -224,13 +226,17 @@ impl AppState {
     pub fn start_with_my_style(&mut self) {
         let fresh = self.screen == Screen::Editor && self.project_path.is_none() && self.messages.is_empty();
         if fresh && self.history.project().style == StylePack::default() {
-            let waiting = self.autosave_dirty;
-            self.put_on_my_style();
-            if self.is_empty() && !waiting {
-                // Not worth a file until there is something in it.
-                self.autosave_dirty = false;
-                self.autosave_due = None;
-            }
+            self.without_a_file(Self::put_on_my_style);
+        }
+    }
+
+    /// Changes the look. A new project isn't worth a file until there is something in it.
+    fn without_a_file(&mut self, change: impl FnOnce(&mut Self)) {
+        let waiting = self.autosave_dirty || self.project_path.is_some();
+        change(self);
+        if self.is_empty() && !waiting {
+            self.autosave_dirty = false;
+            self.autosave_due = None;
         }
     }
 

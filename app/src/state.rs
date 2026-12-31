@@ -433,7 +433,7 @@ pub struct AppState {
     /// Only the video, over the whole screen.
     pub watching: bool,
     /// A comment put away before it was added.
-    pub comment_kept: String,
+    pub comment_kept: CommentDraft,
     /// The title in `caption_edit_cache` as the project has it, and the revision typing it made.
     title_synced: String,
     title_revision: Option<u64>,
@@ -576,7 +576,7 @@ impl AppState {
             preview_size: (300.0, 533.0),
             trying: false,
             watching: false,
-            comment_kept: String::new(),
+            comment_kept: CommentDraft::default(),
             title_synced: String::new(),
             title_revision: None,
             questions: Vec::new(),
@@ -945,6 +945,7 @@ impl AppState {
         if self.autosave_dirty {
             self.save_now();
         }
+        self.keep_answer();
         if !self.messages.is_empty() {
             self.save_chat();
         }
@@ -1076,7 +1077,8 @@ impl AppState {
         if self.selected_clips.is_empty() {
             return;
         }
-        let clips = std::mem::take(&mut self.selected_clips);
+        // Those that are gone leave the selection by themselves; on a locked track they stay in it.
+        let clips = self.selected_clips.clone();
         let label = if clips.len() == 1 {
             "Delete clip"
         } else {
