@@ -57,7 +57,8 @@ impl Layout {
     pub fn sizes(self) -> (f32, f32) {
         match self {
             Self::Full => (1.0, 1.0),
-            Self::Framed => (0.5, 1.0),
+            // Wider, it would be the whole canvas.
+            Self::Framed => (0.5, 0.98),
             _ if self.is_card() => (0.12, 0.6),
             _ => (0.2, 0.8),
         }
@@ -79,8 +80,9 @@ impl Layout {
                 t.corner_radius = 0.05;
             }
             Self::TopLeft | Self::TopRight | Self::BottomLeft | Self::BottomRight => {
-                // A little taller than wide, as a face is.
-                (t.width, t.height) = (size, (size * cw * 1.2 / ch).min(0.9));
+                // A little taller than wide, as a face is, and never so tall that the upper and the
+                // lower corner are one place.
+                (t.width, t.height) = (size, (size * cw * 1.2 / ch).min(0.8));
                 t.corner_radius = 0.05;
                 // Apps draw their own buttons and words over the bottom of an upright video.
                 let gap = 0.05 * cw.min(ch);

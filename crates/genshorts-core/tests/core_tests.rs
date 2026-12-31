@@ -1741,6 +1741,13 @@ fn a_layout_moves_the_speaker_aside_and_back() {
         let t = l.place(&p.canvas, l.usual_size(&p.canvas), (0.5, 0.5), Transform::default());
         assert!(t.x.abs() + t.width / 2.0 <= 0.5001 && t.y.abs() + t.height / 2.0 <= 0.5001, "{l:?} {t:?}");
         assert_eq!(Layout::of(&p.canvas, &t), Some(l));
+        // As large and as small as it may be it is still what it is, on any canvas.
+        for (width, height) in [(1080, 1920), (1920, 1080), (1080, 1080)] {
+            let canvas = Canvas { width, height, ..p.canvas };
+            for size in [l.sizes().0, l.sizes().1] {
+                assert_eq!(Layout::of(&canvas, &l.place(&canvas, size, (0.5, 0.5), Transform::default())), Some(l), "{size} on {width}x{height}");
+            }
+        }
     }
 
     // The shot before is cut away: nothing to come from, so it is just there.
@@ -1805,5 +1812,15 @@ fn a_backdrop_lies_under_the_main_video() {
     assert!(h.project().tracks[0].clips.is_empty());
     h.apply("backdrop", &[add(&under)]).unwrap();
     assert_eq!(h.project().tracks[0].clips.len(), 1);
+    // Nor does another backdrop go over the person when the first is in its place.
+    let main = |h: &History| h.project().main_track().unwrap();
+    let above = |h: &History| h.project().tracks[main(h)..].iter().map(|t| t.clips.len()).sum::<usize>();
+    let before = (main(&h), above(&h));
+    h.apply("again", &[add(&under)]).unwrap();
+    let first = h.project().track(&under).unwrap().clips[0].id.clone();
+    h.apply("copy", &[EditCommand::DuplicateClip { clip: first.clone(), at: Some(0) }]).unwrap();
+    assert_eq!((main(&h), above(&h)), (before.0 + 2, before.1));
+    h.apply("copy after it", &[EditCommand::DuplicateClip { clip: first, at: None }]).unwrap();
+    assert_eq!((main(&h), h.project().track(&under).unwrap().clips.len()), (before.0 + 2, 2));
     h.apply("text", &[EditCommand::AddTrack { kind: TrackKind::Text, name: None, below: true }]).unwrap_err();
 }

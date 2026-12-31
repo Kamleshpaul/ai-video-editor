@@ -382,10 +382,8 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
         }
         EditCommand::AddTrack { kind, name, below } => {
             let mut ti = insert_new_track(project, *kind, name.clone());
-            if *below && let Some(main) = project.main_track() {
-                let track = project.tracks.remove(ti);
-                project.tracks.insert(main, track);
-                ti = main;
+            if *below {
+                ti = put_below(project, ti);
             }
             let id = project.tracks[ti].id.clone();
             let tname = project.tracks[ti].name.clone();
@@ -697,7 +695,7 @@ fn apply_add_clip(
     if is_v1 {
         insert_at = make_room(project, target_ti, insert_at, duration)?;
     } else if has_collision(&project.tracks[target_ti], insert_at, duration, None).is_some() {
-        target_ti = free_track(project, want_kind, insert_at, duration);
+        target_ti = free_track(project, want_kind, target_ti, insert_at, duration);
     }
 
     let clip = Clip {
@@ -775,7 +773,7 @@ fn apply_duplicate_clip(project: &mut Project, clip_id: &str, at: Option<Frame>)
     if project.tracks[ti].id == "v1" {
         at = make_room(project, ti, at, copy.duration)?;
     } else if has_collision(&project.tracks[ti], at, copy.duration, None).is_some() {
-        ti = free_track(project, kind, at, copy.duration);
+        ti = free_track(project, kind, ti, at, copy.duration);
     }
     copy.start = at;
     copy.transition = None;
@@ -869,7 +867,7 @@ fn apply_add_text(
         return Err(locked_track_err(&project.tracks[target_ti]));
     }
     if has_collision(&project.tracks[target_ti], at, duration, None).is_some() {
-        target_ti = free_track(project, TrackKind::Text, at, duration);
+        target_ti = free_track(project, TrackKind::Text, target_ti, at, duration);
     }
 
     let clip_id = project.fresh_id("c");
@@ -1174,15 +1172,28 @@ fn follow_story(project: &mut Project, story: usize, before: &[(Id, Frame)], gon
 }
 
 /// A track of `kind` other than v1 with nothing at `[at, at + duration)`: an unlocked one, or new.
-fn free_track(project: &mut Project, kind: TrackKind, at: Frame, duration: Frame) -> usize {
-    // What lies below the main video would be hidden by it.
-    let under = if kind == TrackKind::Video { project.main_track().unwrap_or(0) } else { 0 };
+/// It is on the same side of the main video as `meant`, the track that is taken there: that video
+/// would hide what goes under it, and a backdrop over it would hide the person.
+fn free_track(project: &mut Project, kind: TrackKind, meant: usize, at: Frame, duration: Frame) -> usize {
+    let main = project.main_track().filter(|_| kind == TrackKind::Video).unwrap_or(0);
+    let below = meant < main;
     let free = project
         .tracks
         .iter()
         .enumerate()
-        .position(|(i, t)| i >= under && t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, duration, None).is_none());
-    free.unwrap_or_else(|| insert_new_track(project, kind, None))
+        .position(|(i, t)| (i < main) == below && t.kind == kind && !t.locked && t.id != "v1" && has_collision(t, at, duration, None).is_none());
+    free.unwrap_or_else(|| {
+        let new = insert_new_track(project, kind, None);
+        if below { put_below(project, new) } else { new }
+    })
+}
+
+/// Moves a video track right under the main video, and says where that is.
+fn put_below(project: &mut Project, ti: usize) -> usize {
+    let Some(main) = project.main_track() else { return ti };
+    let track = project.tracks.remove(ti);
+    project.tracks.insert(main, track);
+    main
 }
 
 fn apply_move_clip(
@@ -1270,7 +1281,7 @@ fn apply_move_clip(
             // The story closed up behind it, which may have brought something here meanwhile.
             follow_story(project, story, &before, Some((clip_id, start)));
             if has_collision(&project.tracks[dst_ti], start, dur, None).is_some() {
-                dst_ti = free_track(project, project.tracks[dst_ti].kind, start, dur);
+                dst_ti = free_track(project, project.tracks[dst_ti].kind, dst_ti, start, dur);
             }
         }
         project.tracks[dst_ti].clips.push(moved);
