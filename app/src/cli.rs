@@ -63,7 +63,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         "frame" => {
             let project_path = PathBuf::from(
                 args.get(2)
-                    .context("usage: genshorts frame PROJECT --at SECS -o OUT.png [--size 1080]")?,
+                    .context("usage: genshorts frame PROJECT --at SECS -o OUT.png [--size 1080] [--overwrite]")?,
             );
             let at_secs: f64 = require_flag(&args[3..], "--at")
                 .context("missing --at SECS")?
@@ -74,6 +74,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                     .or_else(|_| require_flag(&args[3..], "--out"))
                     .context("missing -o OUT.png")?,
             );
+            may_write(&out_path, args[3..].iter().any(|a| a == "--overwrite"))?;
             let max_side: u32 = optional_flag(&args[3..], "--size")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1080);
@@ -176,14 +177,15 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "new" => {
             let project_path = PathBuf::from(
-                args.get(2).context("usage: genshorts new PROJECT.genshorts [FILES...]")?,
+                args.get(2).context("usage: genshorts new PROJECT.genshorts [FILES...] [--overwrite]")?,
             );
+            may_write(&project_path, args[3..].iter().any(|a| a == "--overwrite"))?;
             let mut project = Project::default();
             if let Some(stem) = project_path.file_stem().and_then(|s| s.to_str()) {
                 project.name = stem.to_string();
             }
             let mut history = History::new(project);
-            let files: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
+            let files: Vec<PathBuf> = args[3..].iter().filter(|a| *a != "--overwrite").map(PathBuf::from).collect();
             for file in files {
                 let abs = crate::os::full_path(&file).unwrap_or(file.clone());
                 // One bad file shouldn't cost the others, just like dropping files on the window.
@@ -257,11 +259,11 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                 "Genshorts — prompt-driven short-form video editor\n\n\
                  Commands:\n  \
                    genshorts [PROJECT.genshorts | FILES...]   Open editor window\n  \
-                   genshorts new PROJECT [FILES...]        Create project and import files\n  \
+                   genshorts new PROJECT [FILES...]        Create project and import files [--overwrite]\n  \
                    genshorts edit PROJECT EDITS.json       Apply EditCommand array and save\n  \
                    genshorts probe FILE                    Inspect media file\n  \
                    genshorts transcribe FILE               Run speech-to-text\n  \
-                   genshorts frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
+                   genshorts frame PROJECT --at S -o OUT   Render a single PNG frame [--size 1080] [--overwrite]\n  \
                    genshorts export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc] [--overwrite]\n  \
                    genshorts prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
   genshorts mcp --socket PATH             MCP stdio proxy\n  \
@@ -438,7 +440,7 @@ fn resolve_against(path: &Path, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// A video that is already there is only replaced when asked to.
+/// A file that is already there is only replaced when asked to.
 fn may_write(out: &Path, overwrite: bool) -> Result<()> {
     if !overwrite && fs::symlink_metadata(out).is_ok() {
         bail!("{} already exists. Choose another name, or add --overwrite to replace it.", out.display());
@@ -474,7 +476,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn export_replaces_a_video_only_when_asked_to() {
+    fn a_file_is_replaced_only_when_asked_to() {
         let dir = std::env::temp_dir().join(format!("genshorts-cli-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let out = dir.join("reel.mp4");

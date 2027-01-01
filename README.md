@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://genshorts.kamleshpaul.com/">Website</a> ·
-  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: nine reels with prompts to copy</a>
+  <a href="https://genshorts.kamleshpaul.com/guide.html">Guide: ten reels with prompts to copy</a>
 </p>
 
 <p align="center">
@@ -45,13 +45,15 @@
   what's wrong. The AI fixes every comment at once.
 - **Remember my style.** One button saves your fonts, colours, pace and corrections, and the AI uses
   them in your next video.
+- **Bring back a cut.** Zoom in and press the scissors where two clips meet to see what was cut, and
+  put it back with one press.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
 - **Light or dark.** The window follows your computer, or you choose.
 - **Save a cover.** Press the camera button under the preview, or "Save a cover" in the export
   window, to save the current frame as a full-size PNG with captions and titles included.
 - **Check the video.** The export window flags timeline issues like empty holes, short slivers,
-  text under phone buttons, or sound running past the picture—press one to jump right there. The AI
-  also checks pixels, black frames, loudness and peaks before finishing.
+  text under phone buttons, or sound running past the picture. Press one to jump right there. The AI also
+  looks for black frames and sound that is too quiet or too loud before it finishes.
 - **The AI watches the whole reel.** It can view up to 32 time-stamped frames at once in contact
   sheets alongside the spoken words and silences to judge pacing.
 - **Quick export for Reels, Shorts and TikTok.** A 10-second reel takes 2 seconds on a MacBook Air M1.
@@ -236,7 +238,7 @@ genshorts frame reel.genshorts --at 3 -o still.png
 genshorts export reel.genshorts -o reel.mp4 --size 1080
 ```
 
-`export` never replaces a video that is already there unless you add `--overwrite`.
+`new`, `frame` and `export` never replace a file that is already there unless you add `--overwrite`.
 Run `genshorts help` for the rest. In the installed app it is at
 `/Applications/Genshorts.app/Contents/MacOS/genshorts`.
 
