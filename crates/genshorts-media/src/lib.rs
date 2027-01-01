@@ -9,6 +9,7 @@
 //! called from the UI thread when marked *blocking*.
 
 mod common;
+mod cut;
 pub mod drawn;
 pub mod graphic;
 mod look;
@@ -31,6 +32,7 @@ pub mod speech;
 #[cfg(any(windows, test))]
 mod pc;
 
+pub use cut::{count_length_once, cut_sound};
 pub use common::{CancelToken, ExportCodec, ExportSettings, FontInfo, MediaInfo, ThumbImage};
 pub use pace::{Pace, contact_sheet, pace};
 

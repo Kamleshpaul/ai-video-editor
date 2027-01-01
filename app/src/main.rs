@@ -24,6 +24,7 @@ mod surface;
 mod theme;
 mod toolhost;
 mod views;
+mod youtube;
 
 #[cfg(test)]
 mod tests;
@@ -81,7 +82,7 @@ fn setup(s: &mut AppState, waker: Waker) {
 fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(secs) | s.follow_playhead(tx);
     // The player stops itself after its last frame, with no further frame to wake us.
-    if s.playing {
+    if s.playing || s.youtube.is_playing() {
         tx.wake_after(std::time::Duration::from_millis(100));
     }
     // An idle window draws nothing, so timed work has to ask for its own wake-up.

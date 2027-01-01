@@ -51,12 +51,12 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .gap(8.0)
                 .pt(4.0)
                 .child(
-                    Button::new("Import clips…")
+                    Button::new("Import…")
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Large)
                         .leading(icon(&icons::PLUS, 14.0).color(rune::Color::WHITE))
-                        .on_press(|_: &mut AppState, tx: &mut rune::Tx| {
-                            crate::keys::open_import_dialog(tx);
+                        .on_press(|st: &mut AppState, tx: &mut rune::Tx| {
+                            st.open_import(tx);
                         })
                         .build(k)
                         .key("empty-import-btn"),

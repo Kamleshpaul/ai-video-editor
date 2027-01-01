@@ -2,9 +2,11 @@
 
 pub mod agent;
 pub mod comments;
+pub mod cutter;
 pub mod empty;
 pub mod export;
 pub mod home;
+pub mod import;
 pub mod inspector;
 pub mod my_style;
 pub mod picker;
@@ -77,6 +79,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             welcome::view(s, k, t)
         } else if s.screen == Screen::Home {
             home::view(s, k, t)
+        } else if let Some(tab) = s.youtube.tab() {
+            cutter::view(s, tab, k, t)
         } else if s.starting() && !s.export.open {
             start::view(s, k, t, &mut overlays)
         } else if s.is_empty() && !s.export.open && s.messages.is_empty() {
@@ -89,6 +93,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         export::view(s, k, t, &mut overlays);
         if s.screen == Screen::Editor {
             my_style::dialogs(s, k, t, &mut overlays);
+            import::view(s, k, t, &mut overlays);
         }
         if s.screen == Screen::Home {
             home::confirm_delete(s, k, t, &mut overlays);
@@ -166,6 +171,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             })
             .child(bar)
             .child(h_rule("titlebar-rule", t))
+            .children((s.screen == Screen::Editor).then(|| cutter::tabs(s, k, t)).flatten())
             .child(body);
 
         rune_kit::root(root, overlays)
@@ -401,7 +407,7 @@ fn context_menu_overlay(
                 }))
                 .child(ctx_item(&icons::UPLOAD, "Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                     st.context_menu = None;
-                    crate::keys::open_import_dialog(tx);
+                    st.open_import(tx);
                 }));
         }
     }

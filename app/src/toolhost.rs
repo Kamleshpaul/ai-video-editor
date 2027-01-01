@@ -466,7 +466,7 @@ pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Optio
 }
 
 /// Beside the project, so what is made goes along when the folder is moved.
-fn folder(state: &AppState, name: &str) -> std::path::PathBuf {
+pub(crate) fn folder(state: &AppState, name: &str) -> std::path::PathBuf {
     state.project_path.as_deref().and_then(Path::parent).map_or_else(crate::jobs::support_dir, Path::to_path_buf).join(name)
 }
 

@@ -152,6 +152,22 @@ To show your app on a 3D phone, drop in a screenshot. To use your logo in 3D, dr
 [guide](https://genshorts.kamleshpaul.com/guide.html#explainer) has full prompts for an explainer, a
 3D number and an app promo.
 
+## Parts of a YouTube video
+
+Press Import. Drop files at the top, or search YouTube (or paste a link) below and choose Video or
+Sound only. The video opens in a tab of its own: mark each part with "Start here" and "End here", or
+drag its edges, then import. Each part becomes its own file in the project, and its maker is credited.
+
+| In a YouTube tab | Key |
+|---|---|
+| Play or pause | Space |
+| A part starts here, ends here | I, O |
+| Remove the chosen part | Delete |
+
+This uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), a free program that Genshorts downloads from its
+makers on GitHub (about 40 MB) the first time, after you press the button. YouTube's terms generally don't
+allow downloading, so use only videos you made or have permission to use.
+
 ## Sounds from the internet
 
 Ask for a sound, such as "add a crowd cheering", and the AI searches Openverse, Wikimedia Commons and

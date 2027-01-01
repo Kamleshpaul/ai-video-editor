@@ -417,6 +417,7 @@ pub struct AppState {
     pub drop_hover: bool,
     pub brief: Brief,
     pub my_styles: crate::my_style::MyStyles,
+    pub youtube: crate::youtube::YouTube,
     pub comment_draft: Option<CommentDraft>,
     pub pending_file_drops: HashMap<PathBuf, (Id, Frame)>,
     pub file_drop_preview: Option<TimelineFileDropPreview>,
@@ -565,6 +566,7 @@ impl AppState {
             drop_hover: false,
             brief: Brief::default(),
             my_styles: Default::default(),
+            youtube: Default::default(),
             comment_draft: None,
             pending_file_drops: HashMap::new(),
             file_drop_preview: None,
@@ -681,6 +683,9 @@ impl AppState {
         self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
         crate::my_style::spawn_load(sender.clone(), self.my_styles.folder.clone());
+        if !self.open_empty_window {
+            crate::youtube::spawn_tidy(sender.clone());
+        }
 
         // Open CLI arguments or reopen last project.
         let pending = std::mem::take(&mut self.pending_open_paths);
@@ -952,6 +957,7 @@ impl AppState {
         if let Some(export) = &self.export.cancel {
             export.cancel();
         }
+        self.close_tabs();
         self.end_session();
         jobs::finish(std::time::Duration::from_secs(5));
     }
@@ -959,7 +965,8 @@ impl AppState {
     /// Whether to close now. A video that is being written is worth asking twice for.
     pub fn may_close(&mut self) -> bool {
         const ASK: &str = "Still exporting. Quit again to stop it.";
-        if self.export.phase != ExportPhase::Running || self.toasts.iter().any(|t| t.message == ASK) {
+        let busy = self.export.phase == ExportPhase::Running || self.youtube.is_importing();
+        if !busy || self.toasts.iter().any(|t| t.message == ASK) {
             return true;
         }
         self.push_toast(ASK, true);
@@ -1209,6 +1216,8 @@ impl AppState {
     }
 
     pub fn open_export(&mut self) {
+        // What is exported is the project, so that is what shows behind it.
+        self.show_tab(None);
         self.export.open = true;
         if self.export.phase != ExportPhase::Running {
             self.export.phase = ExportPhase::Configure;
@@ -1469,6 +1478,8 @@ impl AppState {
                     }
             }
 
+        dirty |= self.follow_cutter();
+
         // Say once when the preview has a problem, not on every frame it persists.
         let player_error = self.player.as_ref().and_then(PreviewPlayer::error);
         if player_error != self.player_error {
@@ -1492,7 +1503,7 @@ impl AppState {
             None => return dirty | self.move_needle(),
         };
         // A new frame of video shows itself; nothing around it has changed.
-        dirty |= events.iter().any(|(_, ev)| !matches!(ev, JobEvent::PreviewFrame(_)));
+        dirty |= events.iter().any(|(_, ev)| !matches!(ev, JobEvent::PreviewFrame(_) | JobEvent::YouTube(crate::youtube::Event::Frame(_))));
         for (epoch, ev) in events {
             if epoch == self.epoch || !ev.is_about_project() {
                 self.handle_job_event(ev);
@@ -1520,7 +1531,8 @@ impl AppState {
                         return;
                     }
                     let dropped = self.pending_file_drops.remove(&path);
-                    let asset = info.into_asset(&path);
+                    let mut asset = info.into_asset(&path);
+                    asset.credit = self.youtube.credit_for(&path);
                     let asset_name = asset.name.clone();
                     let kind = asset.kind;
                     let out = self.apply_edit(
@@ -1749,6 +1761,7 @@ impl AppState {
                 }
             }
             JobEvent::ProjectsChanged => self.refresh_projects(),
+            JobEvent::YouTube(event) => self.youtube_event(event),
             JobEvent::PreviewFrame(frame) => {
                 self.preview_frame_seq = self.preview_frame_seq.wrapping_add(1);
                 let _ = surface::push_shared_buffer(

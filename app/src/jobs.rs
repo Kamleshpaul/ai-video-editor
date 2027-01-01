@@ -98,6 +98,8 @@ pub enum JobEvent {
     ProjectsChanged,
     /// The person's own styles, read from their files.
     MyStyles(Vec<genshorts_core::MyStyle>),
+    /// Searching, downloading and cutting YouTube videos.
+    YouTube(crate::youtube::Event),
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -228,7 +230,7 @@ where
     thread::spawn(move || guarded(sender, label, f));
 }
 
-fn guarded(sender: JobSender, label: &'static str, f: impl FnOnce(JobSender)) {
+pub fn guarded(sender: JobSender, label: &'static str, f: impl FnOnce(JobSender)) {
     let s2 = sender.clone();
     if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s2))) {
         let msg = panic_message(payload);

@@ -386,7 +386,7 @@ fn get(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
     serde_json::from_slice(&curl(&args)?).map_err(|_| "an answer that couldn't be read".to_string())
 }
 
-fn curl(args: &[String]) -> Result<Vec<u8>, String> {
+pub(crate) fn curl(args: &[String]) -> Result<Vec<u8>, String> {
     let out = crate::os::command("curl")
         // `-q` first: ignore the person's own curl settings.
         .args(["-q", "--silent", "--fail", "--location", "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https"])

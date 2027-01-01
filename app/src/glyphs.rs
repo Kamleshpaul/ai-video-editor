@@ -23,6 +23,9 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    YOUTUBE "youtube" r#"<rect x="1.6" y="3.4" width="12.8" height="9.2" rx="2.6"/><path d="M6.7 6L10 8L6.7 10Z" fill="currentColor"/>"#
+    CUT_START "cut-start" r#"<path d="M7 2.8H4.2V13.2H7M7.6 8H13.4M10.9 5.5L13.4 8L10.9 10.5"/>"#
+    CUT_END "cut-end" r#"<path d="M9 2.8H11.8V13.2H9M8.4 8H2.6M5.1 5.5L2.6 8L5.1 10.5"/>"#
     NONE "none" r#"<circle cx="8" cy="8" r="5.3"/><path d="M4.3 11.7L11.7 4.3"/>"#
     ZOOM_IN "zoom-in" r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L13.8 13.8M7 5.1V8.9M5.1 7H8.9"/>"#
     ZOOM_OUT "zoom-out" r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L13.8 13.8M5.1 7H8.9"/>"#

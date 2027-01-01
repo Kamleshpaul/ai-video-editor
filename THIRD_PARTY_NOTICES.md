@@ -33,6 +33,12 @@ SOFTWARE.
 The logos and names of Claude, Codex, OpenCode, Gemini, Cursor, Copilot and other products belong
 to their owners. They are used only to show which app you are connecting.
 
+## yt-dlp
+
+Not part of Genshorts. When a person asks for videos from YouTube, the app downloads the program from
+https://github.com/yt-dlp/yt-dlp and checks it against its makers' published checksum. Its code is released
+under the Unlicense; the built program also includes parts under other licences, listed by its makers.
+
 ## Rust packages
 
 The app is built with [Rune](https://github.com/anomalyco/rune) (MIT) and the packages listed in

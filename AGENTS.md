@@ -9,10 +9,12 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `src/render` is the Mac's engine and `src/pc` the Windows one: a change to how a frame looks goes in both.
   In `src/pc`, `gpu.rs`/`gpu.wgsl` draw on the graphics card and `cpu.rs` without one; only `win.rs` needs Windows.
   `drawn.rs` and `moving.rs` are SVG graphics, still and moving; `solid` is 3D; `photos.rs` reads photos.
-- `crates/genshorts-agent`: finds agent CLIs, runs conversations, MCP tool bridge.
+  `cut.rs` cuts sound and mends the length of YouTube's files.
+- `crates/genshorts-agent`: finds agent CLIs, runs conversations, MCP tool bridge; `helper.rs` runs any other program.
 - `app`: the Rune window and the `genshorts` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
   `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort;
-  `brief.rs` is the start screen; `sounds.rs` finds free sounds online; `comments.rs` is notes for the AI to fix;
+  `brief.rs` is the start screen; `sounds.rs` finds free sounds online;
+  `youtube.rs` finds, fetches and cuts YouTube videos (`views/import.rs`, `views/cutter.rs`); the AI can't use it; `comments.rs` is notes for the AI to fix;
   `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;

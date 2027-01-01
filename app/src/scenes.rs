@@ -50,6 +50,12 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("my-style-start", scene_my_style_start),
     ("my-style-by-hand", scene_my_style_by_hand),
     ("my-style-delete", scene_my_style_delete),
+    ("import", scene_import),
+    ("import-found", scene_import_found),
+    ("import-first", scene_import_first),
+    ("fetching", scene_fetching),
+    ("cutting", scene_cutting),
+    ("cutting-sound", scene_cutting_sound),
     ("mine", scene_mine),
     ("mine-start", scene_mine_start),
     ("mine-comments", scene_mine_comments),
@@ -58,6 +64,64 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("mine-start-style", scene_mine_start_style),
     ("mine-export", scene_mine_export),
 ];
+
+/// The import window, ready to search.
+fn scene_import(s: &mut AppState) {
+    scene_editing(s);
+    s.youtube.helper = crate::youtube::Helper::Ready;
+    s.youtube.dialog = true;
+}
+
+/// The first time, before there is anything to search with.
+fn scene_import_first(s: &mut AppState) {
+    scene_import(s);
+    s.youtube.helper = crate::youtube::Helper::Missing;
+}
+
+fn videos() -> Vec<crate::youtube::Found> {
+    let one = |id: &str, title: &str, channel: &str, seconds: f64| crate::youtube::Found { id: id.into(), title: title.into(), channel: channel.into(), seconds };
+    vec![
+        one("aaaaaaaaaa1", "Kyoto in the rain: a walk through the old town", "Slow Walks", 614.0),
+        one("aaaaaaaaaa2", "How to film a city at night with a phone", "Pocket Camera", 428.0),
+        one("aaaaaaaaaa3", "Tea house morning, no music", "Slow Walks", 95.0),
+    ]
+}
+
+fn scene_import_found(s: &mut AppState) {
+    scene_import(s);
+    s.youtube.search = rune::TextEdit::new("kyoto walk");
+    s.youtube.found = videos();
+    if let Some(px) = s.preview_composite.clone() {
+        s.youtube.pictures = s.youtube.found.iter().map(|f| (f.id.clone(), px.clone())).collect();
+    }
+}
+
+fn cutting(s: &mut AppState, sound_only: bool) {
+    scene_import_found(s);
+    s.youtube.dialog = false;
+    let picture = s.preview_composite.clone();
+    let Some(video) = s.youtube.found.first().cloned() else { return };
+    let mut tab = crate::youtube::for_scene(1, video, sound_only, &[(42.0, 78.5), (190.0, 226.0), (402.0, 440.0)], picture.as_ref());
+    tab.playhead = 205.0;
+    tab.picked = tab.cuts.get(1).map(|c| c.id);
+    s.youtube.tabs.push(tab);
+    s.youtube.active = Some(1);
+}
+
+fn scene_cutting(s: &mut AppState) {
+    cutting(s, false);
+}
+
+fn scene_cutting_sound(s: &mut AppState) {
+    cutting(s, true);
+}
+
+fn scene_fetching(s: &mut AppState) {
+    cutting(s, false);
+    if let Some(tab) = s.youtube.tab_mut() {
+        tab.stage = crate::youtube::Stage::Fetching(0.43);
+    }
+}
 
 /// A real project instead of the drawn one, for pictures of the app: `GENSHORTS_SCENE` is its file,
 /// `GENSHORTS_SCENE_AT` the second to show and `GENSHORTS_SCENE_CHAT` a text file where "> " starts

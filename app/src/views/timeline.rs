@@ -133,8 +133,8 @@ fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .fill(k.c.layer_02)
         .border(1.0, t.border_hairline)
         .hover(k.c.hover)
-        .on_press(|_: &mut AppState, tx: &mut Tx| {
-            crate::keys::open_import_dialog(tx);
+        .on_press(|st: &mut AppState, tx: &mut Tx| {
+            st.open_import(tx);
         })
         .child(icon(&icons::PLUS, 12.0).color(t.text_primary))
         .child(text("Import").font(k.ty.ui_compact).color(t.text_primary));
@@ -358,7 +358,7 @@ fn look_icon(look: Look) -> &'static rune::Icon {
 }
 
 /// How much to zoom for a turn of the wheel, or None for a sideways scroll.
-fn wheel_zoom(ev: &rune::WheelEvent) -> Option<f64> {
+pub(super) fn wheel_zoom(ev: &rune::WheelEvent) -> Option<f64> {
     if ev.dx.abs() > ev.dy.abs() {
         return None;
     }
@@ -456,8 +456,8 @@ fn timeline_toolbar(s: &AppState, k: &Kit, t: GenshortsTokens, compact_h: bool) 
                     .radius(5.0)
                     .center_y()
                     .hover(k.c.hover)
-                    .on_press(|_: &mut AppState, tx: &mut Tx| {
-                        crate::keys::open_import_dialog(tx);
+                    .on_press(|st: &mut AppState, tx: &mut Tx| {
+                        st.open_import(tx);
                     })
                     .child(icon(&icons::PLUS, 11.0).color(t.text_primary))
                     .child(text("Import").font(k.ty.small).color(t.text_primary)),

@@ -12,6 +12,7 @@ mod bridge;
 mod claude;
 mod codex;
 pub mod detect;
+pub mod helper;
 pub mod mcp;
 mod path;
 mod proc;

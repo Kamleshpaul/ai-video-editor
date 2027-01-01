@@ -127,7 +127,16 @@ fn zone(
             .child(Spinner::new().size(11.0).build(k))
             .child(text("Reading files…").font(SMALL).color(t.text_muted));
     }
-    let buttons = row().gap(6.0).child(button("Files…", false)).child(button("Folder…", true));
+    let youtube = (zone == Zone::Footage).then(|| {
+        Button::new("YouTube…")
+            .leading(icon(&glyphs::YOUTUBE, 13.0).color(t.text_secondary))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|st: &mut AppState, tx: &mut Tx| st.open_import(tx))
+            .build(k)
+            .key("start-footage-youtube")
+    });
+    let buttons = row().gap(6.0).child(button("Files…", false)).child(button("Folder…", true)).children(youtube);
     let body = if tiles.is_empty() {
         col()
             .w_full()

@@ -109,7 +109,7 @@ pub fn view(
             }))
             .child(menu_row(&icons::UPLOAD, "Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                 st.recent_menu_open = false;
-                crate::keys::open_import_dialog(tx);
+                st.open_import(tx);
             }));
         if !s.recent_projects.is_empty() {
             menu = menu.child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline));
@@ -174,7 +174,7 @@ pub fn view(
         )
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .disabled(!can_undo)
+        .disabled(!can_undo || s.youtube.active.is_some())
         .on_press(|st: &mut AppState| {
             st.undo();
         })
@@ -189,7 +189,7 @@ pub fn view(
         )
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .disabled(!can_redo)
+        .disabled(!can_redo || s.youtube.active.is_some())
         .on_press(|st: &mut AppState| {
             st.redo();
         })

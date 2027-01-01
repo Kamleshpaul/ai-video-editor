@@ -37,6 +37,7 @@ impl AppState {
         if self.screen != Screen::Editor {
             self.new_project();
         }
+        self.youtube.dialog = false;
         let Some(sender) = self.jobs_sender() else { return };
         if self.starting() {
             self.brief.open = true;

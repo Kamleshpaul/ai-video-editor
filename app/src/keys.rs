@@ -39,6 +39,14 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         return closes;
     }
+    if s.youtube.dialog {
+        let closes = ev.key == Key::Escape;
+        s.youtube.dialog = !closes;
+        return closes;
+    }
+    if s.youtube.active.is_some() && !(ev.key == Key::Escape || text_focused) {
+        return cutter_key(s, ev, tx);
+    }
     if s.watching && !works_in_full_screen(&ev.key) {
         return false;
     }
@@ -100,7 +108,7 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
                     return true;
                 }
                 'i' => {
-                    open_import_dialog(tx);
+                    s.open_import(tx);
                     return true;
                 }
                 'o' => {
@@ -250,6 +258,39 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         },
         _ => false,
     }
+}
+
+/// In the tab of a YouTube video. The project is out of sight there, so nothing may change in it.
+fn cutter_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let frames = if ev.mods.shift { 10 } else { 1 };
+    match &ev.key {
+        Key::Command(c) => match c.to_ascii_lowercase() {
+            'i' => s.open_import(tx),
+            'n' => s.new_project(),
+            'o' => open_project_dialog(tx),
+            's' => s.save_now(),
+            '=' | '+' => crate::views::cutter::zoom(s, 2.0),
+            '-' | '_' => crate::views::cutter::zoom(s, 0.5),
+            _ => return false,
+        },
+        Key::Left => s.step_cutter(-frames),
+        Key::Right => s.step_cutter(frames),
+        Key::Home => s.seek_cutter(0.0),
+        Key::Backspace | Key::Delete => s.remove_cut(None),
+        Key::Text(typed) => match typed.to_lowercase().as_str() {
+            " " => s.play_cutter(),
+            "i" => s.mark_cut(true),
+            "o" => s.mark_cut(false),
+            "j" => s.step_cutter(-10),
+            "l" => s.step_cutter(10),
+            "k" => s.pause_cutter(),
+            "+" | "=" => crate::views::cutter::zoom(s, 2.0),
+            "-" | "_" => crate::views::cutter::zoom(s, 0.5),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 /// The video is all there is to see then, so only what plays it works, and leaving to comment.

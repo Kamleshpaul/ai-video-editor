@@ -87,6 +87,7 @@ impl AppState {
         }
         self.end_session();
         self.stop_listening();
+        self.close_tabs();
         // Whatever is still running was for this project; its results no longer count.
         self.epoch += 1;
         true
