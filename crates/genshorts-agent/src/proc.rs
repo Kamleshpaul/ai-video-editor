@@ -159,13 +159,20 @@ pub(crate) fn command(program: &Path) -> Command {
 }
 
 /// npm on Windows installs programs as `.cmd` files, which can't be given text with line breaks.
-/// This finds what one runs: a program, or Node and a script.
+/// This finds what one runs: a program, or Node and a script. Muse's starts a PowerShell script, which
+/// starts the version named in a file beside it.
 fn behind_shim(program: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     if !program.extension()?.eq_ignore_ascii_case("cmd") {
         return None;
     }
     let dir = program.parent()?;
     let text = std::fs::read_to_string(program).ok()?;
+    if text.contains(".muse-launcher.ps1") {
+        let version = std::fs::read_to_string(dir.join(".muse-version")).ok()?;
+        let version = version.trim();
+        let plain = !version.is_empty() && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+        return plain.then(|| dir.join(format!("muse-bin-{version}.exe"))).filter(|p| p.is_file()).map(|p| (p, None));
+    }
     // `"%dp0%\node_modules\...\cli.js"`; the last one is what it runs, others may look for Node.
     let target = text.split('"').filter_map(|part| part.strip_prefix("%dp0%\\").or_else(|| part.strip_prefix("%~dp0\\"))).rfind(|t| !t.ends_with("node.exe"))?;
     let target = target.split('\\').fold(dir.to_path_buf(), |path, part| path.join(part));
@@ -339,6 +346,22 @@ mod tests {
         assert!(cleaned.contains("[redacted]"));
         let quoted = redact_secrets(r#"{"key":"github_pat_11FAKE0123456789","path":"/Users/me/sk-film"} (sk-proj-FAKE01234567)."#);
         assert_eq!(quoted, r#"{"key":"[redacted]","path":"/Users/me/sk-film"} ([redacted])."#);
+    }
+    #[test]
+    fn muses_windows_launcher_is_seen_through() {
+        let dir = std::env::temp_dir().join(format!("genshorts-muse-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("muse.cmd");
+        std::fs::write(&shim, "@echo off\r\n\"%SystemRoot%\\powershell.exe\" -NoProfile -File \"%~dp0.muse-launcher.ps1\" %*\r\n").unwrap();
+        assert_eq!(behind_shim(&shim), None, "nothing is installed yet");
+        std::fs::write(dir.join(".muse-version"), "1.5.5-R11585.1\r\n").unwrap();
+        assert_eq!(behind_shim(&shim), None, "what it runs is gone");
+        let program = dir.join("muse-bin-1.5.5-R11585.1.exe");
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(behind_shim(&shim), Some((program, None)));
+        std::fs::write(dir.join(".muse-version"), "../../other").unwrap();
+        assert_eq!(behind_shim(&shim), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn npm_shims_are_seen_through() {

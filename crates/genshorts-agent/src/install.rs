@@ -139,6 +139,7 @@ fn way(kind: AgentKind, on: Computer) -> Way {
         },
         AgentKind::Antigravity => Way::Antigravity { manifest: on.pick("darwin_arm64", "darwin_amd64", "windows_arm64", "windows_amd64") },
         AgentKind::Cursor => Way::Script { url: if on.windows { "https://cursor.com/install?win32=true" } else { "https://cursor.com/install" } },
+        AgentKind::Muse => Way::Script { url: if on.windows { "https://dev.meta.ai/install.ps1" } else { "https://dev.meta.ai/install.sh" } },
         AgentKind::Gemini => Way::Npm { package: "@google/gemini-cli" },
     }
 }
@@ -157,6 +158,7 @@ fn offer_for(kind: AgentKind, on: Computer) -> Offer {
         AgentKind::Gemini => ("Google", 125),
         AgentKind::Cursor => ("Cursor", 175),
         AgentKind::Copilot => ("GitHub", on.pick(175, 180, 165, 160)),
+        AgentKind::Muse => ("Meta", on.pick(575, 605, 390, 425)),
     };
     Offer { maker, megabytes, needs_node: kind == AgentKind::Gemini }
 }
@@ -189,6 +191,7 @@ impl Places {
             (AgentKind::Codex, true) => self.local.join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe"),
             (AgentKind::Antigravity, true) => self.local.join("agy").join("bin").join("agy.exe"),
             (AgentKind::Cursor, true) => self.local.join("cursor-agent").join("cursor-agent.cmd"),
+            (AgentKind::Muse, true) => self.local.join("Programs").join("muse").join("muse.cmd"),
             (AgentKind::Gemini, true) => self.local.join("gemini-cli").join("gemini.cmd"),
             (kind, true) => bin.join(format!("{}.exe", kind.binary_name())),
             (kind, false) => bin.join(kind.binary_name()),
@@ -504,7 +507,7 @@ impl Work<'_> {
         } else {
             command(Path::new("/bin/bash"))
         };
-        self.at_home(cmd.arg(&file)).env("CODEX_NON_INTERACTIVE", "1").env("TMPDIR", &staging.0);
+        self.at_home(cmd.arg(&file)).env("CODEX_NON_INTERACTIVE", "1").env("MUSE_LOGIN", "0").env("TMPDIR", &staging.0);
         (self.tell)(Step::Working);
         let began = std::time::Instant::now();
         let late = || began.elapsed() > SCRIPT_PATIENCE;

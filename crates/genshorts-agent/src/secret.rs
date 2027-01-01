@@ -72,6 +72,7 @@ impl AgentKind {
             Self::Gemini => ("a Gemini API key", "https://aistudio.google.com/apikey"),
             Self::Cursor => ("a Cursor API key", "https://cursor.com/dashboard"),
             Self::Copilot => ("a GitHub token with the “Copilot Requests” permission", "https://github.com/settings/personal-access-tokens/new"),
+            Self::Muse => ("a Meta API key", "https://dev.meta.ai/docs/muse-code/auth"),
             Self::Antigravity => return None,
         };
         Some(TokenHelp { what, page })
@@ -92,7 +93,7 @@ impl AgentKind {
             Self::Copilot if token.starts_with("ghp_") => {
                 Err("Copilot doesn't take classic tokens (ghp_…). Make a fine-grained one.".into())
             }
-            Self::Gemini | Self::Cursor if token.starts_with("sk-") => theirs("another AI"),
+            Self::Gemini | Self::Cursor | Self::Muse if token.starts_with("sk-") => theirs("another AI"),
             _ => Ok(secret),
         }
     }
@@ -113,6 +114,7 @@ pub(crate) fn give(kind: AgentKind, token: Option<&Secret>, cmd: &mut Command) {
         AgentKind::Gemini => "GEMINI_API_KEY",
         AgentKind::Cursor => "CURSOR_API_KEY",
         AgentKind::Copilot => "COPILOT_GITHUB_TOKEN",
+        AgentKind::Muse => "META_API_KEY",
         AgentKind::Codex | AgentKind::Antigravity => return,
     };
     cmd.env(name, token.expose());
@@ -138,7 +140,7 @@ mod tests {
         assert!(AgentKind::Claude.token("sk-ant-oat01-FAKE0123456789").is_ok());
         assert!(AgentKind::Claude.token("sk-proj-FAKE0123456789").is_err());
         assert!(AgentKind::Codex.token("sk-proj-FAKE0123456789").is_ok());
-        for other in [AgentKind::Codex, AgentKind::OpenCode, AgentKind::Gemini, AgentKind::Cursor, AgentKind::Copilot] {
+        for other in [AgentKind::Codex, AgentKind::OpenCode, AgentKind::Gemini, AgentKind::Cursor, AgentKind::Copilot, AgentKind::Muse] {
             let why = other.token("sk-ant-api03-FAKE0123456789").unwrap_err();
             assert!(why.contains("Claude") && !why.contains("FAKE"), "{why}");
         }

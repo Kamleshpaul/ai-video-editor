@@ -75,6 +75,7 @@ pub fn signed_in(kind: AgentKind, program: &Path) -> Option<bool> {
             let (out, ok) = ask(&["models"], 12)?;
             (ok && !crate::detect::parse_model_lines(&out).is_empty()).then_some(true)
         }
+        AgentKind::Muse => crate::detect::muse_models(program, None).1,
         AgentKind::OpenCode | AgentKind::Gemini | AgentKind::Copilot => None,
     }
 }

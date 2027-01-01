@@ -1,7 +1,7 @@
 //! Which agents are installed.
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,11 +20,13 @@ pub enum AgentKind {
     Gemini,
     Cursor,
     Copilot,
+    /// Muse Code, Meta's.
+    Muse,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 7] =
-        [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity, Self::Gemini, Self::Cursor, Self::Copilot];
+    pub const ALL: [Self; 8] =
+        [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity, Self::Gemini, Self::Cursor, Self::Copilot, Self::Muse];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl AgentKind {
             Self::Gemini => "Gemini CLI",
             Self::Cursor => "Cursor",
             Self::Copilot => "GitHub Copilot",
+            Self::Muse => "Muse Code",
         }
     }
 
@@ -47,6 +50,7 @@ impl AgentKind {
             Self::Gemini => "gemini",
             Self::Cursor => "cursor-agent",
             Self::Copilot => "copilot",
+            Self::Muse => "muse",
         }
     }
 
@@ -59,6 +63,7 @@ impl AgentKind {
             Self::Gemini => "Install Gemini CLI (`npm i -g @google/gemini-cli`) and run `gemini` to sign in.",
             Self::Cursor => "Install Cursor CLI (`cursor-agent`) and run `cursor-agent login`.",
             Self::Copilot => "Install GitHub Copilot CLI (`npm i -g @github/copilot`) and run `copilot` to sign in.",
+            Self::Muse => "Install Muse Code (dev.meta.ai) and run `muse login` in Terminal.",
         }
     }
 
@@ -66,7 +71,7 @@ impl AgentKind {
     pub fn sign_in_args(self) -> &'static [&'static str] {
         match self {
             Self::Claude | Self::OpenCode => &["auth", "login"],
-            Self::Codex | Self::Antigravity | Self::Cursor | Self::Copilot => &["login"],
+            Self::Codex | Self::Antigravity | Self::Cursor | Self::Copilot | Self::Muse => &["login"],
             // It asks when it starts.
             Self::Gemini => &[],
         }
@@ -81,6 +86,7 @@ impl AgentKind {
             Self::Gemini => "Gemini CLI is not signed in: run `gemini` in Terminal.",
             Self::Cursor => "Cursor is not signed in: run `cursor-agent login` in Terminal.",
             Self::Copilot => "Copilot is not signed in: run `copilot` in Terminal.",
+            Self::Muse => "Muse is not signed in: run `muse login` in Terminal.",
         }
     }
 }
@@ -319,7 +325,12 @@ fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>, token: Op
             signed_in = crate::sign_in::signed_in(kind, &path);
             Vec::new()
         }
-        _ => Vec::new(),
+        AgentKind::Muse => {
+            let (models, says) = muse_models(&path, token);
+            signed_in = says;
+            models
+        }
+        AgentKind::Gemini | AgentKind::Copilot => Vec::new(),
     };
     if models.is_empty() {
         models = known;
@@ -388,6 +399,39 @@ pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
         if Some(id) == default { models.insert(0, model) } else { models.push(model) }
     }
     models
+}
+
+/// Muse lists its models when a conversation is set up, and won't set one up when signed out. No
+/// message is sent, and the conversation is not kept.
+pub(crate) fn muse_models(path: &Path, token: Option<&Secret>) -> (Vec<AgentModel>, Option<bool>) {
+    let cwd = std::env::temp_dir();
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1, "clientCapabilities": {} } });
+    let begin = json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": cwd, "mcpServers": [] } });
+    let mut command = crate::proc::command(path);
+    command.args(["acp", "--no-session-log"]).current_dir(&cwd);
+    crate::secret::give(AgentKind::Muse, token, &mut command);
+    let answered = |line: &str| serde_json::from_str::<Value>(line).is_ok_and(|v| v["id"] == 2);
+    let output = run_command(command, Some(&format!("{hello}\n{begin}\n")), Duration::from_secs(12), answered);
+    output.map(|(out, _)| parse_muse_models(&out)).unwrap_or_default()
+}
+
+fn parse_muse_models(output: &str) -> (Vec<AgentModel>, Option<bool>) {
+    let mut lines = output.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let Some(reply) = lines.find(|v| v["id"] == 2) else { return Default::default() };
+    if reply["error"]["code"] == crate::acp::SIGN_IN_NEEDED {
+        return (Vec::new(), Some(false));
+    }
+    let options = reply["result"]["configOptions"].as_array().into_iter().flatten();
+    let Some(list) = options.into_iter().find(|o| o["category"] == "model") else { return Default::default() };
+    let mut models = Vec::new();
+    for id in list["options"].as_array().into_iter().flatten().filter_map(|o| o["value"].as_str()) {
+        // It doesn't say which efforts a model has, but all of its own have these.
+        let efforts = ["low", "medium", "high", "xhigh", "max"].map(|id| AgentEffort { id: id.into(), model: None });
+        let model = AgentModel { efforts: efforts.into(), ..AgentModel::new(id, readable_name(id)) };
+        if list["currentValue"] == id { models.insert(0, model) } else { models.push(model) }
+    }
+    let signed_in = (!models.is_empty()).then_some(true);
+    (models, signed_in)
 }
 
 /// Antigravity lists "Gemini Helium (High)", "Gemini Helium (Low)"… as separate models. That's one
@@ -641,6 +685,25 @@ opencode-go/claude-haiku-5-5
         assert_eq!(models[1].effort("xhigh").map(AgentEffort::label).as_deref(), Some("Extra High"));
         assert!(models[2].older && models[2].default_effort().is_none());
         assert!(parse_claude_models("not json\n{}").is_empty());
+    }
+
+    #[test]
+    fn muse_says_its_models_and_whether_it_is_signed_in() {
+        // As captured from Muse 1.5.5.
+        let hello = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#;
+        let out = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"log in to Muse before opening a session"}}"#;
+        assert_eq!(parse_muse_models(&format!("{hello}\n{out}\n")), (Vec::new(), Some(false)));
+        let list = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":["#,
+            r#"{"id":"mode","category":"mode","currentValue":"onRequest","options":[{"value":"allowAll","name":"Allow all"}]},"#,
+            r#"{"id":"model","category":"model","currentValue":"muse-wonder-1.0","options":["#,
+            r#"{"value":"muse-ember-1.1","name":"muse-ember-1.1"},{"value":"muse-wonder-1.0","name":"muse-wonder-1.0"}]}]}}"#,
+        );
+        let (models, signed_in) = parse_muse_models(&format!("{hello}\n{list}\n"));
+        let labels: Vec<&str> = models.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!((labels, signed_in), (vec!["Muse Wonder 1.0", "Muse Ember 1.1"], Some(true)), "its own choice comes first");
+        assert_eq!(models[0].default_effort().map(|e| e.id.as_str()), Some("medium"));
+        assert_eq!(parse_muse_models(hello), (Vec::new(), None), "no answer is not a no");
     }
 
     #[test]

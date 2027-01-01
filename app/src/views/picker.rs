@@ -21,6 +21,7 @@ pub fn brand(kind: AgentKind, size: f32, t: GenshortsTokens) -> El {
         AgentKind::Gemini => (&brands::GEMINI, Color::srgb(0x4285f4)),
         AgentKind::Cursor => (&brands::CURSOR, t.text_primary),
         AgentKind::Copilot => (&brands::GITHUB, t.text_primary),
+        AgentKind::Muse => (&brands::META, Color::srgb(0x0081fb)),
     };
     icon(mark, size).color(color)
 }

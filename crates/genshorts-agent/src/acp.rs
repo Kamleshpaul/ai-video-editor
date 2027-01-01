@@ -1,4 +1,5 @@
-//! The Agent Client Protocol, which OpenCode, Antigravity, Gemini CLI, Cursor and GitHub Copilot speak.
+//! The Agent Client Protocol, which OpenCode, Antigravity, Gemini CLI, Cursor, GitHub
+//! Copilot and Muse Code speak.
 use crate::claude::arguments;
 use crate::detect::AgentKind;
 use crate::proc::format_failure;
@@ -7,14 +8,14 @@ use crate::rpc::{Listener, Rpc, RpcError, locked};
 use crate::session::{AgentEvent, Connection, EventSink, SessionConfig, TurnControl};
 use crate::tools::{TOOLS, canonical_name, named_as_ours};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 /// The protocol's own number for "you have to sign in first".
-const SIGN_IN_NEEDED: i64 = -32000;
+pub(crate) const SIGN_IN_NEEDED: i64 = -32000;
 
 pub(crate) struct Acp {
     kind: AgentKind,
@@ -37,7 +38,7 @@ impl Acp {
                     locked(&heard).update(&params["update"]);
                     Ok(Value::Null)
                 }
-                "session/request_permission" if wants_answer => Ok(permission(params)),
+                "session/request_permission" if wants_answer => Ok(permission(params, &locked(&heard))),
                 // It was told that we have no files and no terminal to offer.
                 _ => Err(RpcError::unknown_method(method)),
             })
@@ -189,6 +190,17 @@ fn launch(config: &SessionConfig) -> Result<Command, String> {
         AgentKind::Cursor => {
             cmd.arg("acp");
         }
+        AgentKind::Muse => {
+            // It starts our tools only in a folder it is told to trust. This one is ours, with nothing in it.
+            cmd.args(["acp", "--trust-workspace", "--disable-shell", "--disable-write", "--disable-request-user-input"]);
+            // Else it could read any file without asking.
+            cmd.args(["-c", r#"run.toolset=["mcp__genshorts__*"]"#]);
+            if let Some(effort) = config.chosen_effort() {
+                cmd.arg("-c").arg(format!("reasoning_effort={}", json!(effort)));
+            }
+            // Another model would answer for us whether a tool may be used.
+            cmd.env("MUSE_DISABLE_APPROVAL_JUDGE", "1");
+        }
         AgentKind::Claude | AgentKind::Codex => return Err(format!("{} doesn't speak ACP.", config.kind.label())),
     }
     crate::secret::give(config.kind, config.token.as_ref(), &mut cmd);
@@ -220,6 +232,8 @@ struct Heard {
     on_event: Option<EventSink>,
     started: HashSet<String>,
     finished: HashSet<String>,
+    /// The calls it has told of, for an agent that asks about one by its id alone.
+    calls: HashMap<String, Value>,
 }
 
 impl Heard {
@@ -232,6 +246,9 @@ impl Heard {
             Some(kind @ ("tool_call" | "tool_call_update")) => {
                 let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else { return };
                 let status = update["status"].as_str();
+                if kind == "tool_call" {
+                    self.calls.entry(id.into()).or_insert_with(|| update.clone());
+                }
                 let begins = kind == "tool_call" || status == Some("in_progress");
                 if begins && self.started.insert(id.into()) {
                     let name = tool_name(update);
@@ -291,8 +308,12 @@ fn is_ours(call: &Value) -> bool {
 }
 
 /// The answer to an agent that asks before it uses a tool.
-fn permission(params: &Value) -> Value {
-    let wanted = if is_ours(&params["toolCall"]) { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] };
+fn permission(params: &Value, heard: &Heard) -> Value {
+    let asked = &params["toolCall"];
+    // Muse gives nothing but the id of a call it has told of before.
+    let only_id = asked.as_object().is_some_and(|o| o.keys().all(|k| k == "toolCallId"));
+    let told = asked["toolCallId"].as_str().filter(|_| only_id).and_then(|id| heard.calls.get(id));
+    let wanted = if is_ours(told.unwrap_or(asked)) { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] };
     let options = params["options"].as_array();
     let choice = wanted.iter().find_map(|kind| options?.iter().find(|o| o["kind"] == *kind)?["optionId"].as_str());
     match choice {
@@ -341,12 +362,52 @@ mod tests {
     fn permission_policy_allows_only_genshorts_tools() {
         let ask = |call: Value, options: &[(&str, &str)]| {
             let options: Vec<Value> = options.iter().map(|(id, kind)| json!({ "optionId": id, "kind": kind })).collect();
-            permission(&json!({ "toolCall": call, "options": options }))["outcome"].clone()
+            permission(&json!({ "toolCall": call, "options": options }), &Heard::default())["outcome"].clone()
         };
         let both = [("a1", "allow_once"), ("r1", "reject_once")];
         assert_eq!(ask(json!({ "title": "genshorts_edit_timeline", "kind": "other" }), &both)["optionId"], "a1");
         assert_eq!(ask(json!({ "title": "bash: ls -la", "kind": "execute" }), &both)["optionId"], "r1");
         let other = json!({ "title": "github_list_issues", "_meta": { "mcpServer": "github" } });
         assert_eq!(ask(other, &both[..1])["outcome"], "cancelled");
+    }
+
+    #[test]
+    fn muse_is_started_with_our_tools_and_no_others() {
+        let config = SessionConfig {
+            kind: AgentKind::Muse,
+            program: "/bin/muse".into(),
+            version: None,
+            model: None,
+            effort: Some("low".into()),
+            cwd: std::env::temp_dir(),
+            mcp_exe: "/bin/genshorts".into(),
+            socket: "/tmp/s".into(),
+            resume: None,
+            token: None,
+        };
+        let cmd = launch(&config).unwrap();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        for needed in ["--disable-shell", "--disable-write", r#"run.toolset=["mcp__genshorts__*"]"#, r#"reasoning_effort="low""#] {
+            assert!(args.iter().any(|a| a == needed), "{needed} in {args:?}");
+        }
+        assert!(cmd.get_envs().any(|(name, value)| name == "MUSE_DISABLE_APPROVAL_JUDGE" && value.is_some()), "it asks us");
+    }
+
+    #[test]
+    fn a_call_asked_about_by_its_id_is_the_one_told_of() {
+        // As captured from Muse 1.5.5.
+        let mut heard = Heard { on_event: Some(Arc::new(|_| {})), ..Heard::default() };
+        let tell = |id: &str, name: &str, kind: &str| {
+            json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": name, "name": name, "kind": kind, "status": "pending", "rawInput": {} })
+        };
+        heard.update(&tell("ours", "mcp__genshorts__get_project", "other"));
+        heard.update(&tell("theirs", "mcp__other__get_project", "other"));
+        heard.update(&tell("theirs", "mcp__genshorts__get_project", "other"));
+        let options = json!([{ "optionId": "allow_session", "kind": "allow_always" }, { "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "abort", "kind": "reject_once" }]);
+        let ask = |call: Value| permission(&json!({ "toolCall": call, "options": options }), &heard)["outcome"]["optionId"].clone();
+        assert_eq!(ask(json!({ "toolCallId": "ours" })), "allow_once");
+        assert_eq!(ask(json!({ "toolCallId": "theirs" })), "abort", "a call keeps the name it began with");
+        assert_eq!(ask(json!({ "toolCallId": "never told of" })), "abort");
+        assert_eq!(ask(json!({ "toolCallId": "ours", "title": "rm -rf ~", "kind": "execute" })), "abort", "what it asks now counts");
     }
 }

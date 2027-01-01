@@ -82,6 +82,7 @@ pub(crate) fn usual_places() -> Vec<PathBuf> {
         dirs.extend(under("APPDATA", "npm"));
         // Where the makers' own installers, and `install.rs`, put them.
         dirs.extend(under("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"));
+        dirs.extend(under("LOCALAPPDATA", "Programs/muse"));
         dirs.extend(under("LOCALAPPDATA", "agy/bin"));
         dirs.extend(under("LOCALAPPDATA", "cursor-agent"));
         dirs.extend(under("LOCALAPPDATA", "gemini-cli"));

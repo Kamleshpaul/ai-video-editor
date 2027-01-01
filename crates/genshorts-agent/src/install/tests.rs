@@ -11,11 +11,12 @@ const PC_ARM: Computer = Computer { windows: true, arm: true };
 fn every_agent_has_an_official_way_on_every_computer() {
     let official = [
         "https://chatgpt.com/", "https://cursor.com/", "https://github.com/anomalyco/opencode/", "https://github.com/github/copilot-cli/",
+        "https://dev.meta.ai/",
     ];
     for on in [MAC, INTEL, PC, PC_ARM] {
         for kind in AgentKind::ALL {
             let offer = offer_for(kind, on);
-            assert!(!offer.maker.is_empty() && (100..400).contains(&offer.megabytes), "{kind:?} {offer:?}");
+            assert!(!offer.maker.is_empty() && (100..700).contains(&offer.megabytes), "{kind:?} {offer:?}");
             assert_eq!(offer.needs_node, matches!(way(kind, on), Way::Npm { .. }), "Node is only asked for when nothing else will do");
             match way(kind, on) {
                 Way::Script { url } | Way::Release { base: url, .. } => assert!(official.iter().any(|o| url.starts_with(o)), "{url}"),

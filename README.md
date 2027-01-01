@@ -21,7 +21,7 @@
 ![Choosing footage and a length, and saying what you want](assets/screenshots/start.png)
 
 - **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Antigravity,
-  Gemini, Cursor or Copilot.
+  Gemini, Cursor, Copilot or Muse.
 - **No footage needed.** Describe a story and the AI makes the pictures: cartoons, maps and graphics.
   Add your own clips whenever you like.
 - **Copy a look you like.** Drop in reference videos and the AI matches their pace and look.
@@ -218,7 +218,7 @@ line to paste into your post. Famous and film songs aren't there, so drop in you
 ## Agents
 
 Genshorts uses the agent CLIs on your computer: Claude Code, Codex, OpenCode, Antigravity, Gemini,
-Cursor and Copilot. Agents get the app's editing tools for the open project.
+Cursor, Copilot and Muse Code. Agents get the app's editing tools for the open project.
 
 Don't have one? Press **Install** beside it, on the first screen or in the model picker. It comes
 straight from its maker, and nothing is downloaded before you press. Then press **Log in**, or

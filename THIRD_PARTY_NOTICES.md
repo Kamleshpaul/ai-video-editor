@@ -6,7 +6,7 @@ Genshorts is an independent project. It is not made or endorsed by the makers of
 
 Some AI app logos in the model picker come from [Simple Icons](https://simpleicons.org) (CC0 1.0).
 
-The logos and names of Claude, Codex, OpenCode, Gemini, Cursor, Copilot and other products belong
+The logos and names of Claude, Codex, OpenCode, Gemini, Cursor, Copilot, Muse and other products belong
 to their owners. They are used only to show which app you are connecting.
 
 ## Maps

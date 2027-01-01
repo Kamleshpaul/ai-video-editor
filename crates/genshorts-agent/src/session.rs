@@ -360,7 +360,7 @@ fn connect(config: &SessionConfig, ctrl: &TurnControl) -> Result<Box<dyn Connect
     Ok(match config.kind {
         AgentKind::Claude => Box::new(claude::Claude::start(config, ctrl)?),
         AgentKind::Codex => Box::new(codex::Codex::start(config, ctrl)?),
-        AgentKind::OpenCode | AgentKind::Antigravity | AgentKind::Gemini | AgentKind::Cursor | AgentKind::Copilot => {
+        AgentKind::OpenCode | AgentKind::Antigravity | AgentKind::Gemini | AgentKind::Cursor | AgentKind::Copilot | AgentKind::Muse => {
             Box::new(acp::Acp::start(config, ctrl)?)
         }
     })
