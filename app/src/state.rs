@@ -137,6 +137,7 @@ pub struct ExportState {
     pub output_path: Option<PathBuf>,
     pub cancel: Option<CancelToken>,
     pub error: Option<String>,
+    pub checks: Vec<genshorts_core::Finding>,
 }
 
 impl ExportState {
@@ -156,6 +157,7 @@ impl ExportState {
             output_path: None,
             cancel: None,
             error: None,
+            checks: Vec::new(),
         }
     }
 
@@ -1251,6 +1253,7 @@ impl AppState {
             self.export.phase = ExportPhase::Configure;
             self.export.error = None;
             self.export.suggest_name(&self.history.project().name);
+            self.export.checks = genshorts_core::check_project(self.history.project());
         }
     }
 
@@ -1737,6 +1740,10 @@ impl AppState {
                     }
                 }
             }
+            JobEvent::CoverSaved { path, result } => match result {
+                Ok(()) => self.push_toast_with_show("Saved cover image", path),
+                Err(e) => self.push_toast(format!("Couldn't save cover: {e}"), true),
+            },
             JobEvent::Saved { path, result } => match result {
                 Ok(()) => {
                     // It may have been saved on the way out.
@@ -1912,6 +1919,8 @@ fn humanize_tool_name(name: &str) -> String {
         "apply_style" => "Applied style preset".into(),
         "list_fonts" => "Searched fonts".into(),
         "view_frame" => "Reviewed frame".into(),
+        "check_video" => "Checking the video".into(),
+        "watch_video" => "Watching the video".into(),
         "ask_user" => "Asked you".into(),
         "make_sound" => "Made a sound".into(),
         "make_voice" => "Made a voice".into(),

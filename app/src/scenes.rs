@@ -26,6 +26,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-working", scene_agent_working),
     ("new-chat", scene_new_chat),
     ("export-sheet", scene_export_sheet),
+    ("export-checks", scene_export_checks),
     ("export-custom", scene_export_custom),
     ("exporting", scene_exporting),
     ("exported", scene_exported),
@@ -596,8 +597,35 @@ fn scene_export_custom(s: &mut AppState) {
 
 fn scene_export_sheet(s: &mut AppState) {
     populate_rich_project(s);
-    s.export.open = true;
-    s.export.phase = ExportPhase::Configure;
+    s.open_export();
+}
+
+/// Export window showing 3 findings and "and 2 more" (5 findings total).
+fn scene_export_checks(s: &mut AppState) {
+    populate_rich_project(s);
+    let mut p = (**s.history.project()).clone();
+    // 1. Hole on v1 between c2 (180..390) and c3 (420..555).
+    if let Some(c3) = p.tracks[0].clips.get_mut(2) {
+        c3.start = 420;
+    }
+    // 2. c2 runs past the end of shrine_walk (6.2 s, starts at 1.0 s).
+    if let Some(c2) = p.tracks[0].clips.get_mut(1) {
+        c2.duration = 210;
+    }
+    // 3. Music runs long past end of picture.
+    if let Some(m1) = p.tracks[3].clips.get_mut(0) {
+        m1.duration = 640;
+    }
+    // 4. Low caption y under phone buttons.
+    p.style.caption.y = 0.90;
+    // 5. Title near top edge.
+    if let Some(t1) = p.tracks[2].clips.get_mut(0)
+        && let ClipContent::Text { style, .. } = &mut t1.content
+    {
+        style.y = 0.06;
+    }
+    s.history = genshorts_core::History::new(p);
+    s.open_export();
 }
 
 fn scene_exporting(s: &mut AppState) {

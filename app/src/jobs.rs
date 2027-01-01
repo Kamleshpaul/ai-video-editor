@@ -80,6 +80,10 @@ pub enum JobEvent {
     AgentEvent(AgentEvent),
     ExportProgress(f32),
     ExportDone(Result<PathBuf, String>),
+    CoverSaved {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
     Saved {
         path: PathBuf,
         result: Result<(), String>,

@@ -11,6 +11,8 @@
 //! | `save_style` | `name?`, `lessons[]` | remembers this project's look and pace, and what the person asked for, as their own style |
 //! | `list_fonts` | `query?` | every family's name, or those that match with their weights |
 //! | `view_frame` | `at_seconds[]` (max 6) | composited frames as images: how the agent checks its work |
+//! | `watch_video` | `from?`, `to?` | up to 32 composited frames as 4×2 time-stamped contact sheets plus spoken lines and silences |
+//! | `check_video` | – | timeline, picture, and sound findings (`must_fix` / `worth_a_look`) as compact JSON |
 //! | `view_asset` | `asset`, `at_seconds[]` (max 6) | source frames as images |
 //! | `view_reference` | `reference` | the user's style reference as images plus their note |
 //! | `transcribe` | `asset`, `language?` | runs speech recognition, then replies like `get_transcript` |
@@ -127,7 +129,7 @@ Any mark's "text" is written by it. Few words at a time; time each to the senten
 Example: {"size":[1080,1920],"views":[{"place":"world"},{"place":"India","start":0.6,"seconds":2},{"place":["Mumbai","Goa"],"start":4,"seconds":1.6}],"marks":[{"mark":"country","place":"India","start":2.2,"until":4.2},{"mark":"label","place":"India","text":"INDIA","start":2.4,"until":4},{"mark":"pin","place":"Mumbai","text":"Mumbai","start":5.4},{"mark":"route","places":["Mumbai",[15.49,73.83]],"ride":"plane","start":5.8,"seconds":1.8},{"mark":"pin","place":[15.49,73.83],"text":"Goa","start":7.5}]}"##;
 
 /// Every tool's name.
-pub const TOOLS: [&str; 23] = [
+pub const TOOLS: [&str; 25] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -137,6 +139,8 @@ pub const TOOLS: [&str; 23] = [
     "save_style",
     "list_fonts",
     "view_frame",
+    "watch_video",
+    "check_video",
     "view_asset",
     "view_reference",
     "transcribe",
@@ -355,6 +359,27 @@ pub fn definitions() -> Vec<Value> {
                     }
                 },
                 "required": ["at_seconds"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "watch_video",
+            "description": "Shows the whole reel (or a span from `from` to `to` seconds) as up to 32 composited frames in 4×2 contact sheets stamped with their time, including right after cuts, plus the words spoken and silences. Use this to judge pace and flow; use `view_frame` for a close look at one moment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "from": { "type": "number", "minimum": 0, "description": "Start time in seconds (defaults to 0)." },
+                    "to": { "type": "number", "minimum": 0, "description": "End time in seconds (defaults to the end of the video)." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "check_video",
+            "description": "Checks the open video for common problems: empty holes on screen, very short clips between cuts, clips running past the end of their file, captions or titles under phone app buttons, jump cuts, silence, sound running past the last picture, long black frames, loudness far from -14 LUFS, and sound so loud it gets squashed. Returns compact JSON with `must_fix`, `worth_a_look`, and `findings`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
                 "additionalProperties": false
             }
         }),
@@ -622,6 +647,8 @@ mod tests {
             "save_style",
             "list_fonts",
             "view_frame",
+            "watch_video",
+            "check_video",
             "view_asset",
             "view_reference",
             "transcribe",

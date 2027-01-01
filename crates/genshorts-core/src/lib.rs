@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod captions;
+pub mod check;
 pub mod edit;
 pub mod history;
 pub mod layout;
@@ -15,6 +16,7 @@ pub mod my_style;
 pub mod style;
 
 pub use captions::*;
+pub use check::*;
 pub use edit::*;
 pub use history::*;
 pub use layout::*;

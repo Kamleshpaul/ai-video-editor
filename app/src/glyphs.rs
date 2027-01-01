@@ -101,6 +101,7 @@ glyphs! {
     MY_STYLE "my-style" r#"<path d="M3.6 2.4H12.4V13.8L8 10.6L3.6 13.8Z"/><path d="M8 8.4L6.2 6.7A1.1 1.1 0 0 1 8 5.5A1.1 1.1 0 0 1 9.8 6.7Z" fill="currentColor" stroke-width="0.8"/>"#
     CLOCK "clock" r#"<circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8L10.2 9.4"/>"#
     CAMERA "camera" r#"<rect x="1.6" y="4.2" width="8.6" height="7.6" rx="1.6"/><path d="M10.2 7.2L14.2 5V11L10.2 8.8"/>"#
+    PHOTO_CAMERA "photo-camera" r#"<path d="M2 5.4A1.4 1.4 0 0 1 3.4 4H5.1L6.2 2.6H9.8L10.9 4H12.6A1.4 1.4 0 0 1 14 5.4V11.6A1.4 1.4 0 0 1 12.6 13H3.4A1.4 1.4 0 0 1 2 11.6Z"/><circle cx="8" cy="8.4" r="2.4"/>"#
     AREA "area" r#"<rect x="1.8" y="2.4" width="12.4" height="9.4" rx="1.4" stroke-dasharray="2 1.9"/><path d="M8 7L9.7 14L11 11.3L13.8 10.4Z" fill="currentColor"/>"#
     CROP "crop" r#"<path d="M4.4 1.6V11.6H14.4M1.6 4.4H11.6V14.4"/>"#
     GLOBE "globe" r#"<circle cx="8" cy="8" r="5.6"/><ellipse cx="8" cy="8" rx="2.5" ry="5.6"/><path d="M2.4 8H13.6"/>"#

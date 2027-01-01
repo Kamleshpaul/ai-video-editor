@@ -47,6 +47,13 @@
   them in your next video.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
 - **Light or dark.** The window follows your computer, or you choose.
+- **Save a cover.** Press the camera button under the preview, or "Save a cover" in the export
+  window, to save the current frame as a full-size PNG with captions and titles included.
+- **Check the video.** The export window flags timeline issues like empty holes, short slivers,
+  text under phone buttons, or sound running past the picture—press one to jump right there. The AI
+  also checks pixels, black frames, loudness and peaks before finishing.
+- **The AI watches the whole reel.** It can view up to 32 time-stamped frames at once in contact
+  sheets alongside the spoken words and silences to judge pacing.
 - **Quick export for Reels, Shorts and TikTok.** A 10-second reel takes 2 seconds on a MacBook Air M1.
 
 ![A part of the picture marked with a comment, ready for the AI to fix](assets/screenshots/comments.png)

@@ -9,6 +9,7 @@
 //! called from the UI thread when marked *blocking*.
 
 mod common;
+pub mod check;
 mod cut;
 pub mod drawn;
 pub mod map;
@@ -21,6 +22,7 @@ mod photos;
 mod solid;
 pub mod synth;
 pub mod voice;
+pub mod watch;
 
 #[cfg(target_os = "macos")]
 pub mod analysis;

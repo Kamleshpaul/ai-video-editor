@@ -31,6 +31,9 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
                 form = form.child(field_row("Quality", quality_cards(s, k, t), k, t)).child(fine_settings(s, k, t));
             }
             form = form.child(field_row("Save to", save_to(s, k, t), k, t));
+            if !s.export.checks.is_empty() {
+                form = form.child(checks_box(&s.export.checks, k, t));
+            }
             if let Some(err) = &s.export.error {
                 form = form.child(text(err.clone()).font(k.ty.small).color(t.danger).wrap());
             }
@@ -97,28 +100,47 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) {
     };
 
     let footer = match s.export.phase {
-        ExportPhase::Configure => row()
-            .w_full()
-            .gap(8.0)
-            .justify_end()
-            .child(
-                Button::new("Cancel")
-                    .leading(icon(&icons::CLOSE, 13.0).color(t.text_secondary))
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Regular)
-                    .on_press(|st: &mut AppState| st.export.open = false)
-                    .build(k)
-                    .key("export-cancel-btn"),
-            )
-            .child(
-                Button::new("Export")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .leading(icon(&icons::EXPORT, 13.0).color(Color::WHITE))
-                    .on_press(|st: &mut AppState| st.start_export())
-                    .build(k)
-                    .key("export-confirm-btn"),
-            ),
+        ExportPhase::Configure => {
+            let cover_name = s.history.project().name.clone();
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_between()
+                .center_y()
+                .child(
+                    Button::new("Save a cover")
+                        .leading(icon(&glyphs::PHOTO_CAMERA, 13.0).color(t.text_secondary))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Regular)
+                        .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                            crate::cover::open_save_dialog(&cover_name, tx);
+                        })
+                        .build(k)
+                        .key("export-cover-btn"),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Cancel")
+                                .leading(icon(&icons::CLOSE, 13.0).color(t.text_secondary))
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Regular)
+                                .on_press(|st: &mut AppState| st.export.open = false)
+                                .build(k)
+                                .key("export-cancel-btn"),
+                        )
+                        .child(
+                            Button::new("Export")
+                                .variant(ButtonVariant::Contrast)
+                                .control_size(ControlSize::Regular)
+                                .leading(icon(&icons::EXPORT, 13.0).color(Color::WHITE))
+                                .on_press(|st: &mut AppState| st.start_export())
+                                .build(k)
+                                .key("export-confirm-btn"),
+                        ),
+                )
+        }
         ExportPhase::Running => row()
             .w_full()
             .justify_end()
@@ -409,4 +431,77 @@ fn field_row(label: &'static str, control: El, k: &Kit, t: GenshortsTokens) -> E
         .gap(7.0)
         .child(text(label).font(k.ty.small).color(t.text_secondary))
         .child(control)
+}
+
+/// Up to 3 quick findings in the export dialog; pressing one closes the dialog and jumps there.
+fn checks_box(checks: &[genshorts_core::Finding], k: &Kit, t: GenshortsTokens) -> El {
+    use genshorts_core::FindingSeverity;
+    let mut box_col = col()
+        .key("export-checks")
+        .w_full()
+        .padding(6.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_hairline);
+
+    for (i, finding) in checks.iter().take(3).enumerate() {
+        let color = if finding.severity == FindingSeverity::MustFix {
+            t.danger
+        } else {
+            t.warning
+        };
+        let jump_s = finding.time;
+        box_col = box_col.child(
+            row()
+                .key(format!("export-check-{i}"))
+                .role("button")
+                .label(format!("{} at {}", finding.message, format_secs(jump_s)))
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(8.0)
+                .radius(6.0)
+                .center_y()
+                .justify_between()
+                .hover(k.c.hover)
+                .on_press(move |st: &mut AppState| {
+                    st.export.open = false;
+                    st.pause();
+                    let frame = st.history.project().frames(jump_s);
+                    st.seek(frame);
+                })
+                .child(
+                    row()
+                        .gap(7.0)
+                        .center_y()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(icon(&glyphs::ALERT, 13.0).color(color))
+                        .child(
+                            text(finding.message.clone())
+                                .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                                .color(t.text_primary)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(format_secs(jump_s))
+                        .font(mono_style(11.0))
+                        .color(t.text_muted),
+                ),
+        );
+    }
+
+    if checks.len() > 3 {
+        let extra = checks.len() - 3;
+        box_col = box_col.child(
+            text(format!("and {extra} more"))
+                .font(k.ty.small)
+                .color(t.text_muted)
+                .px(8.0)
+                .py(2.0),
+        );
+    }
+    box_col
 }

@@ -578,6 +578,18 @@ fn transport_bar(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
         right = right.child(super::comments::button(s, k, t));
     }
 
+    let cover_name = p.name.clone();
+    let cover_btn = IconButton::new(&crate::glyphs::PHOTO_CAMERA)
+        .label("Save this frame as a picture")
+        .help("Save this frame as a picture")
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |_: &mut AppState, tx: &mut Tx| {
+            crate::cover::open_save_dialog(&cover_name, tx);
+        })
+        .build(k)
+        .key("transport-cover");
+
     let full_btn = IconButton::new(&icons::FIT)
         .label("Full screen (F)")
         .variant(IconButtonVariant::Ghost)
@@ -604,7 +616,7 @@ fn transport_bar(s: &AppState, room: f32, k: &Kit, t: GenshortsTokens) -> El {
                 .child(play_btn)
                 .child(step_fwd),
         )
-        .child(right.children((room >= 480.0).then_some(dims)).child(safe_btn).child(full_btn))
+        .child(right.children((room >= 480.0).then_some(dims)).child(cover_btn).child(safe_btn).child(full_btn))
 }
 
 pub fn rgba_to_color(c: Rgba) -> Color {

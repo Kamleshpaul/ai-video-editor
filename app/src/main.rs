@@ -4,11 +4,13 @@
 mod ai;
 mod brief;
 mod captioning;
+mod check_tools;
 #[cfg(target_os = "macos")]
 mod bundle;
 mod cli;
 mod comments;
 mod connect;
+mod cover;
 mod files;
 mod jobs;
 mod keys;
@@ -31,6 +33,8 @@ mod views;
 mod voices;
 mod youtube;
 
+#[cfg(test)]
+mod cover_check_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]

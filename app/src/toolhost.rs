@@ -165,6 +165,8 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
                 let _ = reply_tx.send(reply);
             });
         }
+        "watch_video" => crate::check_tools::tool_watch_video(state, &args, reply_tx),
+        "check_video" => crate::check_tools::tool_check_video(state, reply_tx),
         "view_asset" => {
             let project = Arc::clone(state.history.project());
             let asset_id = args.get("asset").and_then(|v| v.as_str()).unwrap_or("").to_string();

@@ -4,13 +4,14 @@ A prompt-driven short-form video editor for macOS and Windows. Pure Rust: Rune f
 Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/Swift, no web view, no async runtime (threads and channels).
 
 - `crates/genshorts-core`: project model, edit commands, undo, captions, style packs. Pure, no unsafe.
-  `layout.rs` is where a person sits in the frame; `my_style.rs` is a saved style.
+  `layout.rs` is where a person sits in the frame; `my_style.rs` is a saved style; `check.rs` runs pure timeline checks.
 - `crates/genshorts-media`: probing, thumbnails, waveforms, speech, compositor, preview, export.
   `src/render` is the Mac's engine and `src/pc` the Windows one: a change to how a frame looks goes in both.
   In `src/pc`, `gpu.rs`/`gpu.wgsl` draw on the graphics card and `cpu.rs` without one; only `win.rs` needs Windows.
   `drawn.rs` and `moving.rs` are SVG graphics, still and moving; `solid` is 3D (`person.rs` is cartoon people and props);
   `map.rs` is moving maps, its countries and cities in `data/`; `voice.rs` is speech (Pokka) and mouths that follow it; `photos.rs` reads photos.
-  `cut.rs` cuts sound and mends the length of YouTube's files.
+  `cut.rs` cuts sound and mends the length of YouTube's files;
+  `check.rs` checks black frames, loudness and sound that would be squashed; `watch.rs` builds 4×2 time-stamped contact sheets and speech/silence summaries.
 - `crates/genshorts-agent`: finds agent CLIs, runs conversations, MCP tool bridge; `helper.rs` runs any other program.
   `install.rs` installs them from their makers, `sign_in.rs` logs in, `secret.rs` is a token and how each agent is given it.
 - `app`: the Rune window and the `genshorts` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
@@ -22,6 +23,7 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   a token is never in settings, logs, errors or arguments;
   `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
   `files.rs` finds moved files, keeps earlier versions, and copies a project for another computer (`views/files.rs`, `files_tests.rs`);
+  `cover.rs` saves the playhead frame as a full-size PNG cover; `check_tools.rs` handles `check_video` and `watch_video` (`cover_check_tests.rs`);
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;
   `os.rs` holds everything that differs between macOS and Windows;
