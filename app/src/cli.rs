@@ -89,13 +89,14 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
         }
         "export" => {
             let project_path = PathBuf::from(args.get(2).context(
-                "usage: genshorts export PROJECT -o OUT.mp4 [--size 1080] [--fps 30] [--hevc]",
+                "usage: genshorts export PROJECT -o OUT.mp4 [--size 1080] [--fps 30] [--hevc] [--overwrite]",
             )?);
             let out_path = PathBuf::from(
                 require_flag(&args[3..], "-o")
                     .or_else(|_| require_flag(&args[3..], "--out"))
                     .context("missing -o OUT.mp4")?,
             );
+            may_write(&out_path, args[3..].iter().any(|a| a == "--overwrite"))?;
             let short_side: u32 = optional_flag(&args[3..], "--size")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1080);
@@ -261,7 +262,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                    genshorts probe FILE                    Inspect media file\n  \
                    genshorts transcribe FILE               Run speech-to-text\n  \
                    genshorts frame PROJECT --at S -o OUT   Render a single PNG frame\n  \
-                   genshorts export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc]\n  \
+                   genshorts export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc] [--overwrite]\n  \
                    genshorts prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
   genshorts mcp --socket PATH             MCP stdio proxy\n  \
                    genshorts bundle [--out DIR]            Build dist/Genshorts.app"
@@ -437,6 +438,14 @@ fn resolve_against(path: &Path, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// A video that is already there is only replaced when asked to.
+fn may_write(out: &Path, overwrite: bool) -> Result<()> {
+    if !overwrite && fs::symlink_metadata(out).is_ok() {
+        bail!("{} already exists. Choose another name, or add --overwrite to replace it.", out.display());
+    }
+    Ok(())
+}
+
 fn require_flag(args: &[String], name: &str) -> Result<String> {
     optional_flag(args, name).ok_or_else(|| anyhow::anyhow!("missing flag {name}"))
 }
@@ -458,4 +467,23 @@ fn optional_flag(args: &[String], name: &str) -> Option<String> {
 #[allow(dead_code)]
 fn _check_error(msg: &str) -> Result<()> {
     bail!("{msg}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_replaces_a_video_only_when_asked_to() {
+        let dir = std::env::temp_dir().join(format!("genshorts-cli-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("reel.mp4");
+        assert!(may_write(&out, false).is_ok());
+        fs::write(&out, "mine").unwrap();
+        let why = may_write(&out, false).unwrap_err().to_string();
+        assert!(why.contains("reel.mp4") && why.contains("--overwrite"), "{why}");
+        assert!(may_write(&out, true).is_ok());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "mine");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

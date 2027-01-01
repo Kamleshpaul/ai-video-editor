@@ -236,6 +236,7 @@ genshorts frame reel.genshorts --at 3 -o still.png
 genshorts export reel.genshorts -o reel.mp4 --size 1080
 ```
 
+`export` never replaces a video that is already there unless you add `--overwrite`.
 Run `genshorts help` for the rest. In the installed app it is at
 `/Applications/Genshorts.app/Contents/MacOS/genshorts`.
 
