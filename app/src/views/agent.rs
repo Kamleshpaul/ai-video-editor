@@ -1,4 +1,4 @@
-//! Left pane: the agent thread (T3 Code-inspired). Messages, streamed Markdown replies, quiet
+//! Left pane: the agent thread. Messages, streamed Markdown replies, quiet
 //! one-line tool rows with undo, working state with Stop, starter prompts, and auto-growing
 //! composer with attachment/font drop target and agent+model picker.
 

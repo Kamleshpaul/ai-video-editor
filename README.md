@@ -250,5 +250,4 @@ no web view.
 
 ## Licence
 
-[MIT](LICENSE). Some AI app logos come from [T3 Code](https://github.com/pingdotgg/t3code); see
-[third-party notices](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). See also the [third-party notices](THIRD_PARTY_NOTICES.md).

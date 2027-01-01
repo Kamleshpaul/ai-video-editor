@@ -1,5 +1,5 @@
 //! Codex, through `codex app-server`: one process for the whole conversation that speaks JSON-RPC,
-//! as Codex's own apps and T3 Code use it. `codex exec` won't do: it refuses every tool of ours.
+//! as Codex's own apps use it. `codex exec` won't do: it refuses every tool of ours.
 use crate::claude::arguments;
 use crate::detect::{AgentEffort, AgentKind, AgentModel};
 use crate::mcp::CALL_TIMEOUT;

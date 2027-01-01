@@ -1,6 +1,6 @@
 //! Where the user's own programs are. An app opened from Finder or the Dock is given only the
 //! system's folders, which have neither the agents nor the Node that many of them are started with,
-//! so this asks the login shell, as T3 Code does.
+//! so this asks the login shell.
 use crate::detect::run_command;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
