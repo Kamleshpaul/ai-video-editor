@@ -262,21 +262,34 @@ pub(crate) fn redact_secrets(input: &str) -> String {
         let trimmed = word.trim_end();
         let ws = &word[trimmed.len()..];
         let lower = trimmed.to_ascii_lowercase();
-        let secret = (trimmed.starts_with("sk-") && trimmed.len() > 12)
-            || (trimmed.starts_with("ghp_") && trimmed.len() > 12)
-            || (trimmed.starts_with("gho_") && trimmed.len() > 12)
-            || (trimmed.starts_with("AIza") && trimmed.len() > 16)
-            || lower.starts_with("bearer_")
+        let secret = lower.starts_with("bearer_")
             || (lower.contains("token=") && trimmed.len() > 16)
             || (lower.contains("api_key=") && trimmed.len() > 16);
         if secret {
             out.push_str("[redacted]");
         } else {
-            out.push_str(trimmed);
+            hide_keys(trimmed, &mut out);
         }
         out.push_str(ws);
     }
     out
+}
+
+/// Keys as their makers write them, also inside quotes or JSON.
+fn hide_keys(word: &str, out: &mut String) {
+    const BEGIN: [&str; 7] = ["sk-", "ghp_", "gho_", "ghu_", "github_pat_", "AIza", "crsr_"];
+    let of_key = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*');
+    let mut rest = word;
+    while !rest.is_empty() {
+        // One whole run of letters that could be a key, or the one character that isn't.
+        let end = rest.find(|c| !of_key(c)).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        let key = run.len() > 12 && BEGIN.iter().any(|b| run.starts_with(b));
+        out.push_str(if key { "[redacted]" } else { run });
+        let mut left = after.chars();
+        out.extend(left.next());
+        rest = left.as_str();
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +337,8 @@ mod tests {
         let cleaned = redact_secrets("failed with sk-ant-api03-1234567890abcdef please retry");
         assert!(!cleaned.contains("sk-ant-api03"));
         assert!(cleaned.contains("[redacted]"));
+        let quoted = redact_secrets(r#"{"key":"github_pat_11FAKE0123456789","path":"/Users/me/sk-film"} (sk-proj-FAKE01234567)."#);
+        assert_eq!(quoted, r#"{"key":"[redacted]","path":"/Users/me/sk-film"} ([redacted])."#);
     }
     #[test]
     fn npm_shims_are_seen_through() {

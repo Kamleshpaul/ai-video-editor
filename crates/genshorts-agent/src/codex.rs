@@ -6,6 +6,7 @@ use crate::mcp::CALL_TIMEOUT;
 use crate::proc::{ManagedProcess, format_failure};
 use crate::prompt::system_prompt;
 use crate::rpc::{Listener, Reply, Rpc, RpcError, locked};
+use crate::secret::Secret;
 use crate::session::{AgentEvent, Connection, EventSink, SessionConfig, TurnControl};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -34,7 +35,10 @@ impl Codex {
             let _ = tx.send((method.to_string(), params.clone()));
             Ok(Value::Null)
         });
-        let rpc = open(&config.program, &config.cwd, listener, |process| ctrl.runs(process))?;
+        let rpc = open(&config.program, &config.cwd, listener, config.token.is_some(), |process| ctrl.runs(process))?;
+        if let Some(token) = &config.token {
+            use_token(&rpc, token)?;
+        }
         let ask = |method: &str, params: Value| rpc.request(method, params, PATIENCE);
 
         let account = ask("account/read", json!({})).map_err(|e| failure(&rpc, &e))?;
@@ -239,11 +243,16 @@ fn open(
     program: &Path,
     cwd: &Path,
     listener: Listener,
+    with_token: bool,
     started: impl FnOnce(&Arc<Mutex<ManagedProcess>>),
 ) -> Result<Rpc, String> {
     let mut cmd = crate::proc::command(program);
     // The setting makes it let go of a thread at once when we do.
     cmd.current_dir(cwd).args(["app-server", "-c", "thread_unload_delay_secs=0"]);
+    if with_token {
+        // Keeps the key in this process alone: the account the person is signed in to stays as it is.
+        cmd.args(["-c", "cli_auth_credentials_store=ephemeral"]).env_remove("CODEX_ACCESS_TOKEN");
+    }
     let rpc = Rpc::spawn(&mut cmd, listener).map_err(|e| format!("Could not launch {}: {e}", program.display()))?;
     started(&rpc.process);
     let hello = json!({
@@ -258,6 +267,17 @@ fn open(
     }
     rpc.notifier().notify("initialized", json!({}));
     Ok(rpc)
+}
+
+/// Gives it the key through its input. It reads none from the environment.
+fn use_token(rpc: &Rpc, token: &Secret) -> Result<(), String> {
+    // A version that doesn't know the setting would write the key over the person's own sign-in.
+    let settings = rpc.request("config/read", json!({ "includeLayers": false }), PATIENCE).unwrap_or_default();
+    if settings["config"]["cli_auth_credentials_store"] != "ephemeral" {
+        return Err("This version of Codex can't be used with a token. Update Codex, or log in instead.".into());
+    }
+    let login = json!({ "type": "apiKey", "apiKey": token.expose() });
+    rpc.request("account/login/start", login, PATIENCE).map(drop).map_err(|e| token.hidden_in(&failure(rpc, &e)))
 }
 
 fn failure(rpc: &Rpc, error: &RpcError) -> String {
@@ -291,7 +311,7 @@ pub(crate) struct Found {
 /// *Blocking*. Asks for its models and the account it is signed in to. No conversation is started.
 pub(crate) fn probe(program: &Path) -> Found {
     const PATIENCE: Duration = Duration::from_secs(8);
-    let Ok(rpc) = open(program, &std::env::temp_dir(), Box::new(|_, _, _| Err(RpcError::unknown_method("any"))), |_| {}) else {
+    let Ok(rpc) = open(program, &std::env::temp_dir(), Box::new(|_, _, _| Err(RpcError::unknown_method("any"))), false, |_| {}) else {
         return Found::default();
     };
     let account = rpc.request("account/read", json!({}), PATIENCE).unwrap_or_default();

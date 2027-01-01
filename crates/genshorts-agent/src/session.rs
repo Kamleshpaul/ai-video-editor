@@ -2,6 +2,7 @@
 use crate::detect::AgentKind;
 use crate::proc::ManagedProcess;
 use crate::rpc::locked;
+use crate::secret::Secret;
 use crate::{acp, claude, codex};
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
@@ -41,6 +42,8 @@ pub struct SessionConfig {
     pub socket: PathBuf,
     /// Continue an earlier conversation.
     pub resume: Option<String>,
+    /// Used instead of the account the agent is signed in to.
+    pub token: Option<Secret>,
 }
 
 impl SessionConfig {
@@ -200,6 +203,10 @@ impl Session {
             process: Mutex::new(None),
             ask_to_stop: Mutex::new(None),
         });
+        let on_event = match config.token.clone() {
+            Some(token) => without_token(config.kind, token, on_event),
+            None => on_event,
+        };
         Self { config, on_event: tidied(on_event), ctrl, worker: Mutex::new(None) }
     }
 
@@ -260,6 +267,20 @@ impl Session {
         };
         let _ = std::thread::Builder::new().name("genshorts-agent-stop".into()).spawn(watch);
     }
+}
+
+/// Some programs repeat the key they were given when they complain about it.
+fn without_token(kind: AgentKind, token: Secret, on_event: EventSink) -> EventSink {
+    Arc::new(move |event| {
+        on_event(match event {
+            AgentEvent::Failed(why) if why == kind.sign_in_hint() => {
+                AgentEvent::Failed(format!("{} didn't accept your token. Change it under “Connect an AI”.", kind.label()))
+            }
+            AgentEvent::Failed(why) => AgentEvent::Failed(token.hidden_in(&why)),
+            AgentEvent::Text(text) => AgentEvent::Text(token.hidden_in(&text)),
+            other => other,
+        });
+    })
 }
 
 impl Drop for Session {

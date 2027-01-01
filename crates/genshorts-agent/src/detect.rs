@@ -1,4 +1,5 @@
 //! Which agents are installed.
+use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,7 +26,7 @@ impl AgentKind {
     pub const ALL: [Self; 7] =
         [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity, Self::Gemini, Self::Cursor, Self::Copilot];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
@@ -65,9 +66,9 @@ impl AgentKind {
     pub fn sign_in_args(self) -> &'static [&'static str] {
         match self {
             Self::Claude | Self::OpenCode => &["auth", "login"],
-            Self::Codex | Self::Antigravity | Self::Cursor => &["login"],
-            // These ask when they start.
-            Self::Gemini | Self::Copilot => &[],
+            Self::Codex | Self::Antigravity | Self::Cursor | Self::Copilot => &["login"],
+            // It asks when it starts.
+            Self::Gemini => &[],
         }
     }
 
@@ -149,8 +150,10 @@ pub struct AgentInfo {
     pub version: Option<String>,
     /// Empty: only the agent's own default. The first is the default.
     pub models: Vec<AgentModel>,
-    /// None: the agent has no way to ask without starting a conversation.
+    /// The agent's own account. None: there is no way to ask without starting a conversation.
     pub signed_in: Option<bool>,
+    /// It is used with a token the person gave the app, whether it is signed in or not.
+    pub token: bool,
     /// "Claude Pro", when the agent says.
     pub plan: Option<String>,
     /// One line on how to install or sign in, shown when it's missing.
@@ -158,9 +161,9 @@ pub struct AgentInfo {
 }
 
 impl AgentInfo {
-    /// Installed, and not known to be signed out.
+    /// Installed, and with a token or not known to be signed out.
     pub fn ready(&self) -> bool {
-        self.checked && self.path.is_some() && self.signed_in != Some(false)
+        self.checked && self.path.is_some() && (self.token || self.signed_in != Some(false))
     }
 
     /// Where it belongs among the others: installed ones first.
@@ -177,6 +180,7 @@ impl AgentInfo {
             version: None,
             models: Vec::new(),
             signed_in: None,
+            token: false,
             plan: None,
             setup_hint: kind.setup_hint(),
         }
@@ -191,19 +195,22 @@ struct Saved {
     version: Option<String>,
     models: Vec<AgentModel>,
     signed_in: Option<bool>,
+    #[serde(default)]
+    token: bool,
     plan: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for AgentInfo {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        let Saved { kind, path, version, models, signed_in, plan } = Saved::deserialize(from)?;
-        Ok(Self { checked: true, version, models, signed_in, plan, ..Self::unchecked(kind, path) })
+        let Saved { kind, path, version, models, signed_in, token, plan } = Saved::deserialize(from)?;
+        Ok(Self { checked: true, version, models, signed_in, token, plan, ..Self::unchecked(kind, path) })
     }
 }
 
 impl From<AgentInfo> for Saved {
     fn from(a: AgentInfo) -> Self {
-        Self { kind: a.kind, path: a.path, version: a.version, models: a.models, signed_in: a.signed_in, plan: a.plan }
+        let AgentInfo { kind, path, version, models, signed_in, token, plan, .. } = a;
+        Self { kind, path, version, models, signed_in, token, plan }
     }
 }
 
@@ -215,13 +222,20 @@ pub fn detect() -> Vec<AgentInfo> {
 
 /// As [`detect`], telling of each agent as soon as it is found and again when it has answered.
 /// `known` is what an earlier search came to: one that can't list its models now keeps those.
-pub fn detect_with(known: &[AgentInfo], mut found: impl FnMut(&AgentInfo)) -> Vec<AgentInfo> {
+pub fn detect_with(known: &[AgentInfo], found: impl FnMut(&AgentInfo)) -> Vec<AgentInfo> {
+    detect_using(known, &[], found)
+}
+
+/// As [`detect_with`]; those in `tokens` are used with a token instead of their own account.
+pub fn detect_using(known: &[AgentInfo], tokens: &[(AgentKind, Secret)], mut found: impl FnMut(&AgentInfo)) -> Vec<AgentInfo> {
     let dirs = crate::path::look_again();
     let mut agents = Vec::new();
     for kind in AgentKind::ALL {
         let path = find_binary(kind.binary_name(), &dirs);
         let before = known.iter().find(|a| a.kind == kind && a.path == path);
-        agents.push(before.cloned().unwrap_or_else(|| AgentInfo::unchecked(kind, path)));
+        let mut agent = before.cloned().unwrap_or_else(|| AgentInfo::unchecked(kind, path));
+        agent.token = token_for(kind, tokens).is_some();
+        agents.push(agent);
     }
     agents.iter().for_each(&mut found);
 
@@ -229,8 +243,9 @@ pub fn detect_with(known: &[AgentInfo], mut found: impl FnMut(&AgentInfo)) -> Ve
     for (at, agent) in agents.iter().enumerate() {
         let (tx, kind, known) = (tx.clone(), agent.kind, agent.models.clone());
         let Some(path) = agent.path.clone() else { continue };
+        let token = token_for(kind, tokens).cloned();
         std::thread::spawn(move || {
-            let _ = tx.send((at, probe_agent(kind, path, known)));
+            let _ = tx.send((at, probe_agent(kind, path, known, token.as_ref())));
         });
     }
     drop(tx);
@@ -245,8 +260,16 @@ pub fn detect_with(known: &[AgentInfo], mut found: impl FnMut(&AgentInfo)) -> Ve
     agents
 }
 
-fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>) -> AgentInfo {
+fn token_for(kind: AgentKind, tokens: &[(AgentKind, Secret)]) -> Option<&Secret> {
+    tokens.iter().find(|(k, _)| *k == kind).map(|(_, token)| token)
+}
 
+/// *Blocking*. Asks one agent alone: it was just installed, or its account has changed.
+pub fn look_at(kind: AgentKind, path: PathBuf, token: Option<&Secret>) -> AgentInfo {
+    probe_agent(kind, path, Vec::new(), token)
+}
+
+fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>, token: Option<&Secret>) -> AgentInfo {
     let version_path = path.clone();
     let version_handle = std::thread::spawn(move || {
         run_quick(&version_path, &["--version"], Duration::from_millis(2500))
@@ -263,16 +286,22 @@ fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>) -> AgentI
                 // Prints its answer but exits non-zero when signed out.
                 run_with_input(&status_path, &["auth", "status"], None, Duration::from_secs(8), |_| false)
             });
-            let models = claude_models(&path);
+            let models = claude_models(&path, token);
             let status = status.join().ok().flatten();
             let status = status.and_then(|out| serde_json::from_str::<Value>(&out).ok());
             signed_in = status.as_ref().and_then(|s| s["loggedIn"].as_bool());
             plan = status.as_ref().and_then(|s| s["subscriptionType"].as_str()).map(claude_plan);
             models
         }
-        AgentKind::OpenCode => run_quick(&path, &["models"], Duration::from_secs(8))
-            .map(|out| parse_model_lines(&out))
-            .unwrap_or_default(),
+        AgentKind::OpenCode => {
+            let mut command = crate::proc::command(&path);
+            command.arg("models");
+            crate::secret::give(kind, token, &mut command);
+            run_command(command, None, Duration::from_secs(8), |_| false)
+                .filter(|(_, ok)| *ok)
+                .map(|(out, _)| parse_model_lines(&out))
+                .unwrap_or_default()
+        }
         // Asks its server; about 5 s when cold. It only has a list when signed in.
         AgentKind::Antigravity => {
             let models = run_quick(&path, &["models"], Duration::from_secs(12))
@@ -286,6 +315,10 @@ fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>) -> AgentI
             (signed_in, plan) = (found.signed_in, found.plan);
             found.models
         }
+        AgentKind::Cursor => {
+            signed_in = crate::sign_in::signed_in(kind, &path);
+            Vec::new()
+        }
         _ => Vec::new(),
     };
     if models.is_empty() {
@@ -298,7 +331,7 @@ fn probe_agent(kind: AgentKind, path: PathBuf, known: Vec<AgentModel>) -> AgentI
     }
 
     let version = version_handle.join().ok().flatten();
-    AgentInfo { checked: true, version, models, signed_in, plan, ..AgentInfo::unchecked(kind, Some(path)) }
+    AgentInfo { checked: true, version, models, signed_in, token: token.is_some(), plan, ..AgentInfo::unchecked(kind, Some(path)) }
 }
 
 fn claude_plan(subscription: &str) -> String {
@@ -309,15 +342,18 @@ fn claude_plan(subscription: &str) -> String {
 
 /// Claude Code lists its models when a conversation is set up; no message is sent and nothing is
 /// charged. Older versions don't answer.
-fn claude_models(path: &Path) -> Vec<AgentModel> {
+fn claude_models(path: &Path, token: Option<&Secret>) -> Vec<AgentModel> {
     let ask = "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n";
     let args = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--strict-mcp-config", "--setting-sources", "", "--tools", "",
     ];
     let answered = |line: &str| line.contains("control_response");
-    let output = run_with_input(path, &args, Some(ask), Duration::from_secs(12), answered);
-    output.map(|out| parse_claude_models(&out)).unwrap_or_default()
+    let mut command = crate::proc::command(path);
+    command.args(args).current_dir(std::env::temp_dir());
+    crate::secret::give(AgentKind::Claude, token, &mut command);
+    let output = run_command(command, Some(ask), Duration::from_secs(12), answered);
+    output.map(|(out, _)| parse_claude_models(&out)).unwrap_or_default()
 }
 
 pub(crate) fn parse_claude_models(output: &str) -> Vec<AgentModel> {
@@ -377,13 +413,13 @@ pub(crate) fn group_efforts(list: Vec<AgentModel>) -> Vec<AgentModel> {
     out
 }
 
-fn find_binary(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn find_binary(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     let tries = dirs.iter().flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{name}{end}"))));
     tries.into_iter().find(|p| is_executable(p))
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -394,7 +430,7 @@ fn is_executable(path: &Path) -> bool {
     meta.is_file() && runs
 }
 
-fn run_quick(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+pub(crate) fn run_quick(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     let mut command = crate::proc::command(program);
     command.args(args);
     let (output, ok) = run_command(command, None, timeout, |_| false)?;
@@ -627,9 +663,9 @@ opencode-go/claude-haiku-5-5
         std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.6.7\n").unwrap();
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let known = vec![AgentModel::new("gemini-helium", "Gemini Helium")];
-        let agent = probe_agent(AgentKind::Antigravity, program.clone(), known.clone());
+        let agent = probe_agent(AgentKind::Antigravity, program.clone(), known.clone(), None);
         assert_eq!((agent.models, agent.version.as_deref()), (known, Some("1.6.7")));
-        assert_eq!(probe_agent(AgentKind::Claude, program.clone(), Vec::new()).models.len(), 4, "its names never change");
+        assert_eq!(probe_agent(AgentKind::Claude, program.clone(), Vec::new(), None).models.len(), 4, "its names never change");
         std::fs::remove_file(&program).unwrap();
     }
 

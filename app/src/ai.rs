@@ -21,6 +21,9 @@ pub struct Settings {
     pub effort: Option<String>,
     /// Starred models.
     pub favorites: Vec<(AgentKind, String)>,
+    /// Agents with a token in the system's own store, and whether it is used instead of their own
+    /// account. The tokens themselves are never here.
+    pub tokens: Vec<(AgentKind, bool)>,
     /// What people speak in their videos, one of [`LANGUAGES`]; None is the Mac's own language.
     pub spoken: Option<String>,
     /// The person's own style that new videos start with.
@@ -122,6 +125,14 @@ impl AppState {
 
     /// One agent, while the others are still being asked. The choice waits until all have answered.
     pub fn agent_found(&mut self, agent: AgentInfo) {
+        if self.connect.newer.contains(&agent.kind) {
+            return;
+        }
+        self.agent_looked_at(agent);
+    }
+
+    /// The same when it is known to be how things are now.
+    pub fn agent_looked_at(&mut self, agent: AgentInfo) {
         self.detected_agents.retain(|a| a.kind != agent.kind);
         self.detected_agents.push(agent);
         self.detected_agents.sort_by_key(AgentInfo::place);
@@ -130,7 +141,9 @@ impl AppState {
     /// Keeps the saved choice if it still exists, else picks the first agent that can be used.
     pub fn agents_detected(&mut self, agents: Vec<AgentInfo>) {
         self.detecting_agents = false;
-        self.detected_agents = agents;
+        for agent in agents {
+            self.agent_found(agent);
+        }
         let kind = self
             .current_agent()
             .or_else(|| self.detected_agents.iter().find(|a| a.ready()))
@@ -151,7 +164,7 @@ impl AppState {
         }
     }
 
-    fn may_change_ai(&mut self) -> bool {
+    pub fn may_change_ai(&mut self) -> bool {
         if self.agent_busy {
             self.push_toast("Stop the current edit before changing the model", true);
         }
@@ -189,11 +202,12 @@ impl AppState {
 
     pub fn open_picker(&mut self) {
         let tab = self.current_agent().map_or(PickerTab::Favorites, |a| PickerTab::Agent(a.kind));
-        self.picker = Picker { tab, ..Picker::default() };
+        self.show_picker_tab(tab);
         self.agent_picker_open = true;
     }
 
     pub fn show_picker_tab(&mut self, tab: PickerTab) {
+        self.stop_typing_token();
         self.picker = Picker { tab, ..Picker::default() };
     }
 
@@ -270,12 +284,18 @@ impl AppState {
     pub fn look_for_agents(&mut self) {
         if let Some(sender) = self.jobs_sender().filter(|_| !self.detecting_agents) {
             self.detecting_agents = true;
-            jobs::spawn_detect_agents(sender);
+            self.connect.newer.clear();
+            jobs::spawn_detect_agents(sender, self.settings.tokens.clone(), self.connect.store.clone());
         }
     }
 
-    pub fn open_welcome(&mut self) {
+    pub fn close_picker(&mut self) {
+        self.stop_typing_token();
         self.agent_picker_open = false;
+    }
+
+    pub fn open_welcome(&mut self) {
+        self.close_picker();
         self.welcome_from = self.screen;
         self.screen = Screen::Welcome;
         self.look_for_agents();
@@ -297,6 +317,7 @@ impl AppState {
     }
 
     pub fn close_welcome(&mut self) {
+        self.stop_typing_token();
         match self.welcome_from {
             Screen::Editor => self.screen = Screen::Editor,
             Screen::Welcome | Screen::Home => {

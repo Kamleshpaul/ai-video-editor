@@ -73,6 +73,7 @@ impl Talk {
             mcp_exe: std::env::current_exe().expect("current_exe"),
             socket: socket.to_path_buf(),
             resume,
+            token: None,
         };
         let session = Session::new(config, Arc::new(move |event| drop(tx.lock().unwrap().send(event))));
         Self { session, events }

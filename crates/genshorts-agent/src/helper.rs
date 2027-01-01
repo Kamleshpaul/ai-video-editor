@@ -4,6 +4,7 @@ use crate::proc::{ManagedProcess, command};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -12,7 +13,12 @@ use std::time::Duration;
 pub fn run<S: AsRef<OsStr>>(program: &Path, args: &[S], stop: &dyn Fn() -> bool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
     let mut cmd = command(program);
     cmd.args(args);
-    let mut process = ManagedProcess::spawn(&mut cmd).map_err(|e| format!("{} couldn't start: {e}", program.display()))?;
+    listen(cmd, stop, on_line)
+}
+
+/// The same for a program that needs more than arguments.
+pub(crate) fn listen(mut cmd: Command, stop: &dyn Fn() -> bool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let mut process = ManagedProcess::spawn(&mut cmd).map_err(|e| format!("{} couldn't start: {e}", cmd.get_program().display()))?;
     drop(process.child_mut().stdin.take());
     let Some(said) = process.child_mut().stdout.take() else { return Err("it can't be listened to".into()) };
     let (tx, rx) = channel();

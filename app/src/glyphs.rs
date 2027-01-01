@@ -110,6 +110,9 @@ glyphs! {
     NEW_CHAT "new-chat" r#"<path d="M8.6 2.8H5A2.2 2.2 0 0 0 2.8 5V11A2.2 2.2 0 0 0 5 13.2H11A2.2 2.2 0 0 0 13.2 11V7.4M6.6 9.4L7 7.6L11.9 2.7A1 1 0 0 1 13.3 4.1L8.4 9Z"/>"#
     PENCIL "pencil" r#"<path d="M2.8 13.2L3.6 10.2L10.7 3.1A1.55 1.55 0 0 1 12.9 5.3L5.8 12.4ZM9.4 4.4L11.6 6.6"/>"#
     SIGN_IN "sign-in" r#"<path d="M9.4 2.6H12.2A1.2 1.2 0 0 1 13.4 3.8V12.2A1.2 1.2 0 0 1 12.2 13.4H9.4M2.4 8H9.4M6.6 5.2L9.4 8L6.6 10.8"/>"#
+    DOWNLOAD "download" r#"<path d="M8 2.4V10M4.8 6.9L8 10.1L11.2 6.9M2.8 13.4H13.2"/>"#
+    KEY "key" r#"<circle cx="5.2" cy="10.8" r="2.9"/><path d="M7.3 8.7L13.4 2.6M10.4 5.6L12.6 7.8"/>"#
+    TERMINAL "terminal" r#"<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.8"/><path d="M4.6 6L6.8 8L4.6 10M8.4 10.2H11.2"/>"#
     SOUND "sound" r#"<path d="M2.4 6.8V9.2M5.2 4.4V11.6M8 2.6V13.4M10.8 5V11M13.6 6.8V9.2"/>"#
     PAUSES "pauses" r#"<path d="M1.8 6.4V9.6M4.4 3.6V12.4M11.6 3.6V12.4M14.2 6.4V9.6M7.2 8H8.8"/>"#
     PLAYHEAD "playhead" r#"<path d="M4.8 2.2H11.2V5.2L8 8L4.8 5.2ZM8 8V14"/>"#

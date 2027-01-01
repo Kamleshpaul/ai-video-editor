@@ -1,8 +1,8 @@
 //! Connect an AI, or carry on by hand. Shown once at first, then whenever it's asked for.
 
+use super::connect;
 use super::picker::brand;
 use crate::glyphs;
-use crate::jobs;
 use crate::projects::Screen;
 use crate::state::AppState;
 use crate::theme::{GenshortsTokens, icons};
@@ -73,7 +73,7 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                         .color(t.text_primary),
                 )
                 .child(
-                    text("Connect an AI you already use and tell it what to change, or do everything by hand. You can switch at any time.")
+                    text("Connect an AI and tell it what to change, or do it all by hand. You can switch later.")
                         .font(k.ty.ui)
                         .color(t.text_secondary)
                         .wrap(),
@@ -99,40 +99,13 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El
     let kind = agent.kind;
     let installed = agent.path.is_some();
     let using = !s.settings.by_hand && s.settings.welcomed && s.settings.agent == Some(kind) && agent.ready();
-    let status = if !installed {
-        agent.setup_hint.replace('`', "")
-    } else if !agent.checked {
-        "Checking…".to_string()
-    } else {
-        let mut parts = vec![match agent.signed_in {
-            Some(true) => agent.plan.clone().unwrap_or_else(|| "Signed in".into()),
-            Some(false) => "Not signed in".into(),
-            None => "Installed".into(),
-        }];
-        let names: Vec<&str> = agent.models.iter().filter(|m| !m.older).map(|m| m.label.as_str()).take(3).collect();
-        if !names.is_empty() {
-            parts.push(names.join(", "));
-        }
-        parts.join(" · ")
-    };
+    let busy = s.connect.tasks.contains_key(&kind);
 
     let mut right = row().gap(6.0).center_y();
-    if let Some(program) = agent.path.clone().filter(|_| agent.checked && agent.signed_in != Some(true)) {
-        right = right.child(
-            Button::new("Sign in…")
-                .leading(icon(&glyphs::SIGN_IN, 12.0).color(if agent.signed_in == Some(false) { Color::WHITE } else { t.text_secondary }))
-                .variant(if agent.signed_in == Some(false) { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
-                .control_size(ControlSize::Small)
-                .on_press(move |st: &mut AppState| {
-                    if let Some(sender) = st.jobs_sender() {
-                        jobs::spawn_sign_in(sender, program.clone(), kind.sign_in_args());
-                    }
-                })
-                .build(k)
-                .key(format!("welcome-sign-in-{kind:?}")),
-        );
+    if let Some(actions) = connect::actions(s, agent, k, t) {
+        right = right.child(actions);
     }
-    if agent.ready() {
+    if agent.ready() && !busy {
         right = right.child(
             Button::new(if using { "In use" } else { "Use" })
                 .leading(icon(&icons::CHECK, 12.0).color(if using { t.text_secondary } else { Color::WHITE }))
@@ -149,27 +122,37 @@ fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El
             .font(TextStyle::new(13.5, 550.0))
             .color(if installed { t.text_primary } else { t.text_secondary }),
     );
-    if agent.signed_in == Some(true) {
+    if agent.signed_in == Some(true) || agent.token {
         name = name.child(icon(&icons::CHECK, 12.0).color(t.success));
     }
-    row()
+    let mut card = col()
         .key(format!("welcome-{kind:?}"))
         .w_full()
         .px(14.0)
         .py(10.0)
-        .gap(12.0)
+        .gap(8.0)
         .radius(10.0)
-        .center_y()
-        .fill(if installed { t.surface_panel } else { rune::Color::TRANSPARENT })
+        .fill(if installed { t.surface_panel } else { Color::TRANSPARENT })
         .border(1.0, t.border_hairline)
-        .child(brand(kind, 20.0, t))
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(name)
-                .child(text(status).font(TextStyle::new(12.0, 400.0)).color(t.text_muted).wrap()),
-        )
-        .child(right)
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(brand(kind, 20.0, t))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(name)
+                        .child(text(connect::status(s, agent)).font(TextStyle::new(12.0, 400.0)).color(t.text_muted).wrap()),
+                )
+                .child(right),
+        );
+    if let Some(details) = connect::details(s, agent, k, t) {
+        // Under the name, past the maker's mark.
+        card = card.child(row().w_full().child(el().w(32.0)).child(col().grow(1.0).min_w(0.0).child(details)));
+    }
+    card
 }

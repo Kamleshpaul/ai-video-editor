@@ -9,6 +9,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 genshorts-core.workspace = true
+rune-sha.workspace = true
 
 # Windows' tool bridge; the tests build it on the Mac too.
 [target.'cfg(windows)'.dependencies]

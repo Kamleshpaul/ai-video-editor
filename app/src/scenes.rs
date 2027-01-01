@@ -44,6 +44,15 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("theme-menu", scene_theme_menu),
     ("zoomed-in", scene_zoomed_in),
     ("welcome", scene_welcome),
+    ("connect-missing", scene_connect_missing),
+    ("connect-busy", scene_connect_busy),
+    ("connect-failed", scene_connect_failed),
+    ("connect-token", scene_connect_token),
+    ("connect-ready", scene_connect_ready),
+    ("picker-missing", scene_picker_missing),
+    ("picker-busy", scene_picker_busy),
+    ("picker-token", scene_picker_token),
+    ("picker-ready", scene_picker_ready),
     ("home", scene_home),
     ("delete-project", scene_delete_project),
     ("model-picker", scene_model_picker),
@@ -318,6 +327,108 @@ fn scene_title_selected(s: &mut AppState) {
 fn scene_welcome(s: &mut AppState) {
     scene_empty(s);
     s.screen = Screen::Welcome;
+}
+
+/// A computer where nothing is installed but Cursor, signed out.
+fn nothing_ready(s: &mut AppState) {
+    for agent in &mut s.detected_agents {
+        *agent = AgentInfo { path: None, version: None, models: vec![], signed_in: None, plan: None, ..agent.clone() };
+    }
+    let signed_out = AgentInfo {
+        kind: AgentKind::Cursor,
+        label: AgentKind::Cursor.label(),
+        path: Some(PathBuf::from("/Users/demo/.local/bin/cursor-agent")),
+        signed_in: Some(false),
+        ..s.detected_agents[0].clone()
+    };
+    s.detected_agents.push(signed_out);
+    s.detected_agents.sort_by_key(AgentInfo::place);
+}
+
+fn scene_connect_missing(s: &mut AppState) {
+    scene_welcome(s);
+    nothing_ready(s);
+}
+
+fn scene_connect_busy(s: &mut AppState) {
+    scene_connect_missing(s);
+    connecting(s);
+}
+
+fn connecting(s: &mut AppState) {
+    use crate::connect::Doing;
+    use genshorts_agent::install::Step;
+    s.connect.show(AgentKind::Claude, Doing::Installing(Step::Downloading(121_000_000, 340_000_000)));
+    s.connect.show(AgentKind::Codex, Doing::Installing(Step::Checking));
+    s.connect.show(AgentKind::Cursor, Doing::LoggingIn { terminal: false });
+}
+
+fn scene_connect_failed(s: &mut AppState) {
+    scene_connect_missing(s);
+    let problems = [
+        (AgentKind::Claude, "Couldn't install Claude Code: no internet connection."),
+        (AgentKind::Gemini, "Gemini CLI needs Node.js, which isn't on this computer. Get it from nodejs.org, then try again."),
+        (AgentKind::Cursor, "Couldn't log in to Cursor: it ended before you were logged in."),
+    ];
+    s.connect.problems.extend(problems.map(|(kind, why)| (kind, why.into())));
+}
+
+fn scene_connect_token(s: &mut AppState) {
+    scene_connect_missing(s);
+    s.type_token(AgentKind::Cursor);
+    s.connect.field.replace_text("not-a-real-token-123");
+}
+
+fn scene_connect_ready(s: &mut AppState) {
+    scene_welcome(s);
+    tokens(s);
+}
+
+/// Claude has both and uses its sign-in, Codex lives on a token, OpenCode can't say.
+fn tokens(s: &mut AppState) {
+    s.settings.tokens = vec![(AgentKind::Claude, false), (AgentKind::Codex, true)];
+    for agent in &mut s.detected_agents {
+        match agent.kind {
+            AgentKind::Codex => {
+                agent.path = Some(PathBuf::from("/Users/demo/.local/bin/codex"));
+                agent.signed_in = Some(false);
+                agent.token = true;
+                agent.models = vec![AgentModel::new("gpt-6", "GPT-6"), AgentModel::new("gpt-6-mini", "GPT-6 mini")];
+            }
+            AgentKind::OpenCode => agent.signed_in = None,
+            _ => {}
+        }
+    }
+    s.detected_agents.sort_by_key(AgentInfo::place);
+}
+
+fn picker_on(s: &mut AppState, kind: AgentKind) {
+    s.open_picker();
+    s.show_picker_tab(crate::ai::PickerTab::Agent(kind));
+}
+
+fn scene_picker_missing(s: &mut AppState) {
+    populate_rich_project(s);
+    picker_on(s, AgentKind::Codex);
+}
+
+fn scene_picker_busy(s: &mut AppState) {
+    scene_picker_missing(s);
+    connecting(s);
+    picker_on(s, AgentKind::Codex);
+    s.connect.show(AgentKind::Codex, crate::connect::Doing::Installing(genshorts_agent::install::Step::Downloading(64_000_000, 180_000_000)));
+}
+
+fn scene_picker_token(s: &mut AppState) {
+    populate_rich_project(s);
+    picker_on(s, AgentKind::OpenCode);
+    s.type_token(AgentKind::OpenCode);
+}
+
+fn scene_picker_ready(s: &mut AppState) {
+    populate_rich_project(s);
+    tokens(s);
+    picker_on(s, AgentKind::Claude);
 }
 
 pub fn scene_home(s: &mut AppState) {
@@ -1053,7 +1164,7 @@ pub fn fake_agents() -> Vec<AgentInfo> {
         ..AgentModel::new(id, label)
     };
     let missing = |kind, label, setup_hint| AgentInfo {
-        kind, label, path: None, checked: true, version: None, models: vec![], signed_in: None, plan: None, setup_hint,
+        kind, label, path: None, checked: true, version: None, models: vec![], signed_in: None, token: false, plan: None, setup_hint,
     };
     vec![
         AgentInfo {

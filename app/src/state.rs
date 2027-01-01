@@ -440,6 +440,7 @@ pub struct AppState {
     title_revision: Option<u64>,
     pub questions: Vec<crate::questions::Question>,
     pub voices: crate::voices::Voices,
+    pub connect: crate::connect::Connect,
     /// An answer given before the AI's turn was over.
     pub answer_waiting: Option<String>,
     /// Nobody is watching: a command-line run.
@@ -584,6 +585,7 @@ impl AppState {
             title_revision: None,
             questions: Vec::new(),
             voices: Default::default(),
+            connect: Default::default(),
             answer_waiting: None,
             unattended: false,
             ai_turn: AiTurn::default(),
@@ -1356,6 +1358,10 @@ impl AppState {
         // Tests run in a binary of their own, which has no `mcp` command.
         #[cfg(test)]
         let mcp_exe = mcp_exe.ancestors().nth(2).unwrap_or(&mcp_exe).join("genshorts");
+        let token = match self.token_in_use(kind) {
+            Ok(token) => token,
+            Err(why) => return self.agent_failed(why),
+        };
         let config = SessionConfig {
             kind,
             program,
@@ -1366,6 +1372,7 @@ impl AppState {
             mcp_exe,
             socket: server.socket().to_path_buf(),
             resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
+            token,
         };
         self.session_ai = self.chosen_ai();
         let cb_sender = sender.clone();
@@ -1686,6 +1693,7 @@ impl AppState {
             },
             JobEvent::AgentFound(agent) => self.agent_found(agent),
             JobEvent::AgentsDetected(agents) => self.agents_detected(agents),
+            JobEvent::Connect(event) => self.connect_event(event),
             JobEvent::AgentEvent(ae) => self.handle_agent_event(ae),
             JobEvent::ExportProgress(p) => {
                 self.export.progress = p.clamp(0.0, 1.0);

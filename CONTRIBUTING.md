@@ -54,4 +54,4 @@ By contributing you agree that your work is released under the [MIT licence](LIC
 ## Making a release
 
 For maintainers. On GitHub, open Releases, choose "Draft a new release", create a tag such as
-`v0.3.0` and publish. The Release workflow builds the app with that version and attaches it.
+`v0.4.0` and publish. The Release workflow builds the app with that version and attaches it.

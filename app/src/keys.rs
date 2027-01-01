@@ -12,6 +12,10 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
 
     if s.screen != Screen::Editor {
         if ev.key == Key::Escape {
+            if s.connect.typing.is_some() {
+                s.stop_typing_token();
+                return true;
+            }
             return std::mem::take(&mut s.theme_menu_open);
         }
         let Key::Command(c) = ev.key else { return false };
@@ -164,7 +168,11 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
             s.aspect_menu_open = false;
             s.theme_menu_open = false;
             s.recent_menu_open = false;
-            s.agent_picker_open = false;
+            if s.connect.typing.is_some() {
+                s.stop_typing_token();
+            } else {
+                s.agent_picker_open = false;
+            }
             s.font_picker_open = false;
             return true;
         }

@@ -64,7 +64,7 @@ fn ask_shell(shell: &Path, patience: Duration) -> Option<OsString> {
 }
 
 /// Where installers put things, for when the shell can't be asked.
-fn usual_places() -> Vec<PathBuf> {
+pub(crate) fn usual_places() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::home_dir() {
         const IN_HOME: [&str; 15] = [
@@ -80,6 +80,11 @@ fn usual_places() -> Vec<PathBuf> {
     if cfg!(windows) {
         let under = |var: &str, rest: &str| std::env::var_os(var).map(|dir| PathBuf::from(dir).join(rest));
         dirs.extend(under("APPDATA", "npm"));
+        // Where the makers' own installers, and `install.rs`, put them.
+        dirs.extend(under("LOCALAPPDATA", "Programs/OpenAI/Codex/bin"));
+        dirs.extend(under("LOCALAPPDATA", "agy/bin"));
+        dirs.extend(under("LOCALAPPDATA", "cursor-agent"));
+        dirs.extend(under("LOCALAPPDATA", "gemini-cli"));
         dirs.extend(under("LOCALAPPDATA", "Microsoft/WinGet/Links"));
         dirs.extend(under("LOCALAPPDATA", "pnpm"));
         dirs.extend(under("LOCALAPPDATA", "Volta/bin"));

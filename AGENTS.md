@@ -12,11 +12,14 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `map.rs` is moving maps, its countries and cities in `data/`; `voice.rs` is speech (Pokka) and mouths that follow it; `photos.rs` reads photos.
   `cut.rs` cuts sound and mends the length of YouTube's files.
 - `crates/genshorts-agent`: finds agent CLIs, runs conversations, MCP tool bridge; `helper.rs` runs any other program.
+  `install.rs` installs them from their makers, `sign_in.rs` logs in, `secret.rs` is a token and how each agent is given it.
 - `app`: the Rune window and the `genshorts` CLI (`mcp`, `export`, `frame`, `probe`, `transcribe`, `prompt`).
   `projects.rs` switches between projects; `ai.rs` holds the chosen model and effort;
   `brief.rs` is the start screen; `sounds.rs` finds free sounds online; `maps.rs` gets satellite pictures;
   `voices.rs` fetches the voices (its files and sums are in `voices.txt`) and speaks for the AI;
   `youtube.rs` finds, fetches and cuts YouTube videos (`views/import.rs`, `views/cutter.rs`); the AI can't use it; `comments.rs` is notes for the AI to fix;
+  `connect.rs` installs an AI, logs in and keeps which account it uses (`views/connect.rs`); `secrets.rs` is the system's store for tokens:
+  a token is never in settings, logs, errors or arguments;
   `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;

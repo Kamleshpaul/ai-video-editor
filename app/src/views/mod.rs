@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod comments;
+pub mod connect;
 pub mod cutter;
 pub mod empty;
 pub mod export;

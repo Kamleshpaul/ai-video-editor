@@ -74,6 +74,8 @@ impl Claude {
             cmd.args(["--resume", conversation]);
         }
 
+        crate::secret::give(config.kind, config.token.as_ref(), &mut cmd);
+
         let mut process =
             ManagedProcess::spawn(&mut cmd).map_err(|e| format!("Could not launch {}: {e}", config.program.display()))?;
         let pipes = (process.child_mut().stdin.take(), process.child_mut().stdout.take());

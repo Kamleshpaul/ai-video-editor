@@ -3,7 +3,7 @@
 
 use crate::ai::Settings;
 use rune::Waker;
-use genshorts_agent::{AgentEvent, AgentInfo, ToolReply};
+use genshorts_agent::{AgentEvent, AgentInfo, AgentKind, ToolReply};
 use genshorts_core::{Id, Project, Transcript};
 use genshorts_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,8 @@ pub enum JobEvent {
     /// One of them, as far as it is known by now.
     AgentFound(AgentInfo),
     AgentsDetected(Vec<AgentInfo>),
+    /// Installing an agent, signing in to it and its tokens.
+    Connect(crate::connect::Event),
     /// A sound the AI asked for is in a file; it still has to join the project.
     SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, transcript: Option<genshorts_core::Transcript>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
     /// `shown` are PNGs of it, and `about` what else to say of it.
@@ -689,16 +691,27 @@ pub fn spawn_register_font(sender: JobSender, path: PathBuf) {
     });
 }
 
-pub fn spawn_detect_agents(sender: JobSender) {
+/// `tokens` are the agents with a token in the `store`, and whether it is the one to use.
+pub fn spawn_detect_agents(sender: JobSender, tokens: Vec<(AgentKind, bool)>, store: Arc<dyn crate::secrets::Store>) {
     spawn_guarded(sender, "Finding agents", move |s| {
         let _ = std::fs::create_dir_all(agent_dir());
+        let read: Vec<_> = tokens.iter().map(|(kind, _)| (*kind, store.read(*kind))).collect();
+        let used: Vec<_> = read
+            .iter()
+            .filter(|(kind, _)| tokens.contains(&(*kind, true)))
+            .filter_map(|(kind, token)| Some((*kind, token.as_ref().ok()?.clone()?)))
+            .collect();
+        if !read.is_empty() {
+            s.send(JobEvent::Connect(crate::connect::Event::Tokens(read)));
+        }
         // They take seconds to answer. Until then, what they said last time is good enough.
         let file = support_dir().join("agents.json");
         let known: Vec<AgentInfo> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         for agent in known.iter().filter(|a| a.path.as_ref().is_some_and(|p| p.is_file())) {
-            s.send(JobEvent::AgentFound(agent.clone()));
+            let token = used.iter().any(|(kind, _)| *kind == agent.kind);
+            s.send(JobEvent::AgentFound(AgentInfo { token, ..agent.clone() }));
         }
-        let agents = genshorts_agent::detect_with(&known, |agent| s.send(JobEvent::AgentFound(agent.clone())));
+        let agents = genshorts_agent::detect_using(&known, &used, |agent| s.send(JobEvent::AgentFound(agent.clone())));
         if agents != known && let Ok(text) = serde_json::to_vec(&agents) {
             // Without it the next launch is only a little slower.
             let _ = write_whole(&file, &text);
@@ -926,15 +939,6 @@ pub fn spawn_save_settings(sender: JobSender, settings: Settings) {
         let saved = serde_json::to_vec_pretty(&settings).map_err(std::io::Error::other).and_then(|json| write_whole(path, &json));
         if let Err(e) = saved {
             s.send(JobEvent::Toast { message: format!("Couldn't save settings: {e}"), error: true });
-        }
-    });
-}
-
-/// Opens Terminal on the agent's own sign-in, which may need a browser or a code.
-pub fn spawn_sign_in(sender: JobSender, program: PathBuf, args: &'static [&'static str]) {
-    spawn_guarded(sender, "Opening Terminal", move |s| {
-        if !crate::os::sign_in(&program, args) {
-            s.send(JobEvent::Toast { message: "Couldn't open Terminal".into(), error: true });
         }
     });
 }

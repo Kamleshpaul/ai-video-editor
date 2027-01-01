@@ -2109,6 +2109,7 @@ fn a_signed_out_agent_makes_way_for_one_that_works() {
         version: None,
         models: vec![genshorts_agent::AgentModel::new("m", "M")],
         signed_in: Some(signed_in),
+        token: false,
         plan: None,
         setup_hint: "",
     };

@@ -194,9 +194,14 @@ line to paste into your post. Famous and film songs aren't there, so drop in you
 
 ## Agents
 
-Genshorts uses the agent CLIs already installed and signed in on your computer: Claude Code, Codex,
-OpenCode, Antigravity, Gemini, Cursor and Copilot. Agents get the app's editing tools for the open
-project.
+Genshorts uses the agent CLIs on your computer: Claude Code, Codex, OpenCode, Antigravity, Gemini,
+Cursor and Copilot. Agents get the app's editing tools for the open project.
+
+Don't have one? Press **Install** beside it, on the first screen or in the model picker. It comes
+straight from its maker, and nothing is downloaded before you press. Then press **Log in**, or
+**Add a token** to use an API key (not for Antigravity). Tokens are kept in your Mac's Keychain or
+Windows' Credential Manager. If you are also signed in, the app shows which of the two it uses, and
+you can switch. Gemini CLI needs Node.js.
 
 The button under the message box shows the model, version and effort your next message will use.
 Press it to change them.

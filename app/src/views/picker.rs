@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::theme::{GenshortsTokens, brands, icons, mono_style};
 use rune::{Align, Color, El, Icon, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner, TextInput};
-use genshorts_agent::AgentKind;
+use genshorts_agent::{AgentInfo, AgentKind};
 
 pub const SEARCH_KEY: &str = "model-search";
 const LABEL: TextStyle = TextStyle::new(13.0, 450.0);
@@ -43,7 +43,7 @@ pub fn trigger(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>
             if st.current_agent().is_none() && !st.detecting_agents {
                 st.open_welcome();
             } else if st.agent_picker_open {
-                st.agent_picker_open = false;
+                st.close_picker();
             } else {
                 st.open_picker();
                 tx.focus(SEARCH_KEY, false);
@@ -70,7 +70,7 @@ pub fn trigger(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .on_press(|st: &mut AppState| st.agent_picker_open = false),
+                .on_press(|st: &mut AppState| st.close_picker()),
         );
         overlays.push(menu(s, k, t).anchored("agent-picker-trigger", Side::Top, Align::Start, 8.0));
     }
@@ -89,7 +89,13 @@ fn menu(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .pb(8.0)
         .gap(2.0)
         .scroll(ScrollSpec { stick_bottom: false });
-    if groups.is_empty() {
+    let open = match s.picker.tab {
+        PickerTab::Agent(kind) if s.picker.search.text.trim().is_empty() => s.detected_agents.iter().find(|a| a.kind == kind),
+        _ => None,
+    };
+    if let Some(agent) = open.filter(|a| !a.ready()) {
+        list = list.child(super::connect::panel(s, agent, k, t));
+    } else if groups.is_empty() {
         let note = if !s.picker.search.text.trim().is_empty() {
             "No model matches that."
         } else if s.detecting_agents {
@@ -102,7 +108,7 @@ fn menu(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let mut index = 0;
     for group in &groups {
         if s.picker.tab != PickerTab::Favorites || !s.picker.search.text.trim().is_empty() {
-            list = list.child(group_header(group, t));
+            list = list.child(group_header(s, group, t));
         }
         for item in &group.rows {
             list = list.child(if s.is_current(*item) {
@@ -112,6 +118,10 @@ fn menu(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             });
             index += 1;
         }
+    }
+    // Which account it uses is for the agent's own page.
+    if let Some(details) = open.filter(|a| a.ready()).and_then(|a| super::connect::details(s, a, k, t)) {
+        list = list.child(el().w_full().pt(6.0).child(details));
     }
 
     let link = |key: &'static str, label: &'static str| {
@@ -183,7 +193,7 @@ fn menu(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .child(models)
 }
 
-/// Favourites, then every AI that can be used.
+/// Favourites, then every AI that can be used, then those that can be made ready.
 fn rail(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let button = |key: String, label: &'static str, tab: PickerTab, mark: El| {
         let active = s.picker.tab == tab && s.picker.search.text.trim().is_empty();
@@ -205,6 +215,7 @@ fn rail(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             .child(el().w(3.0).h(20.0).radius(1.5).fill(if active { t.accent } else { Color::TRANSPARENT }))
             .child(el().w(1.0))
     };
+    let line = || el().w(32.0).h(1.0).fill(t.border_hairline);
     let star = icon(&icons::STAR_FILLED, 18.0).color(t.text_primary);
     let mut rail = col()
         .w(52.0)
@@ -214,16 +225,24 @@ fn rail(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .items_center()
         .fill(t.surface_panel)
         .child(button("picker-tab-favorites".into(), "Favorites", PickerTab::Favorites, star))
-        .child(el().w(32.0).h(1.0).fill(t.border_hairline));
-    for agent in s.detected_agents.iter().filter(|a| a.ready()) {
-        let tab = PickerTab::Agent(agent.kind);
-        rail = rail.child(button(format!("picker-tab-{:?}", agent.kind), agent.label, tab, brand(agent.kind, 19.0, t)));
+        .child(line());
+    let (ready, others): (Vec<_>, Vec<_>) = s.detected_agents.iter().partition(|a| a.ready());
+    let divided = !ready.is_empty() && !others.is_empty();
+    let tab = |agent: &AgentInfo, mark: El| button(format!("picker-tab-{:?}", agent.kind), agent.label, PickerTab::Agent(agent.kind), mark);
+    for agent in ready {
+        rail = rail.child(tab(agent, brand(agent.kind, 19.0, t)));
+    }
+    if divided {
+        rail = rail.child(line());
+    }
+    for agent in others {
+        rail = rail.child(tab(agent, brand(agent.kind, 19.0, t).opacity(0.45)));
     }
     rail
 }
 
 /// "Claude Code 2.1.358 … Claude Pro": whose models follow, and which account pays for them.
-fn group_header(group: &PickerGroup<'_>, t: GenshortsTokens) -> El {
+fn group_header(s: &AppState, group: &PickerGroup<'_>, t: GenshortsTokens) -> El {
     let agent = group.agent;
     let version = agent.version.as_deref().and_then(|v| v.split_whitespace().find(|w| w.contains('.')));
     // A provider's own name doesn't say which app it comes through.
@@ -241,8 +260,13 @@ fn group_header(group: &PickerGroup<'_>, t: GenshortsTokens) -> El {
         .child(text(group.name.to_string()).font(TextStyle::new(11.5, 550.0)).color(t.text_secondary))
         .child(text(about).font(SMALL).color(t.text_muted))
         .child(el().grow(1.0));
-    if let Some(plan) = &agent.plan {
-        header = header.child(text(plan.clone()).font(SMALL).color(t.text_muted));
+    let account = match (agent.token, s.has_token(agent.kind)) {
+        (true, _) => Some("Using your token".into()),
+        (false, true) => Some("Using your sign-in".into()),
+        (false, false) => agent.plan.clone(),
+    };
+    if let Some(account) = account {
+        header = header.child(text(account).font(SMALL).color(t.text_muted));
     }
     header
 }

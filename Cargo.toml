@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "app"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Kamleshpaul/genshorts"
@@ -40,6 +40,8 @@ resvg = { version = "0.51", default-features = false, features = ["text", "syste
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 cpal = "0.18"
 getrandom = "0.4"
+# Windows' own store for passwords.
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 rayon = "1"
 symphonia = { version = "0.6", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }

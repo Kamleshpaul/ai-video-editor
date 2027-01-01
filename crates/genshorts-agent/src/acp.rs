@@ -191,6 +191,7 @@ fn launch(config: &SessionConfig) -> Result<Command, String> {
         }
         AgentKind::Claude | AgentKind::Codex => return Err(format!("{} doesn't speak ACP.", config.kind.label())),
     }
+    crate::secret::give(config.kind, config.token.as_ref(), &mut cmd);
     Ok(cmd)
 }
 

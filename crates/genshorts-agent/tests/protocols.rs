@@ -51,6 +51,7 @@ fn base_config(kind: AgentKind, program: PathBuf, cwd: &Path) -> SessionConfig {
         mcp_exe: PathBuf::from("/usr/bin/true"),
         socket: cwd.join("dummy.sock"),
         resume: None,
+        token: None,
     }
 }
 
@@ -543,4 +544,80 @@ fn codex_says_when_nobody_is_signed_in_and_forgets_lost_conversations() {
     fs::write(dir.path().join("signed-out"), "").unwrap();
     let events = Talk::new(config).turn("hello");
     assert_eq!(why(&events), "Codex is not signed in: run `codex login` in Terminal.");
+}
+
+/// An agent of each kind that writes down what it was started with, and repeats its key in an error.
+const WITH_TOKEN: &str = r#"
+import json, os, sys
+log = open("LOG", "a")
+def note(what, value): log.write(what + " " + json.dumps(value) + "\n"); log.flush()
+note("argv", sys.argv)
+names = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"]
+note("env", {n: os.environ[n] for n in names if n in os.environ})
+key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENCODE_API_KEY") or "none"
+store = "STORE"
+def say(v): print(json.dumps(v), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method is None:
+        say({"type": "result", "subtype": "error", "is_error": True, "result": "Bad key: " + key, "session_id": "s"})
+    elif method == "initialize": say({"id": m["id"], "result": {}})
+    elif method == "config/read": say({"id": m["id"], "result": {"config": {"cli_auth_credentials_store": store}}})
+    elif method == "account/login/start":
+        key = m["params"]["apiKey"]; note("login", m["params"]); say({"id": m["id"], "result": {"type": "apiKey"}})
+    elif method == "account/read":
+        account = None if key == "none" else {"type": "apiKey"}
+        say({"id": m["id"], "result": {"account": account, "requiresOpenaiAuth": True}})
+    elif method in ("thread/start", "session/new"):
+        say({"id": m["id"], "error": {"code": 1, "message": "Bad key: " + key}})
+"#;
+
+fn with_token(kind: AgentKind, store: &str, token: Option<&str>) -> (Vec<String>, String) {
+    let dir = TempDir::new("token");
+    let log = dir.path().join("log");
+    let body = WITH_TOKEN.replace("LOG", &log.display().to_string()).replace("STORE", store);
+    let mut config = base_config(kind, write_script(dir.path(), "agent", &body), dir.path());
+    config.model = None;
+    config.effort = None;
+    config.token = token.map(|t| kind.token(t).unwrap());
+    assert!(!format!("{config:?}").contains("FAKE"), "nor when the whole setup is printed");
+    let events = Talk::new(config).turn("hello");
+    let failed = events.iter().find_map(|e| match e {
+        AgentEvent::Failed(why) => Some(why.clone()),
+        _ => None,
+    });
+    (lines(&log), failed.unwrap_or_default())
+}
+
+#[test]
+fn a_token_reaches_the_agent_unseen() {
+    for (kind, token, name) in [
+        (AgentKind::Claude, "sk-ant-api03-FAKE0123456789", "ANTHROPIC_API_KEY"),
+        (AgentKind::OpenCode, "zen_FAKE0123456789", "OPENCODE_API_KEY"),
+    ] {
+        let (log, failed) = with_token(kind, "", Some(token));
+        assert!(!log[0].contains("FAKE"), "every program on the computer can read this: {}", log[0]);
+        assert!(log[1].contains(name) && log[1].contains(token), "{}", log[1]);
+        assert!(!failed.is_empty() && !failed.contains("FAKE"), "{failed}");
+    }
+}
+
+#[test]
+fn codex_gets_a_key_for_this_process_alone() {
+    let key = "sk-proj-FAKE0123456789";
+    let (log, failed) = with_token(AgentKind::Codex, "ephemeral", Some(key));
+    assert!(log[0].contains("cli_auth_credentials_store=ephemeral") && !log[0].contains("FAKE"), "{}", log[0]);
+    assert!(!log[1].contains("FAKE"), "{}", log[1]);
+    assert!(log[2].starts_with("login") && log[2].contains(key));
+    assert!(!failed.is_empty() && !failed.contains("FAKE"), "{failed}");
+
+    // One that would write the key over the person's own sign-in is never told it.
+    let (log, failed) = with_token(AgentKind::Codex, "file", Some(key));
+    assert!(log.iter().all(|l| !l.contains("FAKE")), "{log:?}");
+    assert!(failed.contains("Update Codex"), "{failed}");
+
+    // And without one, the person's own setup is used as it is.
+    let (log, failed) = with_token(AgentKind::Codex, "file", None);
+    assert!(!log[0].contains("ephemeral") && failed.contains("codex login"), "{failed}");
 }

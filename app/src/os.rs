@@ -121,10 +121,11 @@ pub fn copy_file(path: &Path) -> bool {
     succeeds(command("osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{path}\")")]))
 }
 
-/// *Blocking.* Opens a terminal on an agent's own sign-in, which may need a browser or a code.
-pub fn sign_in(program: &Path, args: &[&str]) -> bool {
+/// *Blocking.* Opens a terminal on an agent's own sign-in, which may need a browser or a code. How
+/// it ended is written to `ended`.
+pub fn sign_in(program: &Path, args: &[&str], ended: &Path) -> bool {
     let script = support_dir().join(if cfg!(windows) { "sign-in.cmd" } else { "sign-in.command" });
-    let text = if cfg!(windows) { batch_sign_in(program, args) } else { shell_sign_in(program, args) };
+    let text = if cfg!(windows) { batch_sign_in(program, args, ended) } else { shell_sign_in(program, args, ended) };
     let written = std::fs::create_dir_all(support_dir()).and_then(|()| std::fs::write(&script, text));
     #[cfg(unix)]
     let written = written.and_then(|()| std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)));
@@ -134,17 +135,17 @@ pub fn sign_in(program: &Path, args: &[&str]) -> bool {
     if cfg!(windows) { succeeds(command("cmd").args(["/C", "start", ""]).arg(&script)) } else { succeeds(command("open").arg(&script)) }
 }
 
-const DONE: &str = "Done? Go back to Genshorts and press Check again.";
+const DONE: &str = "You can go back to Genshorts now.";
 
-fn shell_sign_in(program: &Path, args: &[&str]) -> String {
-    let quoted = program.to_string_lossy().replace('\'', "'\\''");
-    format!("#!/bin/sh\nclear\n'{quoted}' {}\necho\necho '{DONE}'\n", args.join(" "))
+fn shell_sign_in(program: &Path, args: &[&str], ended: &Path) -> String {
+    let quoted = |path: &Path| path.to_string_lossy().replace('\'', "'\\''");
+    format!("#!/bin/sh\nclear\n'{}' {}\necho $? > '{}'\necho\necho '{DONE}'\n", quoted(program), args.join(" "), quoted(ended))
 }
 
-fn batch_sign_in(program: &Path, args: &[&str]) -> String {
+fn batch_sign_in(program: &Path, args: &[&str], ended: &Path) -> String {
     // `call`, or a program that is itself a .cmd would end this script with it.
-    let quoted = program.to_string_lossy().replace('%', "%%");
-    format!("@echo off\r\nchcp 65001 >nul\r\ncall \"{quoted}\" {}\r\necho.\r\necho {DONE}\r\npause >nul\r\n", args.join(" "))
+    let quoted = |path: &Path| path.to_string_lossy().replace('%', "%%");
+    format!("@echo off\r\nchcp 65001 >nul\r\ncall \"{}\" {}\r\n>\"{}\" echo %errorlevel%\r\necho.\r\necho {DONE}\r\npause >nul\r\n", quoted(program), args.join(" "), quoted(ended))
 }
 
 #[cfg(test)]
@@ -153,9 +154,10 @@ mod tests {
 
     #[test]
     fn sign_in_scripts_keep_the_program_in_one_piece() {
-        let script = shell_sign_in(Path::new("/a b/it's"), &["auth", "login"]);
-        assert!(script.contains("'/a b/it'\\''s' auth login"), "{script}");
-        let script = batch_sign_in(Path::new("C:\\100% me\\claude.cmd"), &["auth", "login"]);
+        let script = shell_sign_in(Path::new("/a b/it's"), &["auth", "login"], Path::new("/tmp/en d"));
+        assert!(script.contains("'/a b/it'\\''s' auth login\necho $? > '/tmp/en d'\n"), "{script}");
+        let script = batch_sign_in(Path::new("C:\\100% me\\claude.cmd"), &["auth", "login"], Path::new("C:\\T\\end"));
+        assert!(script.contains(">\"C:\\T\\end\" echo %errorlevel%"), "{script}");
         assert!(script.contains("call \"C:\\100%% me\\claude.cmd\" auth login\r\n"), "{script}");
     }
 
