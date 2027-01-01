@@ -114,6 +114,9 @@ pub fn view(
     if let Some(questions) = super::questions::card(s, k, t) {
         composer = composer.child(el().w_full().px(10.0).child(questions));
     }
+    if let Some(voices) = super::voices::card(s, k, t) {
+        composer = composer.child(el().w_full().px(10.0).child(voices));
+    }
     if let Some(comments) = super::comments::list(s, k, t) {
         composer = composer.child(el().w_full().px(10.0).child(comments));
     }

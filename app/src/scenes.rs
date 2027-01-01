@@ -35,6 +35,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("comment-area", scene_comment_area),
     ("comment-area-saved", scene_comment_area_saved),
     ("questions", scene_questions),
+    ("voices", scene_voices),
     ("title-selected", scene_title_selected),
     ("watching", scene_watching),
     ("many-tracks", many_tracks),
@@ -297,6 +298,11 @@ fn scene_questions(s: &mut AppState) {
     debug_assert!(asked.is_ok());
     s.pick_option(0, 1);
     s.pick_option(1, 0);
+}
+
+fn scene_voices(s: &mut AppState) {
+    populate_rich_project(s);
+    s.voices.wanted = true;
 }
 
 fn scene_watching(s: &mut AppState) {

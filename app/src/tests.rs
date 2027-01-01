@@ -1096,7 +1096,101 @@ fn a_click_takes_the_overlay_and_the_ai_hears_its_name() {
     assert_eq!(said["comments"][0]["area"], serde_json::json!({ "x": 0.56, "y": 0.1, "w": 0.36, "h": 0.36 }));
 }
 
-/// A video from words alone with a real agent, kept in the folder `LIVE_OUT`.
+#[test]
+fn the_ai_is_offered_every_voice_there_is() {
+    let tools = genshorts_agent::tools::definitions();
+    let tool = tools.iter().find(|t| t["name"] == "make_voice").unwrap();
+    let offered: Vec<&str> = tool["inputSchema"]["properties"]["voice"]["enum"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(offered, genshorts_media::voice::VOICES.iter().map(|v| v.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_voice_is_asked_for_before_anything_is_downloaded() {
+    let mut rt = test_runtime(scene("editing"));
+    rt.state.scene_mode = false;
+    let s = &mut rt.state;
+    s.agent_busy = true;
+    let wrong = use_tool(s, "make_voice", serde_json::json!({ "text": "Hello", "voice": "batman" }));
+    assert!(wrong.is_error && !s.voices.wanted);
+
+    // What the tool does when they aren't here; a live test may have put them there.
+    let (reply_tx, reply) = std::sync::mpsc::channel();
+    crate::voices::ask_for_voices(s, &reply_tx);
+    let reply = reply.recv().unwrap();
+    assert!(!reply.is_error && said(&reply).as_str().unwrap().contains("End your turn"));
+    assert!(s.voices.wanted && s.voices.getting.is_none(), "nothing is fetched until the person agrees");
+    rt.frame(0.016);
+    assert!(rt.find("voices-add").is_some());
+
+    // A broken connection can be tried again; the AI hears about it only when they are here.
+    let s = &mut rt.state;
+    s.voices.getting = Some(5);
+    s.voices_event(crate::voices::Event::Progress(9));
+    assert_eq!(s.voices.getting, Some(9));
+    s.voices_event(crate::voices::Event::Done(Err("no internet connection".into())));
+    assert!(s.voices.wanted && s.voices.problem.as_ref().is_some_and(|p| p.contains("no internet")) && s.answer_waiting.is_none());
+    s.voices_event(crate::voices::Event::Done(Ok(())));
+    assert!(!s.voices.wanted && s.answer_waiting.as_ref().is_some_and(|a| a.contains("are here")));
+
+    s.answer_waiting = None;
+    s.voices.wanted = true;
+    rt.frame(0.016);
+    rt.click("voices-no");
+    assert!(!rt.state.voices.wanted && rt.state.answer_waiting.as_ref().is_some_and(|a| a.contains("without a voice")));
+}
+
+#[test]
+fn a_mouth_follows_the_sound_it_is_given() {
+    let mut s = AppState::new(Vec::new());
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    s.agent_busy = true;
+    let sound = said(&use_tool(&mut s, "make_sound", serde_json::json!({ "kind": "effect", "name": "heartbeat" })))["asset"].as_str().unwrap().to_string();
+    let assets = s.history.project().assets.clone();
+    let mut scene = serde_json::json!({ "things": [{ "shape": "person", "acts": [{ "do": "walk" }, { "do": "talk", "start": 1, "voice": sound, "voice_from": 0.1, "seconds": 0.5 }] }] });
+    crate::voices::follow_voices(&mut scene, &assets).unwrap();
+    let act = &scene["things"][0]["acts"][1];
+    let mouth = act["mouth"].as_str().unwrap();
+    assert!(mouth.len() == 10 && mouth.bytes().all(|b| b.is_ascii_digit()) && act.get("voice").is_none(), "{act}");
+    assert!(scene["things"][0]["acts"][0].get("mouth").is_none());
+
+    let mut late = serde_json::json!({ "acts": [{ "do": "talk", "voice": sound, "voice_from": 500 }] });
+    assert!(crate::voices::follow_voices(&mut late, &assets).unwrap_err().contains("long"));
+    let mut wrong = serde_json::json!({ "acts": [{ "do": "talk", "voice": "a_none" }] });
+    assert!(crate::voices::follow_voices(&mut wrong, &assets).is_err());
+}
+
+/// Downloads the real voices into the tests' own folder and speaks with them.
+#[test]
+#[ignore = "downloads 142 MB"]
+fn live_voices_are_fetched_and_speak() {
+    let mut s = AppState::new(Vec::new());
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    s.get_voices();
+    let began = std::time::Instant::now();
+    let mut most = 0;
+    while s.voices.getting.is_some() {
+        assert!(began.elapsed().as_secs() < 400, "too slow");
+        most = most.max(s.voices.getting.unwrap_or(0));
+        s.poll(began.elapsed().as_secs_f64());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    println!("{most} bytes after {:.0} s, {:?}", began.elapsed().as_secs_f64(), s.toasts.iter().map(|t| t.message.clone()).collect::<Vec<_>>());
+    s.agent_busy = true;
+    let ask = |captions: &str| serde_json::json!({ "text": "दोस्तों, आज ऐप खुद रील बनाएगा। देखो!", "voice": "hi-m", "captions": captions, "name": "hello" });
+    let reply = said(&use_tool(&mut s, "make_voice", ask("Doston, aaj app khud reel banayega. Dekho!")));
+    println!("{reply}");
+    let id = reply["asset"].as_str().unwrap().to_string();
+    assert_eq!(reply["sentences"].as_array().unwrap().len(), 2);
+    let words = |s: &AppState| s.history.project().asset(&id).unwrap().transcript.as_ref().unwrap().words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert_eq!(words(&s)[1], "aaj");
+    use_tool(&mut s, "make_voice", ask("Doston, AAJ app khud reel banayega. Dekho!"));
+    assert_eq!((words(&s)[1].as_str(), s.history.project().assets.len()), ("AAJ", 1));
+    assert!(use_tool(&mut s, "make_voice", ask("Doston")).is_error);
+    // The other tests have none.
+    std::fs::remove_dir_all(crate::os::support_dir().join("Voices")).unwrap();
+}
+
+/// A video from words alone (`LIVE_WORDS`, or a usual one) with a real agent, kept in the folder `LIVE_OUT`.
 #[test]
 #[ignore = "uses a signed-in Claude account"]
 fn live_words_alone() {
@@ -1119,10 +1213,16 @@ fn live_words_alone() {
     let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
     s.choose_model(AgentKind::Claude, Some(sonnet));
     s.choose_effort("low");
-    s.brief.about = rune::TextEdit::new("Make a 6 second cartoon: a boy waves beside his tea stall in Jaipur. Start with a map of India.");
+    let words = std::env::var("LIVE_WORDS").unwrap_or("Make a 6 second cartoon: a boy waves beside his tea stall in Jaipur. Start with a map of India.".into());
+    s.brief.about = rune::TextEdit::new(&words);
     s.start_ai_edit();
     assert!(s.agent_busy && s.project_path.is_some(), "it has a file from the start");
-    wait(&mut s, &|s| !s.agent_busy);
+    // Where the person would press "Add voices".
+    wait(&mut s, &|s| !s.agent_busy || s.voices.wanted);
+    if s.voices.wanted {
+        s.get_voices();
+        wait(&mut s, &|s| !s.voices.wanted && !s.agent_busy && s.answer_waiting.is_none());
+    }
     for m in &s.messages {
         println!("[{:?}] {}", m.role, m.text);
     }

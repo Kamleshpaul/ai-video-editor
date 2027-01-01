@@ -34,6 +34,7 @@ objc2-core-text = "0.3.2"
 objc2-image-io = "0.3.2"
 objc2-speech = "0.3.2"
 lyon_tessellation = "1.0"
+pokka-core = { git = "https://github.com/bgub/pokka", rev = "2a3e42b859165804536a8299b20c634f89fbf79a" }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # Windows only:
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }

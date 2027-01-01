@@ -11,7 +11,7 @@ use crate::maps;
 use crate::sounds;
 use crate::state::AppState;
 use genshorts_agent::{ToolContent, ToolHost, ToolReply};
-use genshorts_core::{Asset, AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transform};
+use genshorts_core::{Asset, AssetKind, ClipContent, ColorAdjust, EditCommand, Motion, StylePack, Transcript, Transform};
 use genshorts_media::loudness::{self, Levels};
 use genshorts_media::{MediaInfo, synth};
 use serde_json::{Value, json};
@@ -253,6 +253,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
             state.listen_to(&asset, language, true, Some(reply_tx));
         }
         "make_sound" => tool_make_sound(state, &args, reply_tx),
+        "make_voice" => crate::voices::tool_make_voice(state, &args, reply_tx),
         "search_sounds" => tool_search_sounds(&args, reply_tx),
         "download_sound" => tool_download_sound(state, &args, reply_tx),
         "make_graphic" => tool_make_graphic(state, &args, reply_tx),
@@ -446,18 +447,25 @@ fn tool_make_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) 
                     about["bpm"] = json!(bpm.round());
                     about["beats"] = json!(beats.iter().map(|b| hundredths(*b)).collect::<Vec<_>>());
                 }
-                sender.send(JobEvent::SoundMade { path, seconds, credit: None, about, reply_tx });
+                sender.send(JobEvent::SoundMade { path, seconds, credit: None, transcript: None, about, reply_tx });
             }
         }
     });
 }
 
 /// Puts a made sound in the library, or finds it there from before.
-pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Option<String>, mut about: Value, reply_tx: &Sender<ToolReply>) {
+pub fn sound_made(state: &mut AppState, path: &Path, seconds: f64, credit: Option<String>, transcript: Option<Transcript>, mut about: Value, reply_tx: &Sender<ToolReply>) {
     let info = MediaInfo { kind: AssetKind::Audio, duration: seconds, width: 0, height: 0, fps: 0.0, has_audio: true };
     let mut asset = info.into_asset(path);
     asset.credit = credit;
-    let asset = in_library(state, path, asset);
+    asset.transcript = transcript.clone();
+    let asset = in_library(state, path, asset).and_then(|id| {
+        // Said before in the same words, and now to be read in others.
+        if let Some(transcript) = transcript.filter(|t| state.history.project().asset(&id).is_some_and(|a| a.transcript.as_ref() != Some(t))) {
+            state.apply_edit_from_agent("Change captions", &[EditCommand::SetTranscript { asset: id.clone(), transcript }])?;
+        }
+        Ok(id)
+    });
     let _ = reply_tx.send(match asset {
         Ok(id) => {
             about["asset"] = json!(id);
@@ -519,11 +527,13 @@ fn tool_make_3d(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
             return;
         }
     };
-    let assets: Vec<Asset> = state.history.project().assets.iter().filter(|a| a.kind != AssetKind::Audio).cloned().collect();
+    let all: Vec<Asset> = state.history.project().assets.clone();
+    let assets: Vec<Asset> = all.iter().filter(|a| a.kind != AssetKind::Audio).cloned().collect();
     let fonts = state.history.project().style.font_files.clone();
     let folder = folder(state, "Graphics");
     thread::spawn(move || {
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Made, String> {
+            crate::voices::follow_voices(&mut scene, &all)?;
             put_pictures(&mut scene, &assets, &folder, &name)?;
             let text = serde_json::to_string_pretty(&scene).map_err(|e| e.to_string())?;
             let checked = genshorts_media::drawn::check_scene(&text, &folder, &fonts).map_err(|e| e.to_string())?;
@@ -650,7 +660,7 @@ fn keep_moving(folder: &Path, name: &str, kind: &str, bytes: &[u8], checked: &ge
 }
 
 /// Letters, digits, spaces and dashes of `name`, to name a file by.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let kept: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { ' ' }).take(60).collect();
     let words: Vec<&str> = kept.split_whitespace().collect();
     if words.is_empty() { "graphic".into() } else { words.join(" ") }
@@ -790,7 +800,7 @@ fn tool_download_sound(state: &AppState, args: &Value, reply_tx: Sender<ToolRepl
                 if let Some(credit) = &credit {
                     about["credit"] = json!(credit);
                 }
-                sender.send(JobEvent::SoundMade { path, seconds, credit, about, reply_tx });
+                sender.send(JobEvent::SoundMade { path, seconds, credit, transcript: None, about, reply_tx });
             }
         }
     });

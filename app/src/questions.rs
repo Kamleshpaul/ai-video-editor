@@ -98,16 +98,17 @@ impl AppState {
         }
         let answers: Vec<String> =
             self.questions.iter().map(|q| format!("{}\n{}", q.text, q.answer().unwrap_or_default())).collect();
-        self.reply_to_questions(answers.join("\n\n"));
+        self.questions.clear();
+        self.reply_to_ai(answers.join("\n\n"));
     }
 
     pub fn let_ai_decide(&mut self) {
-        self.reply_to_questions("You decide.".into());
+        self.questions.clear();
+        self.reply_to_ai("You decide.".into());
     }
 
     /// The AI may still be finishing the turn it asked in; then the answer goes out right after.
-    fn reply_to_questions(&mut self, reply: String) {
-        self.questions.clear();
+    pub fn reply_to_ai(&mut self, reply: String) {
         if !self.agent_busy && self.agent_ready() {
             return self.send_message(&reply, "");
         }

@@ -40,6 +40,16 @@ public domain. Satellite pictures are fetched when a map needs them: we acknowle
 provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data
 and Information System (ESDIS).
 
+## Voices
+
+Speech is made with [Pokka](https://github.com/bgub/pokka) (Apache License 2.0), built into the app. Its model
+is not part of Genshorts: when a person agrees, the app downloads it from https://huggingface.co/bgub/pokka and
+checks every file. The model is under the Apache License 2.0 and uses Kyutai Mimi (CC BY 4.0). Its voices come from
+recordings under CC0, CC BY 4.0 and Apache 2.0: SYSPIN by SPIRE Lab, IISc Bangalore; the CSTR VCTK Corpus; LibriSpeech,
+enhanced by Kyutai; Hi-Fi TTS by NVIDIA; Google FLEURS-R; SIWIS by Idiap; Thorsten-Voice; Czech Speech Combined;
+AISHELL-3; OpenTTS Ukrainian; Mana-TTS; and Kyutai's voice donations. Where a licence asks for a name, the app gives
+the line to put in the post.
+
 ## yt-dlp
 
 Not part of Genshorts. When a person asks for videos from YouTube, the app downloads the program from

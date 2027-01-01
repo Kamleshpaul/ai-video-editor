@@ -35,6 +35,9 @@
   framed. The picture glides from one to the next.
 - **3D graphics.** Solid text, logos from any SVG, boxes, balls and rings, and phones and cards with
   your picture on them. They spin, drop, fly in and count up, with light and shadow.
+- **A voice, if you want one.** The AI writes a voiceover and speaks it in Hindi, English and 12 more
+  languages. Captions match every word, and cartoon mouths move with it. The voices are made by
+  [Pokka](https://github.com/bgub/pokka) on your computer: a free 142 MB download the first time, then offline.
 - **Sound included.** The AI makes music and sound effects, or finds free ones on the internet.
 - **Levels done for you.** Voices come out at -14 LUFS and music gets softer while someone speaks.
 - **It asks when it matters.** The AI can put questions on screen. Press an option or type your answer.

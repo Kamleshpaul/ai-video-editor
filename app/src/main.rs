@@ -25,6 +25,7 @@ mod surface;
 mod theme;
 mod toolhost;
 mod views;
+mod voices;
 mod youtube;
 
 #[cfg(test)]

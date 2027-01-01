@@ -155,7 +155,7 @@ impl AppState {
         let mut details = vec![if footage {
             "Footage given as the main story is on the timeline in the order it was added. Look at what each clip is with `view_asset` and its transcript, then choose, reorder and cut freely.".to_string()
         } else {
-            "There is no footage, and that is on purpose: don't wait for any or ask for it. Make every picture yourself with `make_3d`, `make_map` and `make_graphic`, one scene after another so the frame is never empty, with titles that tell the story and music and sounds under them. They may add footage later.".to_string()
+            "There is no footage, and that is on purpose: don't wait for any or ask for it. Make every picture yourself with `make_3d`, `make_map` and `make_graphic`, one scene after another so the frame is never empty, with titles that tell the story, or a voice if they want one, and music and sounds under them. They may add footage later.".to_string()
         }];
         if !footage && !p.assets.is_empty() {
             details.push("Sound they added is on the timeline. Build the video on it.".to_string());

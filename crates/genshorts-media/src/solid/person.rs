@@ -87,6 +87,8 @@ pub struct Doing {
     #[serde(default)]
     start: f32,
     seconds: Option<f32>,
+    /// How far the mouth opens while they talk, as `voice::mouth` writes it.
+    mouth: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +217,21 @@ pub struct Person {
     shoe: Worn,
     acts: Vec<(Act, f32, f32)>,
     moods: Vec<(Mood, f32)>,
+    /// Mouths that follow a voice: when it begins, and how far they open, 0..=1.
+    said: Vec<(f32, Vec<f32>)>,
+}
+
+/// How far a mouth is open at `t`, if it follows a voice then.
+fn follow(said: &[(f32, Vec<f32>)], t: f32) -> Option<f32> {
+    said.iter().rev().find_map(|(from, open)| {
+        let at = (t - from) * crate::voice::MOUTHS as f32 - 0.5;
+        if at < -0.5 || at > open.len() as f32 {
+            return None;
+        }
+        let one = |i: f32| open.get(i.max(0.0) as usize).copied().unwrap_or(0.0);
+        let k = at - at.floor();
+        Some(one(at.floor()) * (1.0 - k) + one(at.floor() + 1.0) * k)
+    })
 }
 
 fn round_ball() -> Mesh {
@@ -337,14 +354,20 @@ impl Person {
         let leg = |thick: f32, c| worn(limb(long, thick, thick * 0.9), c, still, still, one);
         let shin = if look.skirt { skin } else { bottom };
 
-        let (mut acts, mut moods) = (Vec::new(), Vec::new());
+        let (mut acts, mut moods, mut said) = (Vec::new(), Vec::new(), Vec::new());
         for d in doing {
             if !(0.0..=3600.0).contains(&d.start) || d.seconds.is_some_and(|s| !(0.0..=3600.0).contains(&s)) {
                 return fail("An act starts at 0 seconds or later, and lasts 0 or more.");
             }
+            if d.mouth.is_some() && d.what != "talk" {
+                return fail("Only \"talk\" follows a voice.");
+            }
             if let Some((_, act)) = ACTS.iter().find(|a| a.0 == d.what) {
-                // One without an end goes on.
-                acts.push((*act, d.start, d.start + d.seconds.unwrap_or(1e6)));
+                let mouth = d.mouth.as_ref().map(|m| m.bytes().map(|b| f32::from(b.saturating_sub(b'0').min(9)) / 9.0).collect::<Vec<_>>());
+                // One without an end goes on, or for as long as the voice.
+                let long = mouth.as_ref().map_or(1e6, |m| m.len() as f32 / crate::voice::MOUTHS as f32);
+                acts.push((*act, d.start, d.start + d.seconds.unwrap_or(long)));
+                said.extend(mouth.map(|m| (d.start, m)));
             } else if let Some((_, mood)) = MOODS.iter().find(|m| m.0 == d.what) {
                 moods.push((*mood, d.start));
                 if let Some(s) = d.seconds {
@@ -380,6 +403,7 @@ impl Person {
             head,
             acts,
             moods,
+            said,
         })
     }
 
@@ -452,7 +476,9 @@ impl Person {
             if *act == Act::Talk && k > 0.0 {
                 let s = t - from + self.own;
                 let said = (0.5 + 0.5 * (s * TAU * 3.9).sin()) * (0.6 + 0.4 * (s * TAU * 1.3 + 1.0).sin());
-                open = open * (1.0 - k) + k * (open * 0.35 + said * 0.75);
+                // A happy mouth still shuts between words.
+                let (kept, said) = follow(&self.said, t).map_or((0.35, said), |said| (0.1, said));
+                open = open * (1.0 - k) + k * (open * kept + said * 0.75);
             }
         }
         // A blink every few seconds.

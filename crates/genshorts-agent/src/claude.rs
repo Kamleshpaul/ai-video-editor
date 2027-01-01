@@ -92,7 +92,7 @@ impl Claude {
     }
 
     fn failed(&self, detail: &str) -> String {
-        format_failure(self.config.kind, detail, &locked(&self.process).stderr_tail())
+        format_failure(self.config.kind, detail, &locked(&self.process).last_words())
     }
 
     fn one_turn(&mut self, message: &str, ctrl: &TurnControl, on_event: &EventSink) -> Result<(), Trouble> {
@@ -162,7 +162,7 @@ impl Claude {
     }
 
     fn trouble(&self, detail: &str) -> Trouble {
-        let said = format!("{detail}\n{}", locked(&self.process).stderr_tail());
+        let said = format!("{detail}\n{}", locked(&self.process).last_words());
         let gone = self.resuming && said.contains("No conversation found");
         let failure = self.failed(detail);
         if gone { Trouble::ConversationGone(failure) } else { Trouble::Failed(failure) }

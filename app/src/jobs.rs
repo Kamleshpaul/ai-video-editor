@@ -67,7 +67,7 @@ pub enum JobEvent {
     AgentFound(AgentInfo),
     AgentsDetected(Vec<AgentInfo>),
     /// A sound the AI asked for is in a file; it still has to join the project.
-    SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
+    SoundMade { path: PathBuf, seconds: f64, credit: Option<String>, transcript: Option<genshorts_core::Transcript>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
     /// `shown` are PNGs of it, and `about` what else to say of it.
     GraphicMade { path: PathBuf, size: (u32, u32), shown: Vec<Vec<u8>>, about: serde_json::Value, reply_tx: Sender<ToolReply> },
     SoundLevelled {
@@ -100,6 +100,9 @@ pub enum JobEvent {
     MyStyles(Vec<genshorts_core::MyStyle>),
     /// Searching, downloading and cutting YouTube videos.
     YouTube(crate::youtube::Event),
+    /// The AI wants to speak, and the voices aren't here.
+    VoicesWanted { reply_tx: Sender<ToolReply> },
+    Voices(crate::voices::Event),
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -124,6 +127,7 @@ impl JobEvent {
                 | Self::Transcribed { .. }
                 | Self::FontRegistered { .. }
                 | Self::SoundMade { .. }
+                | Self::VoicesWanted { .. }
                 | Self::GraphicMade { .. }
                 | Self::SoundLevelled { .. }
                 | Self::AgentEvent(_)

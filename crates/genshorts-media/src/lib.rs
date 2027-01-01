@@ -20,6 +20,7 @@ pub mod pace;
 mod photos;
 mod solid;
 pub mod synth;
+pub mod voice;
 
 #[cfg(target_os = "macos")]
 pub mod analysis;

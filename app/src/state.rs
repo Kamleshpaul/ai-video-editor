@@ -439,6 +439,7 @@ pub struct AppState {
     title_synced: String,
     title_revision: Option<u64>,
     pub questions: Vec<crate::questions::Question>,
+    pub voices: crate::voices::Voices,
     /// An answer given before the AI's turn was over.
     pub answer_waiting: Option<String>,
     /// Nobody is watching: a command-line run.
@@ -582,6 +583,7 @@ impl AppState {
             title_synced: String::new(),
             title_revision: None,
             questions: Vec::new(),
+            voices: Default::default(),
             answer_waiting: None,
             unattended: false,
             ai_turn: AiTurn::default(),
@@ -1728,8 +1730,10 @@ impl AppState {
                     }
                 }
             },
-            JobEvent::SoundMade { path, seconds, credit, about, reply_tx } => {
-                crate::toolhost::sound_made(self, &path, seconds, credit, about, &reply_tx);
+            JobEvent::VoicesWanted { reply_tx } => crate::voices::ask_for_voices(self, &reply_tx),
+            JobEvent::Voices(event) => self.voices_event(event),
+            JobEvent::SoundMade { path, seconds, credit, transcript, about, reply_tx } => {
+                crate::toolhost::sound_made(self, &path, seconds, credit, transcript, about, &reply_tx);
             }
             JobEvent::GraphicMade { path, size, shown, about, reply_tx } => toolhost::graphic_made(self, &path, size, shown, about, &reply_tx),
             JobEvent::SoundLevelled { result, speech, reply_tx } => toolhost::sound_levelled(self, result, speech, reply_tx),
@@ -1875,6 +1879,7 @@ fn humanize_tool_name(name: &str) -> String {
         "view_frame" => "Reviewed frame".into(),
         "ask_user" => "Asked you".into(),
         "make_sound" => "Made a sound".into(),
+        "make_voice" => "Made a voice".into(),
         "search_sounds" => "Searched for free sounds".into(),
         "download_sound" => "Downloaded a sound".into(),
         "make_graphic" => "Drew a graphic".into(),

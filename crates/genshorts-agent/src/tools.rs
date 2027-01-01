@@ -15,6 +15,7 @@
 //! | `view_reference` | `reference` | the user's style reference as images plus their note |
 //! | `transcribe` | `asset`, `language?` | runs speech recognition, then replies like `get_transcript` |
 //! | `make_sound` | `kind`, `name`, `seconds?` | a new audio asset: music in a mood, or a sound effect |
+//! | `make_voice` | `text`, `voice`, `captions?`, `name?` | speech as a new audio asset with its transcript, or a question to the person about downloading voices |
 //! | `search_sounds` | `query`, `kind`, `max_seconds?` | free music and effects on the internet, with ids |
 //! | `download_sound` | `id` | downloads a search result as a new audio asset |
 //! | `make_graphic` | `name`, `svg`, `size?` | draws an SVG as a new picture asset, and shows it |
@@ -108,7 +109,7 @@ Text is best facing the viewer or turned less than 35 degrees. Metal in gold is 
 
 Cartoon scenes: "style":"cartoon" at the top gives everything flat shading and dark outlines ("line": how thick, 1 is usual). "sky":"#8FD3FF" or ["#top","#bottom"] and "ground":"#7DBB5F" fill the whole picture, for a scene of its own: then use the canvas's size and place it on the main video track. Indoors, build the room: a big thin box behind for the wall, "ground" for the floor, boxes for a counter and shelves.
 * person: {"shape":"person","size":6 tall,"at":[x,ground,z] where the feet stand,"turn":[0,60,0] to face right,"person":{"build":"toy|tall","skin":"#E8B48C","hair":"short|long|bun|spiky|curly|none","hair_color":..,"hat":"none|cap|top_hat|helmet|beanie","hat_color":..,"top":..,"sleeves":"long|short","bottom":..,"skirt":false,"shoes":..,"glasses":false,"beard":false,"eyes":"big|dots"},"acts":[{"do":"walk","start":0,"seconds":1.5},{"do":"talk","start":2,"seconds":3},{"do":"surprised","start":2.5}],"holds":{a thing, about 1 large, in the hand on the picture's right}}
-  acts: walk, run, jump, wave, point_left, point_right, point_up, cheer, clap, think, shrug, nod, shake (head), sit, dance, cry, hold, eat (what it holds), fly (flat in the air, best with "turn":[0,60,0] and "at" high up), look_left, look_right, look_up, look_down, talk (the mouth moves: one for each stretch of speech, timed from get_transcript). Feelings stay until the next: calm, happy, sad, angry, surprised, scared, tired. Several can go on at once. Walking stays in place: move the person along with "moves" at the same time.
+  acts: walk, run, jump, wave, point_left, point_right, point_up, cheer, clap, think, shrug, nod, shake (head), sit, dance, cry, hold, eat (what it holds), fly (flat in the air, best with "turn":[0,60,0] and "at" high up), look_left, look_right, look_up, look_down, talk (the mouth moves. To move it with a voice, name the sound: {"do":"talk","start":0.5,"voice":"a_3","voice_from":2.1,"seconds":3}, where start is when that voice is heard after this clip begins, voice_from the second of the sound heard then, and seconds how long they speak. Only the one who is speaking talks). Feelings stay until the next: calm, happy, sad, angry, surprised, scared, tired. Several can go on at once. Walking stays in place: move the person along with "moves" at the same time.
 * prop: {"shape":"prop","prop":"tree|pine|bush|cloud|house|building|car|table","size":how tall,"color"?,"at":[x,ground,z]}
 Put all feet and props at the same height, such as y -4.2, people near z 0, houses at z -8 and further back, clouds high at z -20. Tell a story in several short scenes, 2 to 4 seconds each, as separate clips that keep the same people (same "person"), and change the camera: a wide one, then close ("camera":{"zoom":2,"look":[0,0,0]} looks at the face of somebody 6 tall at y -4.2). Let the camera drift a little in every scene.
 
@@ -126,7 +127,7 @@ Any mark's "text" is written by it. Few words at a time; time each to the senten
 Example: {"size":[1080,1920],"views":[{"place":"world"},{"place":"India","start":0.6,"seconds":2},{"place":["Mumbai","Goa"],"start":4,"seconds":1.6}],"marks":[{"mark":"country","place":"India","start":2.2,"until":4.2},{"mark":"label","place":"India","text":"INDIA","start":2.4,"until":4},{"mark":"pin","place":"Mumbai","text":"Mumbai","start":5.4},{"mark":"route","places":["Mumbai",[15.49,73.83]],"ride":"plane","start":5.8,"seconds":1.8},{"mark":"pin","place":[15.49,73.83],"text":"Goa","start":7.5}]}"##;
 
 /// Every tool's name.
-pub const TOOLS: [&str; 22] = [
+pub const TOOLS: [&str; 23] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -140,6 +141,7 @@ pub const TOOLS: [&str; 22] = [
     "view_reference",
     "transcribe",
     "make_sound",
+    "make_voice",
     "search_sounds",
     "download_sound",
     "make_graphic",
@@ -431,6 +433,21 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "make_voice",
+            "description": "Speaks words you write, as a voiceover or as what somebody in a cartoon says, and adds the speech to the library. Returns the asset id, its length, and when each sentence is said. Its words are in the transcript already: captions follow them, so don't `transcribe` it. It isn't on the timeline until you `add_clip` it to an audio track. Make the voice first and time the pictures to it. Speech is about 14 letters a second. Plain reading only: it can't whisper, shout, cry or sing, so put feeling in the words and marks. If the reply says that voices aren't here yet, end your turn. When the reply has a `credit`, tell the person to put that line in their post's description. Only for voices of its own: it can't sound like a real person.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "What is said, at most 4000 letters, in the voice's language and in that language's own letters. For Hindi and Hinglish that is Devanagari for every word, English ones too (वीडियो, रील, ऐप), or they are mispronounced. Write it the way people talk, in short sentences with full stops." },
+                    "voice": { "type": "string", "enum": ["hi", "hi-m", "en-us-f", "en-us-f2", "en-us-m", "en-us-m2", "en-gb-f", "en-gb-m", "en-gb-m2", "en-gb-m3", "en-au-m", "en-intl-f", "en-intl-m", "es", "es-m", "fr", "de", "it", "pt", "ru", "ru-f", "ar", "zh", "ko", "ko-f", "cs", "uk", "fa"], "description": "hi (Hindi, woman), hi-m (Hindi, man), en-us-f (American English, woman), en-us-f2 (American English, another woman), en-us-m (American English, man), en-us-m2 (American English, another man), en-gb-f (British English, woman), en-gb-m (British English, man), en-gb-m2 (British English, second man), en-gb-m3 (British English, third man), en-au-m (Australian English, man), en-intl-f (international English, woman), en-intl-m (international English, man), es (Spanish, woman), es-m (Spanish, man), fr (French, woman), de (German, man), it (Italian, woman), pt (Portuguese, man), ru (Russian, man), ru-f (Russian, woman), ar (Arabic, woman), zh (Mandarin, woman), ko (Korean, man), ko-f (Korean, woman), cs (Czech, woman), uk (Ukrainian, woman), fa (Persian, woman). Keep the same voice for the same person." },
+                    "captions": { "type": "string", "description": "Only when captions should be in other letters than `text`, such as Hinglish in Latin letters: the same words in the same order, as many as in `text` (\"Doston, aaj 500 log aaye!\")." },
+                    "name": { "type": "string", "description": "A short name for it, such as \"voiceover\" or \"Raju line 1\"." }
+                },
+                "required": ["text", "voice"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "search_sounds",
             "description": "Searches free archives on the internet for real recordings: music, and sound effects such as a crowd, rain, a car horn or a camera. Only gives sounds that anyone may use in a video. Use it when the person asks for a particular song style, instrument or sound that `make_sound` doesn't have. It can't find famous or film songs: say so and ask for the file instead. Searches are limited each day, so choose the words well and don't repeat one.",
             "inputSchema": {
@@ -609,6 +626,7 @@ mod tests {
             "view_reference",
             "transcribe",
             "make_sound",
+            "make_voice",
             "search_sounds",
             "download_sound",
             "make_graphic",

@@ -119,7 +119,7 @@ fn helper(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
             row().gap(8.0).center_y().child(Spinner::new().size(13.0).build(k)).child(text(here).font(SMALL).color(t.text_secondary))
         }
         _ => Button::new("Download yt-dlp")
-            .leading(icon(&icons::UPLOAD, 13.0).color(Color::WHITE).rotate(180.0))
+            .leading(icon(&icons::UPLOAD, 13.0).color(Color::WHITE).rotate(std::f32::consts::PI))
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Regular)
             .on_press(|st: &mut AppState| st.get_youtube_helper())

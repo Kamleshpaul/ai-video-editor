@@ -131,6 +131,7 @@ impl AppState {
         self.conversation = None;
         self.messages.clear();
         self.questions.clear();
+        self.voices.wanted = false;
         self.ai_turn = Default::default();
         if self.keep_settings
             && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
@@ -211,6 +212,7 @@ impl AppState {
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p)).unwrap_or_default();
         (self.messages, self.conversation) = (chat.messages, chat.conversation);
         self.questions = chat.questions.into_iter().map(Question::from).collect();
+        self.voices.wanted = false;
         self.composer = TextEdit::new(&chat.draft);
         self.project_path = path;
         self.after_project_change();

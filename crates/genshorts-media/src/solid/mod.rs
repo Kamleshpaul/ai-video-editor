@@ -1313,6 +1313,13 @@ mod tests {
         // Talking opens the mouth: the picture changes from moment to moment.
         let talk = who(r#","acts":[{"do":"talk","start":0,"seconds":2},{"do":"happy"}]"#);
         assert_ne!(at(&talk, 0.5, None).rgba, at(&talk, 0.62, None).rgba);
+
+        // With a voice the mouth does as it is told: shut for half a second, then open.
+        let dark = |s: &Scene, t: f64| at(s, t, None).rgba.as_chunks::<4>().0.iter().filter(|p| p[0] < 90 && p[1] < 25 && p[2] < 35 && p[3] > 250).count();
+        let told = |mouth: &str| who(&format!(r#","acts":[{{"do":"talk","start":0,"mouth":"{mouth}"}}]"#));
+        let (shut, open) = (told("00000000000000000000"), told("99999999999999999999"));
+        assert!(dark(&open, 0.5) > dark(&shut, 0.5) + 20, "{} {}", dark(&open, 0.5), dark(&shut, 0.5));
+        assert_eq!(dark(&told("00000000009999999999"), 0.25), dark(&shut, 0.25));
     }
 
     #[test]

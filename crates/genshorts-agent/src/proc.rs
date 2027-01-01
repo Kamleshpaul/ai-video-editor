@@ -82,6 +82,19 @@ impl ManagedProcess {
         redact_secrets(&String::from_utf8_lossy(&raw))
     }
 
+    /// The same once something has failed. Why comes through another pipe than the failure, and may
+    /// be a moment behind it.
+    pub(crate) fn last_words(&self) -> String {
+        let deadline = Instant::now() + Duration::from_millis(150);
+        loop {
+            let said = self.stderr_tail();
+            if !said.is_empty() || Instant::now() >= deadline {
+                return said;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub(crate) fn clear_stderr_tail(&self) {
         self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }

@@ -15,6 +15,7 @@ pub mod questions;
 pub mod start;
 pub mod timeline;
 pub mod titlebar;
+pub mod voices;
 pub mod welcome;
 
 use crate::glyphs;
