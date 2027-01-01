@@ -227,7 +227,11 @@ pub fn rounded(w: f32, h: f32, r: f32) -> Loop {
 /// Turns a line of `(distance from the middle, height)` round the upright axis. Corners sharper
 /// than about 35 degrees stay sharp.
 pub fn turned(line: &[[f32; 2]]) -> Mesh {
-    const AROUND: usize = 72;
+    turned_in(line, 72)
+}
+
+/// The same in `around` steps.
+pub fn turned_in(line: &[[f32; 2]], around: usize) -> Mesh {
     let mut mesh = Mesh::default();
     let facing: Vec<[f32; 2]> = line
         .windows(2)
@@ -246,8 +250,8 @@ pub fn turned(line: &[[f32; 2]]) -> Mesh {
     };
     for e in 0..facing.len() {
         let (na, nb) = (shade(e, e), shade(e, e + 1));
-        for i in 0..AROUND {
-            let angle = |i: usize| (i as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
+        for i in 0..around {
+            let angle = |i: usize| (i as f32 / around as f32 * std::f32::consts::TAU).sin_cos();
             let corner = |p: [f32; 2], n: [f32; 2], (s, c): (f32, f32)| Vertex { at: [p[0] * s, p[1], p[0] * c], normal: [n[0] * s, n[1], n[0] * c], uv: [0.0; 2] };
             let (a, b) = (angle(i), angle(i + 1));
             mesh.quad([corner(line[e], na, a), corner(line[e], na, b), corner(line[e + 1], nb, b), corner(line[e + 1], nb, a)]);

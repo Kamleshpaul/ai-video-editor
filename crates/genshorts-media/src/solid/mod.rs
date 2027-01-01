@@ -6,12 +6,13 @@
 //! towards the viewer.
 mod light;
 mod math;
+mod person;
 mod shape;
 
 use crate::graphic::{MOST_TEXT, options_with};
 use crate::moving::{Drawing, Moment, counting};
 use crate::{MediaError, Result, ThumbImage};
-use light::{Finish, Piece, Skin, View, linear};
+use light::{Behind, Finish, Piece, Skin, View, linear};
 use math::*;
 use resvg::usvg;
 use serde::Deserialize;
@@ -38,7 +39,29 @@ struct Written {
     /// Soft shadows on the ground below everything.
     #[serde(default)]
     floor: bool,
+    #[serde(default)]
+    style: Style,
+    /// How thick the lines of a cartoon are; 1 is usual.
+    line: Option<f32>,
+    /// One colour, or from the top to the bottom.
+    sky: Option<Colours>,
+    ground: Option<String>,
     things: Vec<Thing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Style {
+    #[default]
+    Studio,
+    Cartoon,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Colours {
+    One(String),
+    Two([String; 2]),
 }
 
 fn square() -> [f32; 2] {
@@ -91,6 +114,10 @@ enum Shape {
     Card,
     Phone,
     Group,
+    /// Somebody: `at` is the ground between their feet.
+    Person,
+    /// Something ready-made, named by `prop`; `at` is the ground below it.
+    Prop,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -127,6 +154,13 @@ struct Thing {
     moves: Vec<Move>,
     #[serde(default)]
     things: Vec<Thing>,
+    /// How a person looks, and what they do and feel when.
+    person: Option<person::Look>,
+    #[serde(default)]
+    acts: Vec<person::Doing>,
+    /// What they have in the hand on the right of the picture.
+    holds: Option<Box<Thing>>,
+    prop: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +267,8 @@ struct Built {
     things: Vec<Built>,
     /// Text that counts, and how to write it.
     counts: Option<(String, Lettering)>,
+    /// Somebody, and what they hold.
+    person: Option<(Box<person::Person>, Option<Box<Built>>)>,
 }
 
 #[derive(Clone)]
@@ -277,6 +313,9 @@ pub(crate) struct Scene {
     camera: Camera,
     camera_again: Option<Timed<Again>>,
     floor: Option<f32>,
+    behind: Option<Behind>,
+    /// In parts of the picture's shorter side.
+    line: f32,
     things: Vec<Built>,
     pub settled: f64,
     pub moves: bool,
@@ -340,13 +379,23 @@ impl Scene {
         }
         let mut count = 0;
         let wide = 10.0 * w.size[0] / w.size[0].min(w.size[1]);
-        let things = w.things.iter().map(|t| build(t, &Place { folder, fonts, wide }, &mut count, 0)).collect::<Result<Vec<_>>>()?;
+        let things = w.things.iter().map(|t| build(t, &Place { folder, fonts, wide, cartoon: w.style == Style::Cartoon }, &mut count, 0)).collect::<Result<Vec<_>>>()?;
         if things.is_empty() {
             return fail("The scene has no things in it.");
         }
         checked("camera", &[w.camera.turn[0], w.camera.turn[1], w.camera.look[0], w.camera.look[1], w.camera.look[2]], 3600.0)?;
         if let Some(z) = w.camera.zoom {
             zoom(z)?;
+        }
+        let ground = w.ground.as_deref().map(colour).transpose()?;
+        let sky = match &w.sky {
+            None => ground.map(|_| [[0.35, 0.62, 0.95], [0.80, 0.91, 1.0]]),
+            Some(Colours::One(c)) => Some([colour(c)?; 2]),
+            Some(Colours::Two([a, b])) => Some([colour(a)?, colour(b)?]),
+        };
+        let line = w.line.unwrap_or(if w.style == Style::Cartoon { 1.0 } else { 0.0 });
+        if !(0.0..=5.0).contains(&line) {
+            return fail("line must be between 0 and 5; 1 is usual.");
         }
         check_moves(&w.camera.moves, true)?;
         let camera_again = timed("camera loop", &w.camera.again, &AGAIN, true, 6.0)?;
@@ -358,6 +407,8 @@ impl Scene {
             camera: w.camera,
             camera_again,
             floor: None,
+            behind: sky.map(|sky| Behind { sky, ground }),
+            line: line * 0.0032,
             things,
             settled: f64::from(settled),
             moves,
@@ -368,7 +419,7 @@ impl Scene {
         if faces > MOST_FACES {
             return fail("The scene is too detailed to play. Use fewer or simpler shapes.");
         }
-        if w.floor {
+        if w.floor || ground.is_some() {
             let low = parts.iter().flat_map(|(m, pose, ..)| m.corners.iter().map(|c| pose.point(c.at)[1])).fold(f32::MAX, f32::min);
             scene.floor = Some(low - 0.02).filter(|l| l.is_finite());
         }
@@ -394,6 +445,10 @@ impl Scene {
         zoom.to_bits().hash(&mut hash);
         for b in &self.things {
             b.each_count(moment, &mut |text, _| text.hash(&mut hash));
+        }
+        // Somebody's face is never quite still.
+        if self.things.iter().any(Built::anybody) {
+            moment.at.to_bits().hash(&mut hash);
         }
         hash.finish()
     }
@@ -460,6 +515,16 @@ impl Scene {
                 out.push((p.mesh.clone(), pose, p.colour, p.finish, p.print.clone()));
             }
         }
+        if let Some((person, holds)) = &b.person
+            && let Some(come) = b.coming(t, moment.left.map(|l| l as f32), 0.0)
+            && let pose = whole.of(&come)
+            && !pose.is_nothing()
+        {
+            let hand = person.put(t, pose, out);
+            if let Some(held) = holds {
+                self.put(held, moment, hand, out);
+            }
+        }
         for (i, inner) in b.things.iter().enumerate() {
             // A group's things come in one after another too.
             if let Some(come) = b.coming(t, moment.left.map(|l| l as f32), i as f32 * b.each) {
@@ -522,7 +587,7 @@ impl Scene {
                 }),
             })
             .collect();
-        Ok(light::draw(&View { width: w, height: h, eye, near, floor: self.floor }, &pieces))
+        Ok(light::draw(&View { width: w, height: h, eye, near, floor: self.floor, behind: self.behind, line: self.line * w.min(h) as f32 }, &pieces))
     }
 }
 
@@ -614,10 +679,11 @@ struct Place<'a> {
     fonts: &'a [PathBuf],
     /// How many units go across the picture.
     wide: f32,
+    cartoon: bool,
 }
 
 fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Built> {
-    let Place { folder, fonts, wide } = *place;
+    let Place { folder, fonts, wide, cartoon } = *place;
     *count += 1;
     let id = *count;
     if *count > MOST_THINGS || deep > 8 {
@@ -631,11 +697,15 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
     let leave = timed("out", &t.out, &WAYS, true, 0.4)?;
     let again = timed("loop", &t.again, &AGAIN, true, 4.0)?;
     let pose = Rest { at: t.at, turn: t.turn, scale: t.scale.as_ref().map_or(Ok([1.0; 3]), |s| three("scale", s))? };
-    let finish = t.finish.unwrap_or_default();
+    let finish = t.finish.unwrap_or(if cartoon { Finish::Toon } else { Finish::default() });
     let given = t.color.as_deref().map(colour).transpose()?;
     let front = given.unwrap_or([0.9, 0.9, 0.92]);
     let darker = |c: [f32; 3], k: f32| c.map(|v| v * k);
     let side = t.side_color.as_deref().map(colour).transpose()?.unwrap_or(if finish == Finish::Flat { darker(front, 0.45) } else { front });
+    if t.shape != Shape::Person && (t.person.is_some() || t.holds.is_some() || !t.acts.is_empty()) {
+        return fail("person, acts and holds are for \"shape\": \"person\".");
+    }
+    let (mut somebody, mut ready) = (None, Vec::new());
     if t.shape != Shape::Group && !t.things.is_empty() {
         return fail("Only a group has things in it.");
     }
@@ -647,6 +717,16 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
     let (mut parts, mut middles, mut counts) = (Vec::new(), Vec::new(), None);
     match t.shape {
         Shape::Group => {}
+        Shape::Person => {
+            let [tall] = sizes(t.shape, &t.size, [6.0])?;
+            let person = person::Person::new(&t.person.clone().unwrap_or_default(), &t.acts, tall, finish, id)?;
+            let holds = t.holds.as_deref().map(|h| build(h, place, count, deep + 1)).transpose()?;
+            somebody = Some((Box::new(person), holds.map(Box::new)));
+        }
+        Shape::Prop => {
+            let [tall] = sizes(t.shape, &t.size, [4.0])?;
+            ready = person::prop(t.prop.as_deref().unwrap_or(""), tall, t.color.as_deref())?;
+        }
         Shape::Text => {
             let Some(text) = t.text.as_deref().map(str::trim).filter(|x| !x.is_empty()) else { return fail("A text needs its \"text\".") };
             let [size] = sizes(t.shape, &t.size, [2.0])?;
@@ -720,7 +800,7 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
             let [w, h] = sizes(t.shape, &t.size, [6.0, 4.0])?;
             let d = t.depth.unwrap_or(0.14);
             let (face, sides) = shape::push_out(&[shape::rounded(w, h, t.round.unwrap_or(w.min(h) * 0.07))], d, d * 0.3);
-            parts.push(one(covering(face, &print, w / h), front, if print.is_some() { screen(finish) } else { finish }, print));
+            parts.push(one(covering(face, &print, w / h), front, if print.is_some() { screen(finish, cartoon) } else { finish }, print));
             parts.push(one(sides, side, finish, None));
         }
         Shape::Phone => {
@@ -757,15 +837,15 @@ fn build(t: &Thing, place: &Place, count: &mut usize, deep: usize) -> Result<Bui
         }
     }
     let foot = parts.iter().map(|p| p.mesh.bounds().0[1]).fold(f32::MAX, f32::min);
-    let things = t.things.iter().map(|t| build(t, place, count, deep + 1)).collect::<Result<Vec<_>>>()?;
+    let things = t.things.iter().chain(&ready).map(|t| build(t, place, count, deep + 1)).collect::<Result<Vec<_>>>()?;
     // A number counts as one: its letters can't come one by one.
     let each = if counts.is_some() { 0.0 } else { t.each.max(0.0) };
-    Ok(Built { id, parts, middles, foot: if foot == f32::MAX { 0.0 } else { foot }, enter, leave, again, each, pose, moves: t.moves.clone(), things, counts })
+    Ok(Built { id, parts, middles, foot: if foot == f32::MAX { 0.0 } else { foot }, enter, leave, again, each, pose, moves: t.moves.clone(), things, counts, person: somebody })
 }
 
 /// A picture is shown in its own colours unless the card is meant to shine.
-fn screen(finish: Finish) -> Finish {
-    if finish == Finish::Soft { Finish::Flat } else { finish }
+fn screen(finish: Finish, cartoon: bool) -> Finish {
+    if finish == Finish::Soft || cartoon { Finish::Flat } else { finish }
 }
 
 fn print(t: &Thing, folder: &Path, fonts: &[PathBuf]) -> Result<Option<Arc<Print>>> {
@@ -912,8 +992,12 @@ impl Built {
         self.parts.iter().any(|p| p.print.as_deref().is_some_and(is)) || self.things.iter().any(|t| t.any_print(is))
     }
 
+    fn anybody(&self) -> bool {
+        self.person.is_some() || self.things.iter().any(Self::anybody)
+    }
+
     fn moves(&self) -> bool {
-        self.enter.is_some() || self.leave.is_some() || self.again.is_some() || !self.moves.is_empty() || self.any_print(&|p| matches!(p, Print::Moving(_))) || self.things.iter().any(Self::moves)
+        self.anybody() || self.enter.is_some() || self.leave.is_some() || self.again.is_some() || !self.moves.is_empty() || self.any_print(&|p| matches!(p, Print::Moving(_))) || self.things.iter().any(Self::moves)
     }
 
     /// Seconds until everything is where it stays.
@@ -925,6 +1009,7 @@ impl Built {
             Some(Print::Moving(live)) => Some(live.drawing.settled as f32),
             _ => None,
         });
+        let go = self.person.as_ref().map_or(go, |(p, _)| go.max(p.settled()));
         printed.chain(self.things.iter().map(Self::settled)).fold(go, f32::max)
     }
 
@@ -1184,6 +1269,70 @@ mod tests {
         ] {
             let why = scene(things).err().map(|e| e.to_string()).unwrap_or_default();
             assert!(why.contains(says), "{things}: {why}");
+        }
+    }
+
+    fn cartoon(things: &str, more: &str) -> Result<Scene> {
+        Scene::read(&format!(r##"{{"size":[200,200],"style":"cartoon"{more},"things":[{things}]}}"##), &std::env::temp_dir(), &[])
+    }
+
+    #[test]
+    fn a_cartoon_has_two_shades_a_dark_line_and_a_background() {
+        let ball = r##"{"shape":"ball","size":6,"color":"#FF0000"}"##;
+        let img = at(&cartoon(ball, r#","line":4"#).unwrap(), 0.0, None);
+        let row: Vec<[u8; 4]> = (0..200).map(|x| pixel(&img, x, 100)).collect();
+        let first = row.iter().position(|p| p[3] > 250).unwrap();
+        assert!(row[first][0] < 60, "a line first: {:?}", row[first]);
+        let reds: std::collections::BTreeSet<u8> = row.iter().filter(|p| p[3] == 255).map(|p| p[0]).collect();
+        let bright = row.iter().filter(|p| p[0] == 255).count();
+        assert!(bright > 50 && reds.len() < 14, "{bright} {reds:?}");
+        assert_eq!(pixel(&img, 2, 2)[3], 0);
+        let img = at(&cartoon(ball, r##","sky":["#0000FF","#00FFFF"],"ground":"#00FF00""##).unwrap(), 0.0, None);
+        assert!(img.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert!(pixel(&img, 5, 2)[2] > 240 && pixel(&img, 5, 197)[1] > 200 && pixel(&img, 5, 197)[2] < 80);
+    }
+
+    #[test]
+    fn people_stand_on_the_ground_do_as_they_are_told_and_hold_things() {
+        let who = |rest: &str| cartoon(&format!(r#"{{"shape":"person","size":8,"at":[0,-4,0]{rest}}}"#), "").unwrap();
+        let feet = |s: &Scene, t: f64| s.parts(Moment { at: t, left: None }).iter().flat_map(|(m, p, ..)| m.corners.iter().map(|c| p.point(c.at)[1])).fold(f32::MAX, f32::min);
+        for act in ["walk", "run", "sit", "dance", "wave", "eat"] {
+            let s = who(&format!(r#","acts":[{{"do":"{act}"}}]"#));
+            for t in [0.3, 0.7, 1.1] {
+                let low = feet(&s, t);
+                assert!((-4.35..-3.6).contains(&low), "{act} at {t}: {low}");
+            }
+        }
+        let jump = who(r#","acts":[{"do":"jump"}]"#);
+        assert!((1..30).map(|i| feet(&jump, f64::from(i) * 0.05)).fold(f32::MIN, f32::max) > -3.0);
+        // A wave is up beside the head, and what is held goes along.
+        let high = |s: &Scene| s.parts(Moment { at: 1.0, left: None }).iter().filter(|p| p.2 == [0.0, 0.0, 1.0]).map(|p| p.1.at[1]).fold(f32::MIN, f32::max);
+        let holds = r##","holds":{"shape":"box","size":[1,1,1],"color":"#0000FF"}"##;
+        assert!(high(&who(&format!(r#"{holds},"acts":[{{"do":"wave"}}]"#))) > high(&who(holds)) + 2.0);
+        assert!(who("").moves);
+        // Talking opens the mouth: the picture changes from moment to moment.
+        let talk = who(r#","acts":[{"do":"talk","start":0,"seconds":2},{"do":"happy"}]"#);
+        assert_ne!(at(&talk, 0.5, None).rgba, at(&talk, 0.62, None).rgba);
+    }
+
+    #[test]
+    fn every_prop_look_and_act_can_be_drawn_and_mistakes_are_explained() {
+        for prop in ["tree", "pine", "bush", "cloud", "house", "building", "car", "table"] {
+            assert!(solid(&at(&cartoon(&format!(r#"{{"shape":"prop","prop":"{prop}","at":[0,-2,0]}}"#), "").unwrap(), 0.0, None)) > 500, "{prop}");
+        }
+        for (i, hair) in ["short", "long", "bun", "spiky", "curly", "none"].iter().enumerate() {
+            let hat = ["none", "cap", "top_hat", "helmet", "beanie", "none"][i];
+            let look = format!(r#"{{"shape":"person","at":[0,-3,0],"person":{{"hair":"{hair}","hat":"{hat}","beard":{},"glasses":true,"build":"tall","skirt":true,"eyes":"dots"}}}}"#, i % 2 == 0);
+            assert!(solid(&at(&cartoon(&look, "").unwrap(), 0.0, None)) > 500);
+        }
+        for (bad, why) in [
+            (r#"{"shape":"person","acts":[{"do":"teleport"}]}"#, "walk"),
+            (r#"{"shape":"prop","prop":"castle"}"#, "house"),
+            (r#"{"shape":"ball","acts":[{"do":"walk"}]}"#, "person"),
+            (r#"{"shape":"person","person":{"wings":true}}"#, "wings"),
+        ] {
+            let said = cartoon(bad, "").err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(said.contains(why), "{bad}: {said}");
         }
     }
 }

@@ -2068,6 +2068,16 @@ fn an_agent_can_draw_and_level_the_sound() {
     let missing = json!({ "name": "x", "scene": { "things": [{ "shape": "card", "picture": "nope" }] } });
     assert!(use_tool(&mut s, "make_3d", missing).is_error);
 
+    // A drawn map needs no internet.
+    let map = json!({ "style": "dark", "size": [540, 960], "views": [{ "place": "India" }, { "place": "Goa" }] });
+    assert!(use_tool(&mut s, "make_map", json!({ "name": "x", "map": map })).is_error, "Goa isn't one of the large cities");
+    let map = json!({ "style": "dark", "size": [540, 960], "views": [{ "place": "India" }, { "place": "Pune", "start": 0.5, "seconds": 1 }] });
+    let reply = use_tool(&mut s, "make_map", json!({ "name": "to Pune", "map": map }));
+    assert_eq!((said(&reply)["all_in_place_after_seconds"].as_f64(), reply.content.len()), (Some(1.5), 4), "{:?}", said(&reply));
+    let id = said(&reply)["asset"].as_str().unwrap().to_string();
+    let asset = s.history.project().asset(&id).unwrap();
+    assert!(asset.path.ends_with("to Pune.geomap") && asset.credit.is_none());
+
     assert!(use_tool(&mut s, "level_sound", json!({})).is_error, "nothing to level yet");
     let song = said(&use_tool(&mut s, "make_sound", json!({ "kind": "music", "name": "calm", "seconds": 10 })))["asset"].as_str().unwrap().to_string();
     let track = s.history.project().tracks.iter().find(|t| t.kind == genshorts_core::TrackKind::Audio).unwrap().id.clone();

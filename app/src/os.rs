@@ -17,6 +17,16 @@ pub fn shortcut(key: impl std::fmt::Display) -> String {
     format!("{COMMAND}{key}")
 }
 
+/// *Blocking.* Whether this computer's clock is India's, which is how a map knows whose borders
+/// are wanted without asking where anyone is.
+pub fn in_india() -> bool {
+    if cfg!(windows) {
+        let zone = command("tzutil").arg("/g").stdin(Stdio::null()).output();
+        return zone.is_ok_and(|z| String::from_utf8_lossy(&z.stdout).trim() == "India Standard Time");
+    }
+    std::fs::read_link("/etc/localtime").is_ok_and(|z| z.ends_with("Asia/Kolkata") || z.ends_with("Asia/Calcutta"))
+}
+
 pub fn home() -> Option<PathBuf> {
     std::env::home_dir().filter(|h| !h.as_os_str().is_empty())
 }

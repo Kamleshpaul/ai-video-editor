@@ -412,7 +412,7 @@ pub struct Sorted {
     pub unreadable: Vec<PathBuf>,
 }
 
-const PICTURES: [&str; 15] = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp", "svg", "scene3d"];
+const PICTURES: [&str; 16] = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "tif", "tiff", "bmp", "svg", "scene3d", "geomap"];
 const SOUNDS: [&str; 7] = ["mp3", "m4a", "wav", "aiff", "aif", "flac", "aac"];
 
 /// The endings a file dialog lets through.

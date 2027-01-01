@@ -18,6 +18,8 @@ pub enum Finish {
     Metal,
     /// Its own light: the colour exactly as given, without shade.
     Flat,
+    /// As in a cartoon: one colour in the light and one out of it, with nothing in between.
+    Toon,
 }
 
 /// A picture on a surface, in ever smaller sizes. Kept the way files are, darkened where it is
@@ -95,6 +97,7 @@ impl Skin {
 }
 
 /// Something to draw.
+#[derive(Clone, Copy)]
 pub struct Piece<'a> {
     pub mesh: &'a Mesh,
     pub pose: Pose,
@@ -113,7 +116,21 @@ pub struct View {
     pub near: f32,
     /// How high the floor is that shadows fall on.
     pub floor: Option<f32>,
+    /// What is behind everything; see-through when there is none.
+    pub behind: Option<Behind>,
+    /// A dark line round everything that isn't `Flat`, this many pixels wide.
+    pub line: f32,
 }
+
+/// A sky from top to bottom, and the ground where there is a floor.
+#[derive(Clone, Copy, Debug)]
+pub struct Behind {
+    pub sky: [[f32; 3]; 2],
+    pub ground: Option<[f32; 3]>,
+}
+
+/// The colour of the lines, as light.
+const INK: [f32; 3] = [0.008, 0.006, 0.011];
 
 pub fn linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -377,6 +394,24 @@ impl Shade {
         }
         seen as f32 / LOOKS as f32
     }
+
+    /// The same for a cartoon, whose shadows have clean edges: 0, 1, or on the edge.
+    fn hard(&self, p: V3) -> f32 {
+        let at = self.place(p);
+        let free = at[2] + 0.05 + SOFT * 1.25;
+        let side = self.side as u32;
+        let free = |[dx, dy]: [f32; 2]| {
+            let (x, y) = ((at[0] + dx).floor() as i32 as u32, (at[1] + dy).floor() as i32 as u32);
+            x >= side || y >= side || self.nearest[(y * side + x) as usize] <= free
+        };
+        let looks = &self.looks[0];
+        // Far from an edge the outermost ones agree.
+        let first = free(looks[LOOKS - 1]);
+        if looks[LOOKS - 5..LOOKS - 1].iter().all(|l| free(*l) == first) {
+            return f32::from(u8::from(first));
+        }
+        step(looks.iter().filter(|l| free(**l)).count() as f32 / LOOKS as f32, 0.25, 0.75)
+    }
 }
 
 /// Marks how near to the lamp a triangle comes, in the rows of `strip`, which begins at `from`.
@@ -505,7 +540,7 @@ fn shine(finish: Finish) -> (f32, f32) {
         Finish::Soft => (0.45, 0.045),
         Finish::Glossy => (0.06, 0.06),
         Finish::Metal => (0.16, 1.0),
-        Finish::Flat => (1.0, 0.0),
+        Finish::Flat | Finish::Toon => (1.0, 0.0),
     }
 }
 
@@ -523,6 +558,10 @@ fn light(p: &Piece, at: V3, n: V3, to_eye: V3, uv: [f32; 2], per: f32, lit: f32)
     }
     if finish == Finish::Flat {
         return own;
+    }
+    if finish == Finish::Toon {
+        let k = step(dot(n, LAMP), 0.08, 0.14) * lit;
+        return std::array::from_fn(|i| own[i] * (DIM[i] + (1.0 - DIM[i]) * k));
     }
     let (blur, facing) = shine(finish);
     let seen = dot(n, to_eye).max(0.0);
@@ -543,6 +582,14 @@ fn light(p: &Piece, at: V3, n: V3, to_eye: V3, uv: [f32; 2], per: f32, lit: f32)
     let all = around + lamp + fill;
     let gloss = facing + (1.0 - facing) * glance * (1.0 - blur) * 0.6;
     std::array::from_fn(|i| held(own[i] * all * (1.0 - gloss) + mirror * gloss))
+}
+
+/// What is left of a colour in a cartoon's shadow: a little cooler.
+const DIM: [f32; 3] = [0.50, 0.47, 0.60];
+
+fn step(v: f32, from: f32, to: f32) -> f32 {
+    let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Bright light rolls off instead of being cut.
@@ -578,9 +625,39 @@ pub fn draw(view: &View, pieces: &[Piece]) -> ThumbImage {
             }
         }
     }
+    // The lines are the insides of slightly larger copies, which only show beyond the edges.
+    let mut pieces = pieces.to_vec();
+    for i in (0..pieces.len()).filter(|_| view.line > 0.0) {
+        let p = pieces[i];
+        if p.finish == Finish::Flat {
+            continue;
+        }
+        let normals = p.pose.for_normals();
+        let seen: Vec<(Seen, f32)> = p
+            .mesh
+            .corners
+            .iter()
+            .map(|c| {
+                let (at, n) = (p.pose.point(c.at), unit(normals.way(c.normal)));
+                let away = -view.eye.point(at)[2];
+                view.see(add(at, times(n, view.line * away.max(CLOSEST) / view.near)), n, c.uv)
+            })
+            .collect();
+        for f in &p.mesh.faces {
+            let c = f.map(|i| seen[i as usize]);
+            if c.iter().all(|c| c.1 > CLOSEST) && c.iter().map(|(s, _)| dot(s.normal(), unit(sub(eye_at, s.world())))).sum::<f32>() < 0.0 {
+                faces.extend(face(pieces.len() as u32, c.map(|c| c.0), (w, h), None));
+            }
+        }
+        pieces.push(Piece { colour: INK, finish: Finish::Flat, skin: None, ..p });
+    }
+    let pieces = &pieces[..];
     let mut rgba = vec![0_u8; w * h * 4];
     if solid.is_empty() {
-        return ThumbImage { width: w as u32, height: h as u32, rgba };
+        if view.behind.is_none() {
+            return ThumbImage { width: w as u32, height: h as u32, rgba };
+        }
+        solid.push([[0.0; 3]; 3]);
     }
     let lamp = Shade::new(&solid, LAMP, 1024, 0.2);
     let ground = view.floor.map(|y| (y, Ground::new(&solid, y)));
@@ -629,6 +706,9 @@ impl Scene<'_> {
         // How much of each row has anything in it: the rest needn't be looked at.
         let mut used = [(w, 0_usize); 64];
         let used = &mut used[..rows];
+        if self.view.behind.is_some() {
+            used.fill((0, w));
+        }
         let own = |f: &Face| (f.top.max(from as i32) as usize - from, f.bottom.min((from + rows) as i32) as usize - from);
         for &id in touch {
             let f = &self.faces[id as usize];
@@ -724,8 +804,17 @@ impl Scene<'_> {
             }
         }
         let bare = taps.iter().filter(|t| **t == NOTHING).count();
-        if bare > 0 && let Some(dark) = self.shadow(x, y) {
-            sum[3] += dark * bare as f32 / TAPS as f32;
+        if bare > 0 {
+            let share = bare as f32 / TAPS as f32;
+            if let Some(behind) = &self.view.behind {
+                let c = self.behind(behind, x, y);
+                for k in 0..3 {
+                    sum[k] += c[k] * share;
+                }
+                sum[3] += share;
+            } else if let Some(dark) = self.shadow(x, y) {
+                sum[3] += dark * share;
+            }
         }
         if sum[3] <= 0.0 {
             return;
@@ -759,7 +848,8 @@ impl Scene<'_> {
             _ if piece.finish == Finish::Flat || dot(n, LAMP) <= 0.0 => 1.0,
             Some((who, lit)) if who == f.piece => lit,
             _ => {
-                let lit = self.lamp.lit(add(at, times(n, 0.03)), x * 7 + y * 13);
+                let from = add(at, times(n, 0.03));
+                let lit = if piece.finish == Finish::Toon { self.lamp.hard(from) } else { self.lamp.lit(from, x * 7 + y * 13) };
                 *known = Some((f.piece, lit));
                 lit
             }
@@ -767,21 +857,44 @@ impl Scene<'_> {
         light(piece, at, n, to_eye, uv, f.per, lit)
     }
 
-    /// How dark the shadow on the floor is at a pixel.
-    fn shadow(&self, x: usize, y: usize) -> Option<f32> {
-        let (floor, ground) = self.ground?;
-        if !self.shaded.0.contains(&x) || !self.shaded.1.contains(&y) {
-            return None;
+    /// The sky or the ground at a pixel.
+    fn behind(&self, b: &Behind, x: usize, y: usize) -> [f32; 3] {
+        let v = self.view;
+        let mut end = v.height as f32;
+        if b.ground.is_some() && v.eye.y[1].abs() > 1e-3 {
+            // The sky's last colour is where it meets the ground.
+            end = (end * 0.5 - v.eye.y[2] / v.eye.y[1] * v.near).clamp(1.0, end);
         }
+        let down = ((y as f32 + 0.5) / end).min(1.0);
+        let sky: [f32; 3] = std::array::from_fn(|i| b.sky[0][i] + (b.sky[1][i] - b.sky[0][i]) * down);
+        let (Some(ground), Some((p, far))) = (b.ground, self.on_floor(x, y)) else { return sky };
+        let k = self.lamp.hard(add(p, [0.0, 0.03, 0.0])) * (1.0 - self.shadow(x, y).unwrap_or(0.0) * 0.35);
+        // Far away it turns into the sky.
+        let haze = step(far, 70.0, 700.0);
+        std::array::from_fn(|i| {
+            let own = ground[i] * (DIM[i] + (1.0 - DIM[i]) * k);
+            own + (b.sky[1][i] - own) * haze
+        })
+    }
+
+    /// Where on the floor a pixel looks, and how far away that is.
+    fn on_floor(&self, x: usize, y: usize) -> Option<(V3, f32)> {
+        let (floor, _) = self.ground?;
         let v = self.view;
         let way = [(x as f32 + 0.5 - v.width as f32 * 0.5) / v.near, (v.height as f32 * 0.5 - y as f32 - 0.5) / v.near, -1.0];
         let e = &v.eye;
         let way = [dot(e.x, way), dot(e.y, way), dot(e.z, way)];
         let far = (floor - self.eye_at[1]) / way[1];
-        if !(far.is_finite() && far > 0.0) {
+        (far.is_finite() && far > 0.0).then(|| (add(self.eye_at, times(way, far)), far))
+    }
+
+    /// How dark the shadow on the floor is at a pixel.
+    fn shadow(&self, x: usize, y: usize) -> Option<f32> {
+        let (_, ground) = self.ground?;
+        if !self.shaded.0.contains(&x) || !self.shaded.1.contains(&y) {
             return None;
         }
-        let p = add(self.eye_at, times(way, far));
+        let (p, _) = self.on_floor(x, y)?;
         Some((ground.at(p) * 0.62).min(0.6)).filter(|d| *d > 0.002)
     }
 }

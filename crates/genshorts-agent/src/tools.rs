@@ -19,6 +19,7 @@
 //! | `download_sound` | `id` | downloads a search result as a new audio asset |
 //! | `make_graphic` | `name`, `svg`, `size?` | draws an SVG as a new picture asset, and shows it |
 //! | `make_3d` | `name`, `scene` | a new 3D asset, still or moving, and shows it |
+//! | `make_map` | `name`, `map` | a new moving map, and shows it |
 //! | `level_sound` | `voice_lufs?`, `music_below?`, `music_lift?` | sets the volumes: voice to a loudness, music under it |
 //! | `listen` | `asset` | how loud it is over time, and its beats |
 //! | `undo` | – | takes back the agent's last step, never one the person made after it |
@@ -100,15 +101,32 @@ const MAKE_3D_DESCRIPTION: &str = r##"Makes a 3D graphic, still or animated, wit
 scene: {"size":[1080,1080] pixels, use the canvas size to fill it, "floor":true for soft shadows on the ground, "camera":{"turn":[up_down,round],"zoom":1,"look":[x,y,z],"loop":"sway 6","moves":[{"start":1,"seconds":1.5,"turn":[10,-30],"zoom":1.4}]},"things":[...]}
 Units: the shorter side of the picture is 10 units, 0,0,0 is its middle, x right, y up, z towards the viewer. Keep things inside about -4.5 to 4.5.
 
-A thing: {"shape":..., "size":..., "color":"#FFD60A", "side_color"?, "finish":"soft|matte|glossy|metal|flat", "at":[x,y,z], "turn":[nod,turn,roll] degrees, "scale":1, "in":"way start seconds", "out":"way seconds", "loop":"way seconds", "each":0.08, "moves":[{"start":2,"seconds":0.8,"at":[..],"turn":[..],"scale":1.2}]}
+A thing: {"shape":..., "size":..., "color":"#FFD60A", "side_color"?, "finish":"soft|matte|glossy|metal|flat|toon", "at":[x,y,z], "turn":[nod,turn,roll] degrees, "scale":1, "in":"way start seconds", "out":"way seconds", "loop":"way seconds", "each":0.08, "moves":[{"start":2,"seconds":0.8,"at":[..],"turn":[..],"scale":1.2}]}
 Shapes and their size: text ("text", "font", "weight", size = height of a capital, default 2; "depth", "round" = bevel; lines break at \n; too wide is made to fit), svg ("svg": any filled SVG pushed out into a solid: logos, icons, arrows, stars; size = longer side), box [w,h,d], ball across, cylinder [across,h] (a coin is a flat one with "turn":[90,0,0]), cone [across,h], ring [across,thick], card [w,h] and phone height (default 7): these two, and the front of a box, can show "picture": an asset id ("picture_at": seconds for a video) or "svg": a drawing as in make_graphic, animated too, viewBox about 400 x 860 on a phone; group with "things" inside, moving as one.
 in and out: pop, spin, flip, drop (bounces), rise, left, right, fly (from far away), grow (bars, from the foot), count (a text's number counts up; in only). loop: spin, sway, float, tumble, pulse. `each` on a text or group: its letters or things come one after another.
 Text is best facing the viewer or turned less than 35 degrees. Metal in gold is #FFC24B, silver #D8DCE4. A slow sway or float keeps a held shot alive.
 
+Cartoon scenes: "style":"cartoon" at the top gives everything flat shading and dark outlines ("line": how thick, 1 is usual). "sky":"#8FD3FF" or ["#top","#bottom"] and "ground":"#7DBB5F" fill the whole picture, for a scene of its own: then use the canvas's size and place it on the main video track. Indoors, build the room: a big thin box behind for the wall, "ground" for the floor, boxes for a counter and shelves.
+* person: {"shape":"person","size":6 tall,"at":[x,ground,z] where the feet stand,"turn":[0,60,0] to face right,"person":{"build":"toy|tall","skin":"#E8B48C","hair":"short|long|bun|spiky|curly|none","hair_color":..,"hat":"none|cap|top_hat|helmet|beanie","hat_color":..,"top":..,"sleeves":"long|short","bottom":..,"skirt":false,"shoes":..,"glasses":false,"beard":false,"eyes":"big|dots"},"acts":[{"do":"walk","start":0,"seconds":1.5},{"do":"talk","start":2,"seconds":3},{"do":"surprised","start":2.5}],"holds":{a thing, about 1 large, in the hand on the picture's right}}
+  acts: walk, run, jump, wave, point_left, point_right, point_up, cheer, clap, think, shrug, nod, shake (head), sit, dance, cry, hold, eat (what it holds), fly (flat in the air, best with "turn":[0,60,0] and "at" high up), look_left, look_right, look_up, look_down, talk (the mouth moves: one for each stretch of speech, timed from get_transcript). Feelings stay until the next: calm, happy, sad, angry, surprised, scared, tired. Several can go on at once. Walking stays in place: move the person along with "moves" at the same time.
+* prop: {"shape":"prop","prop":"tree|pine|bush|cloud|house|building|car|table","size":how tall,"color"?,"at":[x,ground,z]}
+Put all feet and props at the same height, such as y -4.2, people near z 0, houses at z -8 and further back, clouds high at z -20. Tell a story in several short scenes, 2 to 4 seconds each, as separate clips that keep the same people (same "person"), and change the camera: a wide one, then close ("camera":{"zoom":2,"look":[0,0,0]} looks at the face of somebody 6 tall at y -4.2). Let the camera drift a little in every scene.
+
 Example: {"size":[1080,1080],"floor":true,"camera":{"turn":[8,-14]},"things":[{"shape":"text","text":"10,000","size":2.4,"color":"#FFC24B","finish":"metal","in":"count 0 1.2","loop":"sway 5"},{"shape":"text","text":"happy users","size":0.8,"color":"#FFFFFF","at":[0,-2.4,0],"in":"pop 0.9 0.4","each":0.04}]}"##;
 
+const MAKE_MAP_DESCRIPTION: &str = r##"Makes a moving map, full picture: real satellite pictures or a drawn map, with the camera flying between places while countries light up, routes are drawn and pins drop. For travel, news, history and geography. Returns the asset id and shows it at several moments. Place it with `add_clip` and `fit` "fill" on the main video track, as long as it needs.
+
+map: {"size":[1080,1920] the canvas's size, "style":"satellite|dark|light|paper", "country_lines"?: true or false, "font"?, "views":[...], "marks":[...]}
+A place is a name ("India", "Mumbai", "London, Canada", "world"), [latitude, longitude] for anything else (an island, a village, a river), or a list of these to fit them all in.
+views: where the camera looks. The first is the start; each later one flies there: {"place":"Mumbai","km":800 kilometres across the picture (left out: made to fit),"start":1.5,"seconds":2}. Satellite pictures are sharp down to about 400 km across and soft below 250; no streets. Leave 0.5 to 1 second still after a flight.
+marks: {"mark":..., "place" or "places":[...], "text"?, "color"?, "start":seconds, "seconds"?: how long it takes to come, "until"?: when it goes, "size"?: 1 is usual}
+* country: its land glows; "places" for several at once. * dim: darkens everything but its country. * route: a dashed line drawn from place to place ("solid":true, "curve":0.22, "ride":"plane|ship|car" travels at its tip; give it 1.5 to 3 "seconds"). * pin: drops. * dot. * label: words at a place. * ring: pulses like radar. * cross: a red X.
+Any mark's "text" is written by it. Few words at a time; time each to the sentence it belongs to.
+
+Example: {"size":[1080,1920],"views":[{"place":"world"},{"place":"India","start":0.6,"seconds":2},{"place":["Mumbai","Goa"],"start":4,"seconds":1.6}],"marks":[{"mark":"country","place":"India","start":2.2,"until":4.2},{"mark":"label","place":"India","text":"INDIA","start":2.4,"until":4},{"mark":"pin","place":"Mumbai","text":"Mumbai","start":5.4},{"mark":"route","places":["Mumbai",[15.49,73.83]],"ride":"plane","start":5.8,"seconds":1.8},{"mark":"pin","place":[15.49,73.83],"text":"Goa","start":7.5}]}"##;
+
 /// Every tool's name.
-pub const TOOLS: [&str; 21] = [
+pub const TOOLS: [&str; 22] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -126,6 +144,7 @@ pub const TOOLS: [&str; 21] = [
     "download_sound",
     "make_graphic",
     "make_3d",
+    "make_map",
     "level_sound",
     "listen",
     "ask_user",
@@ -463,6 +482,19 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "make_map",
+            "description": MAKE_MAP_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "A short name, such as \"route to Goa\"." },
+                    "map": { "type": "object", "description": "The map, as described above.", "additionalProperties": true }
+                },
+                "required": ["name", "map"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "level_sound",
             "description": "Measures the voice and the music on the timeline and sets their volumes: the voice to a loudness phones and social apps play well, the music under it, and softer still only while someone speaks. Leaves sound effects alone. Replaces volumes set before. Run it once the cut, the transcript and the music are in place; without a transcript the music just stays low. Exports never clip, whatever the volumes.",
             "inputSchema": {
@@ -581,6 +613,7 @@ mod tests {
             "download_sound",
             "make_graphic",
             "make_3d",
+            "make_map",
             "level_sound",
             "listen",
             "ask_user",

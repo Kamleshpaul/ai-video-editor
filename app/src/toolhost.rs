@@ -7,6 +7,7 @@
 
 use crate::captioning::transcript_reply;
 use crate::jobs::{JobEvent, JobSender, ToolRequest, panic_message};
+use crate::maps;
 use crate::sounds;
 use crate::state::AppState;
 use genshorts_agent::{ToolContent, ToolHost, ToolReply};
@@ -256,6 +257,7 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "download_sound" => tool_download_sound(state, &args, reply_tx),
         "make_graphic" => tool_make_graphic(state, &args, reply_tx),
         "make_3d" => tool_make_3d(state, &args, reply_tx),
+        "make_map" => tool_make_map(state, &args, reply_tx),
         "level_sound" => tool_level_sound(state, &args, reply_tx),
         "listen" => tool_listen(state, &args, reply_tx),
         "ask_user" => {
@@ -505,12 +507,7 @@ fn tool_make_graphic(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>
 
 fn tool_make_3d(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
     let name = file_name(args.get("name").and_then(Value::as_str).unwrap_or(""));
-    // Some agents send it as text.
-    let scene = match args.get("scene") {
-        Some(Value::String(text)) => serde_json::from_str(text).map_err(|e| format!("The scene isn't JSON: {e}")),
-        Some(scene @ Value::Object(_)) => Ok(scene.clone()),
-        _ => Err("make_3d needs a \"scene\".".to_string()),
-    };
+    let scene = written_scene(args, "make_3d", "scene");
     let (mut scene, sender) = match (scene, state.jobs_sender()) {
         (Ok(scene), Some(sender)) => (scene, sender),
         (Err(why), _) => {
@@ -533,6 +530,54 @@ fn tool_make_3d(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
             keep_moving(&folder, &name, "scene3d", text.as_bytes(), &checked)
         }))
         .unwrap_or_else(|e| Err(format!("make_3d failed: {}", panic_message(e))));
+        match made {
+            Err(why) => {
+                let _ = reply_tx.send(ToolReply::error(why));
+            }
+            Ok((path, size, shown, about)) => {
+                sender.send(JobEvent::GraphicMade { path, size, shown, about, reply_tx });
+            }
+        }
+    });
+}
+
+/// What an agent wrote as JSON; some send it as text.
+fn written_scene(args: &Value, tool: &str, key: &str) -> Result<Value, String> {
+    match args.get(key) {
+        Some(Value::String(text)) => serde_json::from_str(text).map_err(|e| format!("The {key} isn't JSON: {e}")),
+        Some(scene @ Value::Object(_)) => Ok(scene.clone()),
+        _ => Err(format!("{tool} needs a \"{key}\".")),
+    }
+}
+
+fn tool_make_map(state: &AppState, args: &Value, reply_tx: Sender<ToolReply>) {
+    let name = file_name(args.get("name").and_then(Value::as_str).unwrap_or(""));
+    let (mut map, sender) = match (written_scene(args, "make_map", "map"), state.jobs_sender()) {
+        (Ok(map), Some(sender)) => (map, sender),
+        (Err(why), _) => {
+            let _ = reply_tx.send(ToolReply::error(why));
+            return;
+        }
+        (_, None) => {
+            let _ = reply_tx.send(ToolReply::error("Background jobs unavailable."));
+            return;
+        }
+    };
+    let fonts = state.history.project().style.font_files.clone();
+    let folder = folder(state, "Graphics");
+    thread::spawn(move || {
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Made, String> {
+            maps::set_borders(&mut map, crate::os::in_india());
+            let pictured = maps::put_pictures(&mut map, &maps::fetch, &|bytes| maps::keep_beside(&folder, &name, bytes))?;
+            let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+            let checked = genshorts_media::drawn::check_map(&text, &folder, &fonts).map_err(|e| e.to_string())?;
+            let mut made = keep_moving(&folder, &name, "geomap", text.as_bytes(), &checked)?;
+            if pictured {
+                made.3["credit"] = json!(maps::CREDIT);
+            }
+            Ok(made)
+        }))
+        .unwrap_or_else(|e| Err(format!("make_map failed: {}", panic_message(e))));
         match made {
             Err(why) => {
                 let _ = reply_tx.send(ToolReply::error(why));
@@ -568,7 +613,7 @@ fn put_pictures(scene: &mut Value, assets: &[Asset], folder: &Path, name: &str) 
                 let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 thing.insert("picture".into(), json!(file));
             }
-            thing.iter_mut().filter(|(key, _)| *key == "things").try_for_each(|(_, v)| put_pictures(v, assets, folder, name))
+            thing.iter_mut().filter(|(key, _)| matches!(key.as_str(), "things" | "holds")).try_for_each(|(_, v)| put_pictures(v, assets, folder, name))
         }
         _ => Ok(()),
     }
@@ -579,7 +624,7 @@ type Made = (std::path::PathBuf, (u32, u32), Vec<Vec<u8>>, Value);
 
 /// Writes something made into `folder`. An older one by that name keeps its file: it may be on
 /// the timeline, or come back with undo.
-fn keep_made(folder: &Path, name: &str, kind: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+pub(crate) fn keep_made(folder: &Path, name: &str, kind: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let mut path = folder.join(format!("{name}.{kind}"));
     for n in 2..1000 {
@@ -614,7 +659,9 @@ fn file_name(name: &str) -> String {
 /// Puts a drawing in the library, or finds it there from before.
 pub fn graphic_made(state: &mut AppState, path: &Path, (width, height): (u32, u32), shown: Vec<Vec<u8>>, mut about: Value, reply_tx: &Sender<ToolReply>) {
     let info = MediaInfo { kind: AssetKind::Image, duration: 0.0, width, height, fps: 0.0, has_audio: false };
-    let _ = reply_tx.send(match in_library(state, path, info.into_asset(path)) {
+    let mut asset = info.into_asset(path);
+    asset.credit = about["credit"].as_str().map(str::to_string);
+    let _ = reply_tx.send(match in_library(state, path, asset) {
         Ok(id) => {
             (about["asset"], about["size"]) = (json!(id), json!([width, height]));
             let pictures = shown.into_iter().map(|data| ToolContent::Image { mime: "image/png", data });

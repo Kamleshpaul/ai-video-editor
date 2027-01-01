@@ -33,6 +33,13 @@ SOFTWARE.
 The logos and names of Claude, Codex, OpenCode, Gemini, Cursor, Copilot and other products belong
 to their owners. They are used only to show which app you are connecting.
 
+## Maps
+
+Country shapes and cities are made with Natural Earth (https://www.naturalearthdata.com), which is in the
+public domain. Satellite pictures are fetched when a map needs them: we acknowledge the use of imagery
+provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data
+and Information System (ESDIS).
+
 ## yt-dlp
 
 Not part of Genshorts. When a person asks for videos from YouTube, the app downloads the program from

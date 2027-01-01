@@ -1879,6 +1879,7 @@ fn humanize_tool_name(name: &str) -> String {
         "download_sound" => "Downloaded a sound".into(),
         "make_graphic" => "Drew a graphic".into(),
         "make_3d" => "Made a 3D graphic".into(),
+        "make_map" => "Made a map".into(),
         "save_style" => "Remembered your style".into(),
         "level_sound" => "Balanced the sound".into(),
         "listen" => "Checked the sound".into(),

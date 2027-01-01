@@ -1,5 +1,6 @@
 //! Pictures that are kept as instructions rather than pixels, and drawn afresh for each frame.
 //! Both engines and everything that reads files go through here.
+use crate::map::{self, Map};
 use crate::moving::{Drawing, Moment};
 use crate::solid::{self, Scene};
 use crate::{MediaError, MediaInfo, Result, ThumbImage};
@@ -12,7 +13,7 @@ use std::time::SystemTime;
 
 /// Whether a file is one of these.
 pub fn is_drawn(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) || is_solid(path)
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["svg", solid::KIND, map::KIND].iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
 /// Whether a file is a 3D scene.
@@ -23,6 +24,7 @@ pub fn is_solid(path: &Path) -> bool {
 enum Kept {
     Flat(Drawing),
     Solid(Scene),
+    Map(Map),
 }
 
 impl Kept {
@@ -30,6 +32,7 @@ impl Kept {
         match self {
             Self::Flat(d) => d.size(),
             Self::Solid(s) => s.size(),
+            Self::Map(m) => m.size(),
         }
     }
 
@@ -37,6 +40,7 @@ impl Kept {
         match self {
             Self::Flat(d) => d.settled,
             Self::Solid(s) => s.settled,
+            Self::Map(m) => m.settled,
         }
     }
 
@@ -44,6 +48,7 @@ impl Kept {
         match self {
             Self::Flat(d) => d.moves,
             Self::Solid(s) => s.moves,
+            Self::Map(m) => m.settled > 0.0,
         }
     }
 
@@ -51,6 +56,7 @@ impl Kept {
         match self {
             Self::Flat(d) => d.draw(moment, side),
             Self::Solid(s) => s.draw(moment, side),
+            Self::Map(m) => m.draw(moment.at, side),
         }
     }
 }
@@ -64,8 +70,12 @@ fn read(path: &Path, fonts: &[PathBuf]) -> Result<Kept> {
         return Err(MediaError::Message(format!("{} is too large for a drawing.", path.display())));
     }
     let text = std::fs::read_to_string(path).map_err(|e| MediaError::Message(format!("{}: {e}", path.display())))?;
+    let folder = path.parent().unwrap_or(Path::new(""));
     if is_solid(path) {
-        return Ok(Kept::Solid(Scene::read(&text, path.parent().unwrap_or(Path::new("")), fonts)?));
+        return Ok(Kept::Solid(Scene::read(&text, folder, fonts)?));
+    }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(map::KIND)) {
+        return Ok(Kept::Map(Map::read(&text, folder, fonts)?));
     }
     Ok(Kept::Flat(Drawing::read(&text, fonts)?))
 }
@@ -146,6 +156,7 @@ pub(crate) fn picture(project: &Project, clip: &Clip, frame: Frame, size: (f64, 
         }
         Kept::Flat(_) => (&asset.path, changed).hash(&mut hash),
         Kept::Solid(s) => (&asset.path, changed, s.looks(moment)).hash(&mut hash),
+        Kept::Map(m) => (&asset.path, changed, m.looks(moment.at)).hash(&mut hash),
     }
     let key = hash.finish();
     let find = |all: &VecDeque<(u64, Arc<ThumbImage>)>| all.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
@@ -212,6 +223,11 @@ pub fn check_drawing(svg: &str, fonts: &[PathBuf]) -> Result<Checked> {
 /// *Blocking.* The same for a 3D scene whose pictures are in `folder`.
 pub fn check_scene(json: &str, folder: &Path, fonts: &[PathBuf]) -> Result<Checked> {
     looked_over(&Kept::Solid(Scene::read(json, folder, fonts)?))
+}
+
+/// *Blocking.* The same for a map whose satellite pictures are in `folder`.
+pub fn check_map(json: &str, folder: &Path, fonts: &[PathBuf]) -> Result<Checked> {
+    looked_over(&Kept::Map(Map::read(json, folder, fonts)?))
 }
 
 fn looked_over(drawing: &Kept) -> Result<Checked> {

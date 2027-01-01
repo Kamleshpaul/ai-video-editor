@@ -11,6 +11,7 @@
 mod common;
 mod cut;
 pub mod drawn;
+pub mod map;
 pub mod graphic;
 mod look;
 pub mod loudness;

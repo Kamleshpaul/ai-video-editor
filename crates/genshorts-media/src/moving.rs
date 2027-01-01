@@ -401,11 +401,11 @@ impl Node {
             let number = |key: &str| self.get(key).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(1.0);
             let shown = if drawn <= 0.0 { 0.0 } else { number("stroke-opacity") };
             let filled = number("fill-opacity") * ((drawn - 0.55) / 0.45).clamp(0.0, 1.0);
+            let long = (self.length * drawn).max(0.001);
             let _ = write!(
                 out,
-                r#" stroke-dasharray="{:.3} {:.3}" stroke-opacity="{shown:.3}" fill-opacity="{filled:.3}""#,
-                (self.length * drawn).max(0.001),
-                self.length * 1.1 + 1.0
+                r#" stroke-dasharray="{}" stroke-opacity="{shown:.3}" fill-opacity="{filled:.3}""#,
+                dashes(self.get("stroke-dasharray").unwrap_or(""), long, self.length * 1.1 + 1.0),
             );
         }
         out.push('>');
@@ -852,6 +852,30 @@ pub fn ways() -> HashMap<&'static str, Vec<&'static str>> {
     HashMap::from([("in", WAYS.iter().map(|w| w.0).collect()), ("loop", LOOPS.iter().map(|w| w.0).collect())])
 }
 
+/// The line's own dashes as far as it is drawn, and then nothing for `rest`.
+fn dashes(own: &str, long: f64, rest: f64) -> String {
+    let own: Vec<f64> = own.split([',', ' ']).filter(|v| !v.is_empty()).map_while(|v| v.trim_end_matches("px").parse().ok()).collect();
+    let round: f64 = own.iter().sum();
+    // Without any, or with too many to tell apart, it is one line.
+    if own.iter().any(|v| !v.is_finite() || *v < 0.0) || round <= 0.0 || long / round > 1000.0 {
+        return format!("{long:.3} {rest:.3}");
+    }
+    let (mut out, mut left) = (String::new(), long);
+    for (i, v) in own.iter().cycle().enumerate() {
+        if i % 2 == 0 && *v >= left {
+            let _ = write!(out, "{left:.3} {rest:.3}");
+            break;
+        }
+        left -= v;
+        if left <= 0.0 {
+            let _ = write!(out, "{rest:.3}");
+            break;
+        }
+        let _ = write!(out, "{v:.3} ");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,5 +954,19 @@ mod tests {
             at(&typed, f64::from(i) / 10.0);
         }
         assert!(solid(&at(&typed, 1.0)) > solid(&at(&typed, 0.3)));
+    }
+
+    #[test]
+    fn a_dashed_line_is_dashed_while_it_is_drawn() {
+        assert_eq!(dashes("10 5", 32.0, 99.0), "10.000 5.000 10.000 5.000 2.000 99.000");
+        assert_eq!(dashes("10,5", 12.0, 99.0), "10.000 99.000");
+        assert_eq!(dashes("", 12.0, 99.0), "12.000 99.000");
+        assert_eq!(dashes("0 0", 12.0, 99.0), "12.000 99.000");
+        // An odd number of them goes round twice before it begins again.
+        assert_eq!(dashes("4", 10.0, 9.0), "4.000 4.000 2.000 9.000");
+        let d = read(r#"<path data-in="draw 0 1" d="M0 50H200" stroke="red" stroke-width="10" stroke-dasharray="20 20"/>"#);
+        let img = at(&d, 0.5);
+        let row: Vec<bool> = (0..img.width).map(|x| img.rgba[((img.height / 2 * img.width + x) * 4 + 3) as usize] > 128).collect();
+        assert!(row.windows(2).filter(|w| w[0] != w[1]).count() >= 4);
     }
 }

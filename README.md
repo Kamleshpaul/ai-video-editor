@@ -152,6 +152,18 @@ To show your app on a 3D phone, drop in a screenshot. To use your logo in 3D, dr
 [guide](https://genshorts.kamleshpaul.com/guide.html#explainer) has full prompts for an explainer, a
 3D number and an app promo.
 
+## Cartoons and maps
+
+Ask for a story and the AI builds it in 3D: people with faces who walk, talk, wave, eat and fly, in places
+made of houses, trees and cars, with flat colours and dark outlines. For example: "Make a 12 second cartoon
+about a boy who finds a magic mango".
+
+Ask for a place or a journey and it makes a moving map: real satellite pictures or a dark, light or paper
+one, countries that light up, routes with a plane, ship or car, pins and labels. For example: "Zoom from the
+world to India, then fly from Mumbai to Delhi". Satellite pictures come from NASA, free and without an
+account; only the area shown is sent, and the credit is in the export window. Where countries disagree
+about a border, a computer set to India's time gets India's own map; you can ask for the other one.
+
 ## Parts of a YouTube video
 
 Press Import. Drop files at the top, or search YouTube (or paste a link) below and choose Video or
