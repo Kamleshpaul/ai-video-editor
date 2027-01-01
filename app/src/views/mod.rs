@@ -97,6 +97,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             my_style::dialogs(s, k, t, &mut overlays);
             import::view(s, k, t, &mut overlays);
         }
+        my_style::import_dialog(s, k, t, &mut overlays);
         if s.screen == Screen::Home {
             home::confirm_delete(s, k, t, &mut overlays);
         }
@@ -151,7 +152,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                             .items_center()
                             .child(rune::icon(&crate::theme::icons::UPLOAD, 24.0).color(t.accent))
                             .child(
-                                text("Drop media, fonts, or a project file")
+                                text("Drop media, fonts, a style, or a project file")
                                     .font(k.ty.ui_medium)
                                     .color(t.text_primary),
                             ),

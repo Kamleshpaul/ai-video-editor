@@ -193,7 +193,7 @@ impl AppState {
         self.file_drop_preview = None;
         self.attachments.clear();
         self.brief = Default::default();
-        (self.my_styles.naming, self.my_styles.deleting) = (None, None);
+        (self.my_styles.naming, self.my_styles.deleting, self.my_styles.importing) = (None, None, None);
         self.comment_draft = None;
         self.active_tool_ids.clear();
         self.last_saved_text = None;

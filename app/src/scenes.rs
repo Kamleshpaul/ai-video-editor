@@ -60,6 +60,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("my-style-start", scene_my_style_start),
     ("my-style-by-hand", scene_my_style_by_hand),
     ("my-style-delete", scene_my_style_delete),
+    ("my-style-import", scene_my_style_import),
     ("import", scene_import),
     ("import-found", scene_import_found),
     ("import-first", scene_import_first),
@@ -516,6 +517,31 @@ fn scene_my_style_by_hand(s: &mut AppState) {
 fn scene_my_style_delete(s: &mut AppState) {
     scene_my_style_start(s);
     s.my_styles.deleting = Some("My style".into());
+}
+
+fn scene_my_style_import(s: &mut AppState) {
+    scene_my_style_start(s);
+    let mut style = s.my_styles.list[0].clone();
+    style.pack.font_files.clear();
+    style.lessons = vec![
+        "Keep the music quieter while someone is speaking.".into(),
+        "No emojis in captions or titles.".into(),
+        "Start with the strongest hook in the first two seconds.".into(),
+        "Use a gentle zoom punch when a key number appears.".into(),
+        "Keep titles near the top so they clear the person's face.".into(),
+        "Prefer plain cuts over flashy transitions.".into(),
+    ];
+    s.my_styles.importing = Some(crate::my_style::PendingImport {
+        style,
+        fonts: vec![crate::my_style::FontToAdd {
+            display_name: "Andale Mono.ttf".into(),
+            families: vec!["Andale Mono".into()],
+            ext: "ttf".into(),
+            hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            bytes: Vec::new(),
+        }],
+        missing_fonts: vec!["Custom Headline".into()],
+    });
 }
 
 fn scene_transcript(s: &mut AppState) {

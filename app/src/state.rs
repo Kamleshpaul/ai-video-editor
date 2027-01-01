@@ -1176,6 +1176,10 @@ impl AppState {
             self.open_project_file(project.clone());
             return;
         }
+        if let Some(style) = paths.iter().find(|p| crate::my_style::is_style_file(p)) {
+            self.begin_import_style(style.clone());
+            return;
+        }
         self.add_files(paths, Zone::Footage);
     }
 
@@ -1762,6 +1766,8 @@ impl AppState {
                 }
             }
             JobEvent::MyStyles(list) => self.my_styles_loaded(list),
+            JobEvent::StyleImported(result) => self.style_import_read(result),
+            JobEvent::StyleAdded { style, missing_fonts } => self.style_added(style, missing_fonts),
             JobEvent::Recent(paths) => self.recent_projects = paths,
             JobEvent::ProjectsListed(cards) => {
                 self.shelf.cards = cards;

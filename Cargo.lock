@@ -541,6 +541,7 @@ name = "genshorts"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "base64",
  "genshorts-agent",
  "genshorts-core",
  "genshorts-media",

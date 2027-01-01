@@ -2865,6 +2865,122 @@ fn the_ai_is_asked_what_it_learned_unless_it_is_busy() {
 }
 
 #[test]
+fn import_a_style_is_reachable_when_there_are_no_styles_yet() {
+    for sc in [scene("start"), scene("empty")] {
+        let mut rt = test_runtime(sc);
+        rt.frame(0.016);
+        assert!(rt.find("my-style-0").is_none());
+        assert!(rt.find("my-style-import").is_some());
+    }
+    let mut rt = test_runtime(scenes::scene_my_style_start);
+    rt.state.my_styles.list.clear();
+    rt.state.settings.my_style = None;
+    rt.state.settings.by_hand = true;
+    rt.state.brief.open = false;
+    rt.state.messages.clear();
+    rt.state.history = genshorts_core::History::new(Project::default());
+    rt.frame(0.016);
+    assert!(rt.find("empty-state").is_some());
+    assert!(rt.find("my-style-0").is_none());
+    assert!(rt.find("my-style-import").is_some());
+
+    let mut rt = test_runtime(scenes::scene_my_style_start);
+    rt.frame(0.016);
+    assert!(rt.find("my-style-import").is_some());
+    assert!(rt.find("my-style-export-0").is_some());
+    assert!(rt.find("my-style-delete-0").is_some());
+}
+
+#[test]
+fn importing_a_style_asks_first_never_overwrites_and_leaves_open_work_alone() {
+    let dir = temp_dir("import-dialog");
+    let font_src = std::path::Path::new("/System/Library/Fonts/Supplemental/Andale Mono.ttf");
+    if !font_src.is_file() {
+        return;
+    }
+    let mut rt = test_runtime(scenes::scene_editing);
+    rt.state.jobs = Some(crate::jobs::JobBridge::new());
+    rt.state.my_styles.folder = dir.clone();
+    rt.state.my_styles.loaded = true;
+
+    let mut original_proj = rt.state.history.project().as_ref().clone();
+    original_proj.style.caption.font = "Futura".into();
+    original_proj.style.font_files = vec![font_src.to_path_buf()];
+    let style = genshorts_core::MyStyle::of("Mine", &original_proj, &["No emojis".into()]).unwrap();
+    rt.state.my_styles.list.push(style.clone());
+    let shared_file = dir.join("shared.genshortsstyle");
+    crate::my_style::export_style_file(&style, &shared_file).unwrap();
+
+    // Dropping a .genshortsstyle file opens the confirmation dialog without writing anything.
+    let project_before = rt.state.history.project().clone();
+    rt.state.import_paths(std::slice::from_ref(&shared_file));
+    poll_until(&mut rt.state, &|s| s.my_styles.importing.is_some());
+    assert!(dir.read_dir().unwrap().count() == 1, "nothing written before Add");
+    rt.frame(0.016);
+    assert!(rt.find("my-style-import-yes").is_some());
+    assert!(rt.find("my-style-import-cancel").is_some());
+
+    // Cancel writes nothing.
+    rt.click("my-style-import-cancel");
+    rt.frame(0.016);
+    assert!(rt.state.my_styles.importing.is_none());
+    assert!(dir.read_dir().unwrap().count() == 1);
+
+    // Escape also writes nothing.
+    rt.state.begin_import_style(shared_file.clone());
+    poll_until(&mut rt.state, &|s| s.my_styles.importing.is_some());
+    rt.frame(0.016);
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.frame(0.016);
+    assert!(rt.state.my_styles.importing.is_none());
+    assert_eq!(rt.state.my_styles.list.len(), 1);
+
+    // Confirming adds as "Mine 2", leaves open project untouched, and shows a toast.
+    rt.state.begin_import_style(shared_file.clone());
+    poll_until(&mut rt.state, &|s| s.my_styles.importing.is_some());
+    rt.frame(0.016);
+    rt.click("my-style-import-yes");
+    poll_until(&mut rt.state, &|s| s.my_styles.list.len() == 2);
+    assert_eq!(rt.state.my_styles.list[1].name, "Mine 2");
+    assert_eq!(rt.state.history.project(), &project_before, "open project is not changed");
+    assert!(rt.state.toasts.iter().any(|t| t.message.contains("Added “Mine 2”")));
+
+    // Add a third copy sharing the same font, then delete "Mine 2"; "Mine 3" keeps its font file.
+    rt.state.begin_import_style(shared_file);
+    poll_until(&mut rt.state, &|s| s.my_styles.importing.is_some());
+    rt.frame(0.016);
+    rt.click("my-style-import-yes");
+    poll_until(&mut rt.state, &|s| s.my_styles.list.len() == 3);
+    assert_eq!(rt.state.my_styles.list[2].name, "Mine 3");
+    let font_file = rt.state.my_styles.list[2].pack.font_files[0].clone();
+    assert!(font_file.is_file());
+    rt.state.forget_my_style("Mine 2");
+    poll_until(&mut rt.state, &|_| !dir.join("mine 2.json").exists());
+    assert!(font_file.is_file(), "deleting one style must not remove a shared font");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn importing_respects_max_styles_limit() {
+    let dir = temp_dir("import-max");
+    let mut s = state_with_styles(&dir);
+    for i in 0..50 {
+        let st = genshorts_core::MyStyle::of(&format!("S{i}"), &Project::default(), &[]).unwrap();
+        s.my_styles.list.push(st);
+    }
+    let exported = dir.join("extra.genshortsstyle");
+    let extra = genshorts_core::MyStyle::of("Extra", &Project::default(), &[]).unwrap();
+    crate::my_style::export_style_file(&extra, &exported).unwrap();
+    s.begin_import_style(exported);
+    poll_until(&mut s, &|s| !s.toasts.is_empty());
+    assert!(s.my_styles.importing.is_none());
+    assert!(s.toasts[0].error);
+    assert_eq!(s.my_styles.list.len(), 50);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn the_window_is_light_or_dark_as_chosen() {
     use crate::theme::Theme;
     let mut rt = test_runtime(scenes::scene_editing);

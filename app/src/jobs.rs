@@ -100,6 +100,13 @@ pub enum JobEvent {
     ProjectsChanged,
     /// The person's own styles, read from their files.
     MyStyles(Vec<genshorts_core::MyStyle>),
+    /// A `.genshortsstyle` file was read and checked, waiting for confirmation.
+    StyleImported(Result<crate::my_style::PendingImport, String>),
+    /// An imported style and its fonts were written to disk.
+    StyleAdded {
+        style: genshorts_core::MyStyle,
+        missing_fonts: Vec<String>,
+    },
     /// Searching, downloading and cutting YouTube videos.
     YouTube(crate::youtube::Event),
     /// The AI wants to speak, and the voices aren't here.

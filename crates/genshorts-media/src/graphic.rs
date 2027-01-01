@@ -73,6 +73,29 @@ pub fn draw_svg(svg: &str, side: u32, fonts: &[PathBuf]) -> Result<Graphic> {
 
 pub(crate) const NOTHING: &str = "Nothing in that SVG can be seen. Check its viewBox, and that shapes have a fill or stroke. <image> isn't supported.";
 
+/// Family names inside a `.ttf`, `.otf` or `.ttc` file's bytes, or an error if it isn't a valid font.
+pub fn font_families_in(bytes: &[u8]) -> Result<Vec<String>> {
+    let mut db = usvg::fontdb::Database::new();
+    let ids = db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes.to_vec())));
+    if ids.is_empty() {
+        return Err(MediaError::Message("Not a valid font file.".into()));
+    }
+    let mut names = Vec::new();
+    for id in ids {
+        if let Some(face) = db.face(id) {
+            for (family, _) in &face.families {
+                if !family.is_empty() && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(family)) {
+                    names.push(family.clone());
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err(MediaError::Message("The font has no family name.".into()));
+    }
+    Ok(names)
+}
+
 /// The installed fonts and these. A drawing that moves asks for them on every frame, so the last
 /// answer is kept.
 fn fonts_with(mine: &[PathBuf]) -> Arc<usvg::fontdb::Database> {
@@ -133,5 +156,20 @@ mod tests {
         std::fs::write(&file, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#).unwrap();
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image href="{}" width="10" height="10"/></svg>"#, file.display());
         assert!(draw_svg(&svg, 300, &[]).is_err());
+    }
+
+    #[test]
+    fn font_families_in_checks_real_and_invalid_fonts() {
+        assert!(font_families_in(b"").is_err());
+        assert!(font_families_in(b"not a font at all").is_err());
+        let png = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/still.png");
+        if let Ok(bytes) = std::fs::read(png) {
+            assert!(font_families_in(&bytes).is_err());
+        }
+        let font = PathBuf::from("/System/Library/Fonts/Supplemental/Andale Mono.ttf");
+        if let Ok(bytes) = std::fs::read(font) {
+            let families = font_families_in(&bytes).unwrap();
+            assert!(!families.is_empty());
+        }
     }
 }

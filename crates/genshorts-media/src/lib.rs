@@ -35,6 +35,7 @@ pub mod speech;
 mod pc;
 
 pub use cut::{count_length_once, cut_sound};
+pub use graphic::font_families_in;
 pub use common::{CancelToken, ExportCodec, ExportSettings, FontInfo, MediaInfo, ThumbImage};
 pub use pace::{Pace, contact_sheet, pace};
 

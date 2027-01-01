@@ -140,6 +140,11 @@ Open the app, not the bare binary: macOS only gives speech recognition to an app
 Everything an agent does is a normal edit, so you can undo it or adjust it by hand. Each project keeps
 its conversation for the next time you open it.
 
+To move a saved style to another computer (Mac or Windows), press the export button beside it to save a
+`.genshortsstyle` file with its fonts included and none of your computer's file paths. Press **Import a
+style** (or drop the file onto the window) on the other computer, review any lessons it carries for the
+AI, and press **Add**.
+
 ## Moving graphics and 3D
 
 Ask for them in your prompt and say what they show, how they come in and when:

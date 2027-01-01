@@ -10,6 +10,14 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     let shift = ev.mods.shift;
     let text_focused = tx.text_focused();
 
+    if s.my_styles.importing.is_some() {
+        let closes = ev.key == Key::Escape;
+        if closes {
+            s.cancel_import_style();
+        }
+        return closes;
+    }
+
     if s.screen != Screen::Editor {
         if ev.key == Key::Escape {
             if s.connect.typing.is_some() {
@@ -378,6 +386,29 @@ pub fn open_export_folder_dialog(tx: &mut Tx) {
     tx.open_folder(opts, |s: &mut AppState, res, _| {
         if let Ok(Some(folder)) = res {
             s.export.folder = folder;
+        }
+    });
+}
+
+pub fn open_import_style_dialog(tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("Genshorts Style", &[crate::my_style::STYLE_EXT]);
+    opts.title = "Import a style".into();
+    tx.open_file(opts, |s: &mut AppState, res, _| {
+        if let Ok(Some(path)) = res {
+            s.begin_import_style(path);
+        }
+    });
+}
+
+pub fn open_export_style_dialog(name: String, tx: &mut Tx) {
+    let mut opts = rune::FileDialogOptions::new()
+        .filter("Genshorts Style", &[crate::my_style::STYLE_EXT]);
+    opts.title = "Export style".into();
+    opts.file_name = Some(crate::my_style::suggested_export_name(&name));
+    tx.save_file(opts, move |s: &mut AppState, res, _| {
+        if let Ok(Some(path)) = res {
+            s.export_my_style(&name, path);
         }
     });
 }

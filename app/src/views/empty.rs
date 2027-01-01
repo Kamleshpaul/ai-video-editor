@@ -79,11 +79,30 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .color(t.text_muted),
         );
 
-    let own = super::my_style::chips(s, k, t).map(|chips| {
-        let label = row().gap(6.0).center_y().child(icon(&crate::glyphs::MY_STYLE, 13.0).color(t.text_muted)).child(text("Use my style").font(k.ty.small).color(t.text_secondary));
-        col().key("empty-my-style").max_w(460.0).gap(8.0).items_center().child(label).child(chips)
-    });
-    let content = col().key("empty-state-center").gap(20.0).items_center().child(zone).children(own);
+    let import_style = super::my_style::import_button(k, t);
+    let own = match super::my_style::chips(s, k, t) {
+        Some(chips) => {
+            let label = row()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&crate::glyphs::MY_STYLE, 13.0).color(t.text_muted))
+                .child(text("Use my style").font(k.ty.small).color(t.text_secondary));
+            col()
+                .key("empty-my-style")
+                .max_w(460.0)
+                .gap(8.0)
+                .items_center()
+                .child(label)
+                .child(chips)
+                .child(import_style)
+        }
+        None => col()
+            .key("empty-my-style")
+            .max_w(460.0)
+            .items_center()
+            .child(import_style),
+    };
+    let content = col().key("empty-state-center").gap(20.0).items_center().child(zone).child(own);
 
     col()
         .key("empty-state")

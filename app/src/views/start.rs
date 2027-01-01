@@ -280,11 +280,26 @@ fn details(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .on_press(move |st: &mut AppState| st.choose_language(language)),
         );
     }
-    let own = super::my_style::chips(s, k, t).map(|chips| col().key("start-my-style").w_full().gap(10.0).child(section(&glyphs::MY_STYLE, "Use my style", "Saved from your videos", t)).child(chips));
+    let chips = super::my_style::chips(s, k, t);
+    let note = if chips.is_some() { "Saved from your videos" } else { "None saved yet" };
+    let own = col()
+        .key("start-my-style")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(section(&glyphs::MY_STYLE, "Use my style", note, t))
+                .child(el().grow(1.0))
+                .child(super::my_style::import_button(k, t)),
+        )
+        .children(chips);
     col()
         .w_full()
         .gap(18.0)
-        .children(own)
+        .child(own)
         .child(
             row()
                 .w_full()
