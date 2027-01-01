@@ -22,6 +22,8 @@
 
 - **Edit by asking.** Use the AI you already have: Claude Code, Codex, OpenCode, Antigravity,
   Gemini, Cursor or Copilot.
+- **No footage needed.** Describe a story and the AI makes the pictures: cartoons, maps and graphics.
+  Add your own clips whenever you like.
 - **Copy a look you like.** Drop in reference videos and the AI matches their pace and look.
 - **More than cuts.** It layers clips and titles and adds transitions, camera moves and effects.
 - **Words behind the person.** A big title can sit behind someone's head, cut out frame by frame. Mac

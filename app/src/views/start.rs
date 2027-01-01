@@ -75,7 +75,7 @@ fn footage(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         let remove = EditCommand::RemoveAsset { asset: a.id.clone() };
         tiles.push(tile(&a.id, &a.name, tag, mark, s.asset_posters.get(&a.id), remove, k, t));
     }
-    zone(s, Zone::Footage, "Your footage", "Drop videos or a whole folder", "Pictures and music work too", tiles, k, t)
+    zone(s, Zone::Footage, "Your footage", "Drop videos or a whole folder", "Pictures and music work too. No footage? Just describe the video below", tiles, k, t)
         .grow(3.0)
 }
 
@@ -320,8 +320,12 @@ fn footer(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> 
                 .key("start-timeline"),
         );
     }
+    let footage = s.has_footage();
+    if !footage && !s.may_start() && s.brief.reading == 0 && !s.agent_busy {
+        right = right.child(text("Add footage or describe the video").font(SMALL).color(t.text_muted).pr(4.0));
+    }
     right = right.child(
-        Button::new("Edit my video")
+        Button::new(if footage { "Edit my video" } else { "Make my video" })
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Large)
             .leading(icon(&icons::SPARKLE, 14.0).color(Color::WHITE))

@@ -109,8 +109,9 @@ impl AppState {
         self.history.project().asset(id).is_some_and(|a| self.is_broll(&a.path))
     }
 
+    /// Footage or a few words are enough: without footage the AI makes the pictures itself.
     pub fn may_start(&self) -> bool {
-        self.has_footage() && self.brief.reading == 0 && !self.agent_busy
+        (self.has_footage() || !self.brief.about.text.trim().is_empty()) && self.brief.reading == 0 && !self.agent_busy
     }
 
     /// "Edit my video".
@@ -120,15 +121,21 @@ impl AppState {
         }
         let (asked, details) = self.brief_message();
         self.brief.open = false;
+        // Without footage nothing has been edited yet, and what the AI makes and says is kept beside the project's file.
+        if self.project_path.is_none() {
+            self.save_now();
+        }
         self.send_message(&asked, &details);
     }
 
     /// What the thread shows, and what the agent is told besides.
     pub fn brief_message(&self) -> (String, String) {
         let p = self.history.project();
+        let footage = self.has_footage();
+        let what = if footage { "Edit my footage into" } else { "Make" };
         let mut asked = match self.brief.length {
-            Some(seconds) => format!("Edit my footage into a finished {seconds}-second video"),
-            None => "Edit my footage into a finished video".to_string(),
+            Some(seconds) => format!("{what} a finished {seconds}-second video"),
+            None => format!("{what} a finished video"),
         };
         match p.references.len() {
             0 => {}
@@ -145,9 +152,16 @@ impl AppState {
             asked.push_str(&format!("\n\n{about}"));
         }
 
-        let mut details = vec!["Footage given as the main story is on the timeline in the order it was added. Look at what each clip is with `view_asset` and its transcript, then choose, reorder and cut freely.".to_string()];
+        let mut details = vec![if footage {
+            "Footage given as the main story is on the timeline in the order it was added. Look at what each clip is with `view_asset` and its transcript, then choose, reorder and cut freely.".to_string()
+        } else {
+            "There is no footage, and that is on purpose: don't wait for any or ask for it. Make every picture yourself with `make_3d`, `make_map` and `make_graphic`, one scene after another so the frame is never empty, with titles that tell the story and music and sounds under them. They may add footage later.".to_string()
+        }];
+        if !footage && !p.assets.is_empty() {
+            details.push("Sound they added is on the timeline. Build the video on it.".to_string());
+        }
         if p.references.is_empty() && own.is_none() {
-            details.push("No style was chosen. Take the feeling from the person's words and from what the footage shows, decide how such a video is usually cut at its best, and set fonts, title colours and captions to match with `set_style`.".to_string());
+            details.push("No style was chosen. Take the feeling from the person's words and from any footage, decide how such a video is usually cut at its best, and set fonts, title colours and captions to match with `set_style`.".to_string());
         }
         if !p.references.is_empty() {
             let ids: Vec<&str> = p.references.iter().map(|r| r.id.as_str()).collect();
@@ -168,10 +182,16 @@ impl AppState {
             details.push(format!("B-roll, not on the timeline yet: {}.", broll.join(", ")));
         }
         details.push(match self.brief.length {
-            Some(seconds) => format!("The finished video must be within 2 seconds of {seconds} s, unless there isn't enough good footage."),
+            Some(seconds) if footage => format!("The finished video must be within 2 seconds of {seconds} s, unless there isn't enough good footage."),
+            Some(seconds) => format!("The finished video must be within 2 seconds of {seconds} s."),
+            None if !footage => "Use the length they name in their words, or else the length the story deserves.".to_string(),
             None => "Choose the length the material deserves.".to_string(),
         });
-        details.push("Look at the footage first. If something that shapes the whole video is still open after that, such as which of several subjects it should be about, ask with `ask_user` before cutting.".to_string());
+        details.push(if footage {
+            "Look at the footage first. If something that shapes the whole video is still open after that, such as which of several subjects it should be about, ask with `ask_user` before cutting."
+        } else {
+            "If their words leave open something that shapes the whole video, ask with `ask_user` before making it. Otherwise decide yourself."
+        }.to_string());
         (asked, details.join("\n"))
     }
 }

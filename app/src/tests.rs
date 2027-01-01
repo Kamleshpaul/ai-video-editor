@@ -880,6 +880,23 @@ fn the_start_screen_becomes_one_message() {
 }
 
 #[test]
+fn a_video_can_start_from_words_alone() {
+    let mut rt = test_runtime(|_| {});
+    let s = &mut rt.state;
+    s.new_project();
+    s.brief.about = rune::TextEdit::new("  ");
+    assert!(s.starting() && !s.may_start(), "neither footage nor words");
+    s.brief.about = rune::TextEdit::new("A boy opens a tea stall in Jaipur");
+    assert!(s.may_start());
+    let (asked, details) = s.brief_message();
+    assert_eq!(asked, "Make a finished video.\n\nA boy opens a tea stall in Jaipur");
+    assert!(details.contains("There is no footage") && details.contains("`make_3d`"), "{details}");
+    assert!(!details.contains("view_asset") && !details.contains("Look at the footage"), "{details}");
+    s.brief.reading = 1;
+    assert!(!s.may_start(), "files are still being read");
+}
+
+#[test]
 fn the_spoken_language_is_chosen_on_the_start_screen() {
     let mut rt = test_runtime(scene("start"));
     rt.frame(0.016);
@@ -1077,6 +1094,42 @@ fn a_click_takes_the_overlay_and_the_ai_hears_its_name() {
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
     assert_eq!(said["comments"][0]["clips"], serde_json::json!(["c_ov1", "c1"]));
     assert_eq!(said["comments"][0]["area"], serde_json::json!({ "x": 0.56, "y": 0.1, "w": 0.36, "h": 0.36 }));
+}
+
+/// A video from words alone with a real agent, kept in the folder `LIVE_OUT`.
+#[test]
+#[ignore = "uses a signed-in Claude account"]
+fn live_words_alone() {
+    use std::time::{Duration, Instant};
+    let out = PathBuf::from(std::env::var("LIVE_OUT").unwrap());
+    let mut s = AppState::new(Vec::new());
+    s.open_empty_window = true;
+    s.setup_runtime(std::sync::Arc::new(|| {}));
+    s.new_project();
+    let began = Instant::now();
+    let wait = |s: &mut AppState, done: &dyn Fn(&AppState) -> bool| {
+        while !done(s) {
+            assert!(began.elapsed() < Duration::from_secs(420), "gave up waiting");
+            s.poll(began.elapsed().as_secs_f64());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut s, &|s| !s.detecting_agents);
+    s.choose_model(AgentKind::Claude, None);
+    let sonnet = s.detected_agents.iter().flat_map(|a| &a.models).find(|m| m.label.starts_with("Sonnet")).unwrap().id.clone();
+    s.choose_model(AgentKind::Claude, Some(sonnet));
+    s.choose_effort("low");
+    s.brief.about = rune::TextEdit::new("Make a 6 second cartoon: a boy waves beside his tea stall in Jaipur. Start with a map of India.");
+    s.start_ai_edit();
+    assert!(s.agent_busy && s.project_path.is_some(), "it has a file from the start");
+    wait(&mut s, &|s| !s.agent_busy);
+    for m in &s.messages {
+        println!("[{:?}] {}", m.role, m.text);
+    }
+    let p = s.history.project();
+    println!("{:.1} s long after {:.0} s, {} files, {} questions", p.seconds(p.duration()), began.elapsed().as_secs_f64(), p.assets.len(), s.questions.len());
+    p.save(&out.join("words.genshorts")).unwrap();
+    assert!(p.duration() > 0);
 }
 
 /// The whole way through with a real agent, on a copy of a project whose footage has transcripts:
