@@ -518,7 +518,7 @@ pub mod icons {
     pub static LOGO: Icon = Icon {
         name: "genshorts-logo",
         view: 24.0,
-        body: r##"<path d="M17 8V7A3.6 3.6 0 0 0 13.4 3.4H8.6A3.6 3.6 0 0 0 5 7V17A3.6 3.6 0 0 0 8.6 20.6H13.4A3.6 3.6 0 0 0 17 17V15.2" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.6 9.2V14L17.2 11.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"##,
+        body: r##"<path d="M10.6 4.2H7.8A3.6 3.6 0 0 0 4.2 7.8V17.8A3.6 3.6 0 0 0 7.8 21.4H12.6A3.6 3.6 0 0 0 16.2 17.8V14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M8.7 10.9V15.3L12.4 13.1Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M17 1.6Q17.8 6 22.2 6.8Q17.8 7.6 17 12Q16.2 7.6 11.8 6.8Q16.2 6 17 1.6Z" fill="currentColor"/>"##,
     };
 
     pub static HOME: Icon = Icon {

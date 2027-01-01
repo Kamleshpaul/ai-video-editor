@@ -8,6 +8,8 @@ use std::process::Command;
 
 /// The app icon at 1024 px, exported from `assets/icon.svg`.
 const ICON: &[u8] = include_bytes!("../../assets/icon.png");
+/// The same with less in it, for 32 px and less, exported from `assets/icon-small.svg`.
+const SMALL_ICON: &[u8] = include_bytes!("../../assets/icon-small.png");
 
 const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -132,7 +134,6 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
     fs::create_dir_all(&iconset).context("create iconset dir")?;
 
     let source = dist.join("icon-source.png");
-    fs::write(&source, ICON).context("write icon")?;
     for (name, px) in [
         ("icon_16x16.png", 16u32),
         ("icon_16x16@2x.png", 32),
@@ -145,6 +146,7 @@ pub fn build_app_bundle(out_dir: Option<&Path>) -> Result<PathBuf> {
         ("icon_512x512.png", 512),
         ("icon_512x512@2x.png", 1024),
     ] {
+        fs::write(&source, if px <= 32 { SMALL_ICON } else { ICON }).context("write icon")?;
         let size = px.to_string();
         let scaled = Command::new("sips")
             .args(["-z", &size, &size])

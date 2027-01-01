@@ -1,13 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2a303d"/>
-      <stop offset="1" stop-color="#0c0e13"/>
+      <stop offset="0" stop-color="#2f7bff"/>
+      <stop offset="1" stop-color="#1146d6"/>
     </linearGradient>
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ground)"/>
-  <!-- A G the shape of a phone screen… -->
-  <path d="M690 368V354A104 104 0 0 0 586 250H438A104 104 0 0 0 334 354V670A104 104 0 0 0 438 774H586A104 104 0 0 0 690 670V600" fill="none" stroke="#ffffff" stroke-width="84" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- …with play for its bar. -->
-  <path d="M476 416V584L700 500Z" fill="#c8ff2e" stroke="#c8ff2e" stroke-width="36" stroke-linejoin="round"/>
+  <!-- A phone playing a reel… -->
+  <rect x="310" y="256" width="316" height="540" rx="90" fill="none" stroke="#fff" stroke-width="66"/>
+  <path d="M428 456V604L554 530Z" fill="#fff" stroke="#fff" stroke-width="38" stroke-linejoin="round"/>
+  <!-- …and the spark of an AI, set apart by a rim of the ground. -->
+  <path d="M656 160Q684.22 297.78 822 326Q684.22 354.22 656 492Q627.78 354.22 490 326Q627.78 297.78 656 160Z" fill="#ffd84d" stroke="#2b71f5" stroke-width="44" stroke-linejoin="round" paint-order="stroke"/>
 </svg>
