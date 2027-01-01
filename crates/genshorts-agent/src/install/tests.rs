@@ -278,6 +278,24 @@ mod on_a_mac {
     }
 
     #[test]
+    fn a_muse_launcher_without_its_program_is_not_muse() {
+        let home = Home::new("muse");
+        let url = "https://dev.meta.ai/install.sh";
+        let filler = "# a real script is longer\n".repeat(30);
+        let launcher = "mkdir -p \"$HOME/.local/bin\"; printf '#!/bin/sh\\necho 1.5.5\\n' > \"$HOME/.local/bin/muse\"; chmod +x \"$HOME/.local/bin/muse\"";
+        let slow = format!("#!/bin/bash\n{filler}{launcher}\nsleep 20\n");
+        let began = std::time::Instant::now();
+        let stop = || began.elapsed() > Duration::from_millis(600);
+        assert_eq!(install(AgentKind::Muse, &home, &FakeWeb::default().with(url, slow), &stop).0, Err(NotInstalled::Stopped));
+        assert_eq!(home.left(), Vec::<String>::new());
+
+        let whole = format!("#!/bin/bash\n{filler}[ \"$MUSE_LOGIN\" = 0 ] || exit 1\n{launcher}\necho 1.5.5-R1 > \"$HOME/.local/bin/.muse-version\"\n");
+        let program = install(AgentKind::Muse, &home, &FakeWeb::default().with(url, whole), &|| false).0.unwrap();
+        assert!(program.ends_with(".local/bin/muse"));
+        assert_eq!(install(AgentKind::Muse, &home, &FakeWeb::default(), &|| false).0, Ok(program), "it is there already");
+    }
+
+    #[test]
     fn npm_installs_into_a_folder_of_its_own() {
         let home = Home::new("npm");
         let npm = home.0.join("npm");
@@ -332,7 +350,7 @@ fn really_installs() {
         Step::Working => script.set(Some(std::time::Instant::now())),
         _ => {}
     };
-    let stop = || got.get() > 0 || script.get().is_some_and(|at| at.elapsed() > Duration::from_secs(1));
+    let stop = || got.get() > 0 || script.get().is_some_and(|at| at.elapsed() > Duration::from_secs(6));
     let stopped = Work { kind, on, places: &places, web: &Curl, stop: &stop, tell: &tell }.run();
     println!("stopped after {} bytes: {stopped:?}", got.get());
     assert_eq!(stopped, Err(NotInstalled::Stopped));

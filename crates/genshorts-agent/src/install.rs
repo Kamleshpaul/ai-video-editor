@@ -313,10 +313,11 @@ impl Work<'_> {
         let _turn = BUSY[at].lock().unwrap_or_else(|e| e.into_inner());
         (self.tell)(Step::Starting);
         let program = self.places.program(self.kind, self.on);
-        if is_executable(&program) {
+        if self.is_whole(&program) {
             return Ok(program);
         }
         self.go_on()?;
+        let empty = !program.exists();
         let staging = Staging::new(&self.places.caches, self.kind)?;
         match way(self.kind, self.on) {
             Way::Claude { platform } => self.claude(&staging, platform)?,
@@ -328,13 +329,25 @@ impl Work<'_> {
                 self.place_from(&staging, &archive, name, &program)?;
             }
             Way::Antigravity { manifest } => self.antigravity(&staging, manifest, &program)?,
-            Way::Script { url } => self.script(&staging, url)?,
+            Way::Script { url } => {
+                let done = self.script(&staging, url);
+                // Muse's puts a small launcher in place before it fetches the program itself.
+                if empty && !self.is_whole(&program) {
+                    let _ = std::fs::remove_file(&program);
+                }
+                done?;
+            }
             Way::Npm { package } => self.npm(&staging, package, &program)?,
         }
-        if !is_executable(&program) {
+        if !self.is_whole(&program) {
             return Err("its installer finished, but the program isn't there".into());
         }
         Ok(program)
+    }
+
+    /// Muse's launcher is nothing without the version it starts, which is named beside it.
+    fn is_whole(&self, program: &Path) -> bool {
+        is_executable(program) && (self.kind != AgentKind::Muse || program.with_file_name(".muse-version").is_file())
     }
 
     fn go_on(&self) -> Result<(), NotInstalled> {
