@@ -388,21 +388,34 @@ pub fn load_project_resolved(path: &Path) -> Result<Project> {
 }
 
 pub fn resolve_project_paths(project: &mut Project, base_dir: &Path) {
+    let resolve_safe = |p: &Path| crate::files::safe_resolve_relative(base_dir, p);
     for asset in &mut project.assets {
         if asset.path.is_relative() {
-            asset.path = resolve_against(&asset.path, Some(base_dir));
+            asset.path = resolve_safe(&asset.path).unwrap_or_default();
         }
     }
-    for font in &mut project.style.font_files {
+    project.style.font_files.retain_mut(|font| {
         if font.is_relative() {
-            *font = resolve_against(font, Some(base_dir));
+            match resolve_safe(font) {
+                Some(p) => {
+                    *font = p;
+                    true
+                }
+                None => false,
+            }
+        } else {
+            true
         }
-    }
+    });
     for r in &mut project.references {
         if let Some(p) = &mut r.path
-            && p.is_relative() {
-                *p = resolve_against(p, Some(base_dir));
+            && p.is_relative()
+        {
+            match resolve_safe(p) {
+                Some(resolved) => *p = resolved,
+                None => r.path = None,
             }
+        }
     }
 }
 

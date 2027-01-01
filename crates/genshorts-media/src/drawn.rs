@@ -16,6 +16,34 @@ pub fn is_drawn(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["svg", solid::KIND, map::KIND].iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
+/// *Blocking.* The pictures that the 3D scene or map at `path` shows, which are files beside it. To
+/// move one elsewhere they have to go along, under the same names.
+pub fn pictures_beside(path: &Path) -> Vec<PathBuf> {
+    fn names(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Array(all) => all.iter().for_each(|v| names(v, out)),
+            serde_json::Value::Object(all) => {
+                let named = [all.get("picture"), all.get("file").filter(|_| all.contains_key("area"))];
+                out.extend(named.into_iter().flatten().filter_map(|n| n.as_str()).map(String::from));
+                all.values().for_each(|v| names(v, out));
+            }
+            _ => {}
+        }
+    }
+    let written = path.extension().and_then(|e| e.to_str()).is_some_and(|e| [solid::KIND, map::KIND].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    if !written || !std::fs::metadata(path).is_ok_and(|m| m.len() < 4 << 20) {
+        return Vec::new();
+    }
+    let read = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let mut all = Vec::new();
+    names(&read.unwrap_or_default(), &mut all);
+    all.sort();
+    all.dedup();
+    // Only what lies beside it, as when it is drawn.
+    all.retain(|n| Path::new(n).file_name().is_some_and(|f| f == n.as_str()));
+    all.into_iter().map(|n| path.with_file_name(n)).filter(|p| p.is_file()).collect()
+}
+
 /// Whether a file is a 3D scene.
 pub fn is_solid(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(solid::KIND))

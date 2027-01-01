@@ -9,6 +9,7 @@ mod bundle;
 mod cli;
 mod comments;
 mod connect;
+mod files;
 mod jobs;
 mod keys;
 mod maps;
@@ -30,6 +31,8 @@ mod views;
 mod voices;
 mod youtube;
 
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

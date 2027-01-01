@@ -145,6 +145,12 @@ To move a saved style to another computer (Mac or Windows), press the export but
 style** (or drop the file onto the window) on the other computer, review any lessons it carries for the
 AI, and press **Add**.
 
+If you move or rename your video files, Genshorts asks where one of them went and looks nearby for the
+rest automatically. You can also go back to an earlier version from the menu beside the project's name
+(your current version is saved first so you can return to it), or choose **Copy for another computer**
+to gather the project and every file it uses into one folder that opens on Mac or Windows (chats are not
+included).
+
 ## Moving graphics and 3D
 
 Ask for them in your prompt and say what they show, how they come in and when:

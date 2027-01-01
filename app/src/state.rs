@@ -231,6 +231,7 @@ pub struct ToastItem {
     pub message: String,
     pub error: bool,
     pub expires_at: f64,
+    pub show_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -437,10 +438,11 @@ pub struct AppState {
     pub comment_kept: CommentDraft,
     /// The title in `caption_edit_cache` as the project has it, and the revision typing it made.
     title_synced: String,
-    title_revision: Option<u64>,
+    pub title_revision: Option<u64>,
     pub questions: Vec<crate::questions::Question>,
     pub voices: crate::voices::Voices,
     pub connect: crate::connect::Connect,
+    pub files: crate::files::FileTools,
     /// An answer given before the AI's turn was over.
     pub answer_waiting: Option<String>,
     /// Nobody is watching: a command-line run.
@@ -586,6 +588,7 @@ impl AppState {
             questions: Vec::new(),
             voices: Default::default(),
             connect: Default::default(),
+            files: Default::default(),
             answer_waiting: None,
             unattended: false,
             ai_turn: AiTurn::default(),
@@ -728,6 +731,22 @@ impl AppState {
             message: message.into(),
             error,
             expires_at: self.now_secs + ttl,
+            show_path: None,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn push_toast_with_show(&mut self, message: impl Into<String>, path: PathBuf) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastItem {
+            id,
+            message: message.into(),
+            error: false,
+            expires_at: self.now_secs + 6.0,
+            show_path: Some(path),
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -945,7 +964,8 @@ impl AppState {
         self.project_path = Some(path.clone());
         self.autosave_dirty = false;
         self.autosave_due = None;
-        jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path, self.keep_settings);
+        let keep_previous = self.prepare_save_backup();
+        jobs::spawn_save_project(sender, Arc::clone(self.history.project()), path, self.keep_settings, keep_previous);
     }
 
     /// The last thing before the app closes: nothing that was done is lost. *Blocking.*
@@ -1744,6 +1764,7 @@ impl AppState {
             },
             JobEvent::VoicesWanted { reply_tx } => crate::voices::ask_for_voices(self, &reply_tx),
             JobEvent::Voices(event) => self.voices_event(event),
+            JobEvent::Files(event) => self.files_event(event),
             JobEvent::SoundMade { path, seconds, credit, transcript, about, reply_tx } => {
                 crate::toolhost::sound_made(self, &path, seconds, credit, transcript, about, &reply_tx);
             }

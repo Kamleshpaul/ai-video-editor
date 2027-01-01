@@ -2657,7 +2657,7 @@ fn state_with_styles(dir: &std::path::Path) -> AppState {
     s
 }
 
-fn poll_until(s: &mut AppState, done: &dyn Fn(&AppState) -> bool) {
+pub(crate) fn poll_until(s: &mut AppState, done: &dyn Fn(&AppState) -> bool) {
     for _ in 0..1000 {
         s.poll(1.0);
         if done(s) {

@@ -21,6 +21,7 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `connect.rs` installs an AI, logs in and keeps which account it uses (`views/connect.rs`); `secrets.rs` is the system's store for tokens:
   a token is never in settings, logs, errors or arguments;
   `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
+  `files.rs` finds moved files, keeps earlier versions, and copies a project for another computer (`views/files.rs`, `files_tests.rs`);
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;
   `os.rs` holds everything that differs between macOS and Windows;

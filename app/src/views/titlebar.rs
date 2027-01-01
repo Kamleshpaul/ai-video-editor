@@ -110,6 +110,15 @@ pub fn view(
             .child(menu_row(&icons::UPLOAD, "Import media…", crate::os::shortcut("I"), k, t, |st, tx| {
                 st.recent_menu_open = false;
                 st.open_import(tx);
+            }))
+            .child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline))
+            .child(menu_row(&glyphs::CLOCK, "Earlier versions", "", k, t, |st, _| {
+                st.recent_menu_open = false;
+                st.open_versions_dialog();
+            }))
+            .child(menu_row(&glyphs::COMPUTER, "Copy for another computer", "", k, t, |st, _| {
+                st.recent_menu_open = false;
+                st.open_copy_project_dialog();
             }));
         if !s.recent_projects.is_empty() {
             menu = menu.child(el().w_full().h(1.0).my(3.0).fill(t.border_hairline));

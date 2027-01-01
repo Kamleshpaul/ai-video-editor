@@ -119,6 +119,7 @@ glyphs! {
     PASTE "paste" r#"<path d="M5.6 3.4H4.4A1.2 1.2 0 0 0 3.2 4.6V12.6A1.2 1.2 0 0 0 4.4 13.8H11.6A1.2 1.2 0 0 0 12.8 12.6V4.6A1.2 1.2 0 0 0 11.6 3.4H10.4"/><rect x="5.6" y="2" width="4.8" height="2.8" rx="0.9"/>"#
     KEEP_AFTER "keep-after" r#"<path d="M8 2.4V13.6M8 4.4H13.8V11.6H8"/><path d="M5.6 4.4H2.2V11.6H5.6" stroke-dasharray="1.4 2"/>"#
     KEEP_BEFORE "keep-before" r#"<path d="M8 2.4V13.6M8 4.4H2.2V11.6H8"/><path d="M10.4 4.4H13.8V11.6H10.4" stroke-dasharray="1.4 2"/>"#
+    ALERT "alert" r#"<path d="M8 2.2L14.2 13.2H1.8Z"/><path d="M8 6.4V9.4M8 11.4V11.5"/>"#
 }
 
 pub fn layout(layout: Layout) -> &'static Icon {

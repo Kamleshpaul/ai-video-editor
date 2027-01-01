@@ -141,11 +141,10 @@ impl AppState {
     }
 
     pub fn report_missing(&mut self, missing: Vec<genshorts_core::Id>) {
-        let names: Vec<String> = missing.iter().filter_map(|id| self.history.project().asset(id)).map(|a| a.name.clone()).collect();
+        let any = !missing.is_empty();
         self.missing = missing.into_iter().collect();
-        if let [first, rest @ ..] = names.as_slice() {
-            let what = if rest.is_empty() { first.clone() } else { format!("{first} and {} more", rest.len()) };
-            self.push_toast(format!("Can't find {what}. If you moved or renamed the folder, import it again to reconnect."), true);
+        if any {
+            self.open_missing_dialog();
         }
     }
 
@@ -206,6 +205,7 @@ impl AppState {
         self.answer_waiting = None;
         self.ai_turn = Default::default();
         self.missing.clear();
+        self.files.reset_for_project(path.is_some());
         self.preview_drag = None;
         self.comment_kept = Default::default();
         self.ending_chat = false;

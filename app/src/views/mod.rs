@@ -6,6 +6,7 @@ pub mod connect;
 pub mod cutter;
 pub mod empty;
 pub mod export;
+pub mod files;
 pub mod home;
 pub mod import;
 pub mod inspector;
@@ -96,6 +97,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         if s.screen == Screen::Editor {
             my_style::dialogs(s, k, t, &mut overlays);
             import::view(s, k, t, &mut overlays);
+            files::view(s, k, t, &mut overlays);
         }
         my_style::import_dialog(s, k, t, &mut overlays);
         if s.screen == Screen::Home {
@@ -121,6 +123,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     });
                 if toast_item.error {
                     toast = toast.icon(k, &crate::theme::icons::CLOSE);
+                }
+                if let Some(show_path) = toast_item.show_path.clone() {
+                    toast = toast.action(k, "Show", true, move |_: &mut AppState, tx: &mut Tx| {
+                        let _ = tx.reveal_path(&show_path);
+                    });
                 }
                 region = region.toast(toast.build(k));
             }

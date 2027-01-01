@@ -112,6 +112,7 @@ pub enum JobEvent {
     /// The AI wants to speak, and the voices aren't here.
     VoicesWanted { reply_tx: Sender<ToolReply> },
     Voices(crate::voices::Event),
+    Files(crate::files::Event),
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -139,6 +140,7 @@ impl JobEvent {
                 | Self::VoicesWanted { .. }
                 | Self::GraphicMade { .. }
                 | Self::SoundLevelled { .. }
+                | Self::Files(_)
                 | Self::AgentEvent(_)
         )
     }
@@ -750,6 +752,11 @@ pub fn spawn_export(
                 s.send(event);
             }
         };
+        let missing = crate::files::missing_used_for_export(&project);
+        if !missing.is_empty() {
+            tell(JobEvent::Files(crate::files::Event::MissingForExport(missing)));
+            return;
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let out_path = free_path(&wanted);
             genshorts_media::export(&project, &out_path, &settings, &|p| tell(JobEvent::ExportProgress(p)), &cancel)
@@ -772,8 +779,19 @@ pub fn free_path(wanted: &Path) -> PathBuf {
 }
 
 /// Saves the project, and puts it first among the recent ones if `remember`.
-pub fn spawn_save_project(sender: JobSender, project: Arc<Project>, path: PathBuf, remember: bool) {
+pub fn spawn_save_project(
+    sender: JobSender,
+    project: Arc<Project>,
+    path: PathBuf,
+    remember: bool,
+    keep_previous: crate::files::KeepPrevious,
+) {
     spawn_write(sender, "Saving project", path, move |s, path| {
+        let prev_bytes = if keep_previous != crate::files::KeepPrevious::Skip {
+            crate::files::read_previous_if_due(path, keep_previous)
+        } else {
+            None
+        };
         let result = (|| {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
@@ -784,7 +802,13 @@ pub fn spawn_save_project(sender: JobSender, project: Arc<Project>, path: PathBu
         if remember && result.is_ok() {
             record_recent_project(path);
         }
+        let ok = result.is_ok();
         s.send(JobEvent::Saved { path: path.to_path_buf(), result });
+        if ok
+            && let Some(bytes) = prev_bytes
+        {
+            crate::files::keep_previous_version(path, &bytes);
+        }
     });
 }
 

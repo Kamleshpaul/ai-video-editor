@@ -100,6 +100,7 @@ fn media_strip(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 std::mem::discriminant(&asset.kind).hash(&mut hasher);
                 asset.duration.to_bits().hash(&mut hasher);
                 s.asset_posters.contains_key(&asset.id).hash(&mut hasher);
+                s.missing.contains(&asset.id).hash(&mut hasher);
             }
             if let TimelineDrag::AddAsset { asset_id, .. } = &s.timeline_drag {
                 asset_id.hash(&mut hasher);
@@ -140,6 +141,27 @@ fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .child(text("Import").font(k.ty.ui_compact).color(t.text_primary));
 
     let mut items = row().gap(6.0).center_y().grow(1.0).min_w(0.0).scroll_x();
+    if s.strip == Strip::Media && !s.missing.is_empty() {
+        let count = s.missing.len();
+        let label = if count == 1 { "1 moved".to_string() } else { format!("{count} moved") };
+        items = items.child(
+            row()
+                .key("media-missing-btn")
+                .role("button")
+                .label("Find moved files")
+                .h(28.0)
+                .px(9.0)
+                .gap(5.0)
+                .radius(6.0)
+                .center_y()
+                .fill(k.c.layer_02)
+                .border(1.0, t.warning)
+                .hover(k.c.hover)
+                .on_press(|st: &mut AppState| st.open_missing_dialog())
+                .child(icon(&glyphs::ALERT, 12.0).color(t.warning))
+                .child(text(label).font(TextStyle::new(11.0, 550.0)).color(t.warning)),
+        );
+    }
     match s.strip {
         Strip::Media => {}
         Strip::Transitions => {
@@ -158,7 +180,10 @@ fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         let kind = asset.kind;
         let dur_frames = asset_duration_frames(p, asset);
         let poster = s.asset_posters.get(&asset.id);
-        let dur_text = if kind == AssetKind::Image {
+        let is_missing = s.missing.contains(&asset.id);
+        let dur_text = if is_missing {
+            "Moved".to_string()
+        } else if kind == AssetKind::Image {
             "IMG".to_string()
         } else {
             format_secs(asset.duration)
@@ -204,14 +229,18 @@ fn media_strip_inner(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                 .radius(6.0)
                 .center_y()
                 .fill(k.c.layer_02)
-                .border(1.0, if is_dragged_src { t.accent } else { t.border_hairline })
+                .border(1.0, if is_missing { t.warning } else if is_dragged_src { t.accent } else { t.border_hairline })
                 .opacity(if is_dragged_src { 0.55 } else { 1.0 })
                 .hover(k.c.hover)
                 .on_press(move |st: &mut AppState| {
-                    let _ = st.apply_edit(
-                        "Add clip",
-                        &[EditCommand::AddClip { asset: aid.clone(), track: None, at: None, source_in: 0.0, source_out: None, fit: None }],
-                    );
+                    if st.missing.contains(&aid) {
+                        st.open_missing_dialog();
+                    } else {
+                        let _ = st.apply_edit(
+                            "Add clip",
+                            &[EditCommand::AddClip { asset: aid.clone(), track: None, at: None, source_in: 0.0, source_out: None, fit: None }],
+                        );
+                    }
                 })
                 .drag_threshold(5.0)
                 .on_drag_payload(move |_st: &AppState| {

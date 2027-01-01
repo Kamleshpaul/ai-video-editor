@@ -84,6 +84,71 @@ pub fn full_path(path: &Path) -> std::io::Result<PathBuf> {
     Ok(full.to_str().and_then(plain).map_or_else(|| full.clone(), PathBuf::from))
 }
 
+/// *Blocking.* Free bytes available on the disk containing `path`, if the system tells us.
+pub fn free_space(path: &Path) -> Option<u64> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    if cfg!(windows) {
+        let out = command("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-Item -LiteralPath $env:GENSHORTS_FILE | ForEach-Object { (Get-PSDrive $_.PSDrive.Name).Free }",
+            ])
+            .env("GENSHORTS_FILE", probe)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        return String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok();
+    }
+    let out = command("df").args(["-Pk"]).arg(probe).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+/// *Blocking.* Local timezone offset from UTC in seconds (positive east of UTC).
+pub fn local_utc_offset_secs() -> i64 {
+    if cfg!(windows) {
+        let out = command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "[int][System.DateTimeOffset]::Now.Offset.TotalSeconds"])
+            .output();
+        return out
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().ok())
+            .unwrap_or(0);
+    }
+    let out = command("date").arg("+%z").output();
+    out.ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_utc_offset(String::from_utf8_lossy(&o.stdout).trim()))
+        .unwrap_or(0)
+}
+
+fn parse_utc_offset(s: &str) -> Option<i64> {
+    if s.len() != 5 {
+        return None;
+    }
+    let sign = match s.as_bytes()[0] {
+        b'+' => 1i64,
+        b'-' => -1i64,
+        _ => return None,
+    };
+    let hh: i64 = s[1..3].parse().ok()?;
+    let mm: i64 = s[3..5].parse().ok()?;
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
 fn plain(path: &str) -> Option<&str> {
     path.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':'))
 }

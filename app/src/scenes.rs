@@ -74,6 +74,11 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("mine-style", scene_mine_style),
     ("mine-start-style", scene_mine_start_style),
     ("mine-export", scene_mine_export),
+    ("missing-files", scene_missing_files),
+    ("earlier-versions", scene_earlier_versions),
+    ("earlier-versions-busy", scene_earlier_versions_busy),
+    ("copy-project", scene_copy_project),
+    ("copy-project-progress", scene_copy_project_progress),
 ];
 
 /// The import window, ready to search.
@@ -1308,4 +1313,62 @@ fn synth_preview_reel(w: u32, h: u32) -> Pixels {
         }
     }
     Pixels::from_rgba(w, h, rgba)
+}
+
+fn scene_missing_files(s: &mut AppState) {
+    scene_editing(s);
+    let ids: Vec<_> = s.history.project().assets.iter().take(2).map(|a| a.id.clone()).collect();
+    s.missing = ids.into_iter().collect();
+    s.files.missing_open = true;
+    s.files.missing_error = Some("That file is 3 s, but this project uses up to 8.5 s of it.".into());
+}
+
+fn scene_earlier_versions(s: &mut AppState) {
+    scene_editing(s);
+    s.project_path = Some(PathBuf::from("/Users/alex/Movies/Genshorts/Kyoto walk.genshorts"));
+    s.files.versions_open = true;
+    s.files.versions = vec![
+        crate::files::VersionEntry {
+            path: PathBuf::from("/tmp/v1.genshorts"),
+            millis: 1,
+            when: "Today 14:20".into(),
+            seconds: 42.0,
+            clips: 8,
+            bytes: 12_400,
+        },
+        crate::files::VersionEntry {
+            path: PathBuf::from("/tmp/v2.genshorts"),
+            millis: 2,
+            when: "Today 13:55".into(),
+            seconds: 38.0,
+            clips: 7,
+            bytes: 11_800,
+        },
+        crate::files::VersionEntry {
+            path: PathBuf::from("/tmp/v3.genshorts"),
+            millis: 3,
+            when: "Yesterday 18:05".into(),
+            seconds: 21.0,
+            clips: 4,
+            bytes: 8_200,
+        },
+    ];
+}
+
+fn scene_earlier_versions_busy(s: &mut AppState) {
+    scene_earlier_versions(s);
+    s.agent_busy = true;
+}
+
+fn scene_copy_project(s: &mut AppState) {
+    scene_editing(s);
+    s.files.copy_open = true;
+    s.files.copy_dest = Some(PathBuf::from("/Users/alex/Desktop"));
+}
+
+fn scene_copy_project_progress(s: &mut AppState) {
+    scene_copy_project(s);
+    s.files.copy_running = true;
+    s.files.copy_progress = 0.62;
+    s.files.copy_status = "Copying 3 of 5…".into();
 }
