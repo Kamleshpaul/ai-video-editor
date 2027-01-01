@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use genshorts_agent::{AgentEffort, AgentInfo, AgentKind, AgentModel};
 
 /// Kept between launches.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// They have been asked once whether to connect an AI.
@@ -31,6 +31,38 @@ pub struct Settings {
     /// The name they last saved one under.
     pub style_name: Option<String>,
     pub theme: crate::theme::Theme,
+    /// Ask GitHub once a day whether a newer version is out.
+    #[serde(default = "yes")]
+    pub check_updates: bool,
+    /// Unix time (seconds) of the last version check.
+    pub last_update_check: Option<u64>,
+    /// Version the person closed the notice for, so it isn't shown again.
+    pub dismissed_update: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            welcomed: false,
+            by_hand: false,
+            agent: None,
+            model: None,
+            effort: None,
+            favorites: Vec::new(),
+            tokens: Vec::new(),
+            spoken: None,
+            my_style: None,
+            style_name: None,
+            theme: crate::theme::Theme::default(),
+            check_updates: true,
+            last_update_check: None,
+            dismissed_update: None,
+        }
+    }
 }
 
 /// An agent, its model and how hard it thinks.

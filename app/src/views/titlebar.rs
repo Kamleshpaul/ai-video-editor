@@ -356,14 +356,44 @@ pub fn view(
         .child(right)
 }
 
-/// Light, dark or as the computer is, behind a picture of how it is now.
+/// Light, dark or as the computer is, and update notices, behind a picture of how it is now.
 fn theme_button(s: &AppState, k: &Kit, t: GenshortsTokens, overlays: &mut Vec<El>) -> El {
     if s.theme_menu_open {
-        let mut menu = menu("theme-menu", 180.0, k, t);
+        let mut menu = menu("theme-menu", 236.0, k, t);
         for (theme, label) in Theme::ALL {
             let row = menu_row(glyphs::theme(theme), label, "", k, t, move |st, tx| st.choose_theme(theme, tx));
             menu = menu.child(row.key(format!("theme-{theme:?}")).fill(if theme == s.settings.theme { t.accent_soft } else { Color::TRANSPARENT }));
         }
+        let check_on = s.settings.check_updates;
+        menu = menu.child(super::h_rule("theme-sep-updates", t)).child(
+            row()
+                .key("setting-check-updates")
+                .role("checkbox")
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .radius(5.0)
+                .center_y()
+                .justify_between()
+                .hover(k.c.hover)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|st: &mut AppState| {
+                    st.set_check_updates(!st.settings.check_updates);
+                })
+                .child(
+                    text("Tell me about new versions")
+                        .font(k.ty.ui_compact)
+                        .color(t.text_primary),
+                )
+                .child(
+                    el().size(15.0, 15.0)
+                        .radius(4.0)
+                        .center()
+                        .fill(if check_on { t.accent } else { Color::TRANSPARENT })
+                        .border(1.0, if check_on { t.accent } else { t.border_strong })
+                        .children(check_on.then(|| icon(&icons::CHECK, 10.0).color(Color::WHITE))),
+                ),
+        );
         let behind = el().key("theme-backdrop").absolute(0.0, 0.0).w_full().h_full();
         overlays.push(behind.on_press(|st: &mut AppState| st.theme_menu_open = false));
         overlays.push(menu.anchored("theme-trigger", Side::Bottom, Align::End, 6.0));

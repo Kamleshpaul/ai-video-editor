@@ -110,6 +110,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             overlays.push(context_menu_overlay(s, menu, window, k, t));
         }
 
+        // Bring-back-a-cut popover.
+        if let Some(pop) = &s.cut_popover {
+            let window = cx.layout_size("genshorts-root").unwrap_or([1360.0, 860.0]);
+            if let Some(el) = cut_popover_overlay(s, pop, window, k, t) {
+                overlays.push(el);
+            }
+        }
+
+        // Quiet new-version notice (never shown over export or while AI is working).
+        if s.should_show_update_notice()
+            && let Some(notice) = &s.update_notice
+        {
+            // Over the preview, so the tabs beside it stay free.
+            let beside = if s.inspector_open { s.inspector_width.max(240.0) } else { 0.0 };
+            overlays.push(update_notice_overlay(notice, beside, k, t));
+        }
+
         // Toasts in bottom-right above timeline.
         if !s.toasts.is_empty() {
             let mut region = ToastRegion::new();
@@ -172,6 +189,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .w_full()
             .h_full()
             .fill(t.surface_canvas)
+            .on_window_focus(|st: &mut AppState, focused, _| {
+                if !focused {
+                    st.release_holds();
+                }
+            })
             .on_drop_files(|st: &mut AppState, paths, _| {
                 st.drop_hover = false;
                 st.import_paths(paths);
@@ -300,6 +322,181 @@ fn h_resize_handle(
             }
         })
         .child(el().w_full().h(1.0).fill(t.border_hairline))
+}
+
+fn cut_popover_overlay(
+    s: &AppState,
+    pop: &crate::state::CutPopover,
+    window: [f32; 2],
+    k: &Kit,
+    t: GenshortsTokens,
+) -> Option<El> {
+    let p = s.history.project();
+    let cut = genshorts_core::removed_cuts(p)
+        .into_iter()
+        .find(|c| c.left_clip == pop.left_clip && c.right_clip == pop.right_clip)?;
+
+    let dismiss = el()
+        .key("cut-popover-dismiss")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .on_press(|st: &mut AppState| {
+            st.cut_popover = None;
+        });
+
+    let w = 248.0;
+    let x = (pop.pos[0] - w / 2.0).clamp(8.0, (window[0] - w - 8.0).max(8.0));
+    let (top, bottom) = if pop.pos[1] > window[1] / 2.0 {
+        (None, Some((window[1] - pop.pos[1] + 10.0).max(8.0)))
+    } else {
+        (Some(pop.pos[1].max(48.0) + 10.0), None)
+    };
+
+    let left = cut.left_clip.clone();
+    let right = cut.right_clip.clone();
+    let mut body = col()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&icons::SCISSORS, 12.0).color(t.accent_text))
+                .child(
+                    text(format!("Cut here: {:.1} s", cut.seconds))
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(t.text_primary),
+                ),
+        );
+
+    if !cut.words.is_empty() {
+        body = body.child(
+            text(format!("\"{}\"", cut.words_preview(110)))
+                .font(k.ty.small)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+
+    body = body.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(6.0)
+            .child(
+                Button::new("Bring back")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |st: &mut AppState| {
+                        let _ = st.apply_edit(
+                            "Bring back cut",
+                            &[EditCommand::RestoreCut {
+                                left_clip: left.clone(),
+                                right_clip: right.clone(),
+                            }],
+                        );
+                        st.cut_popover = None;
+                    })
+                    .build(k)
+                    .key("cut-popover-restore"),
+            ),
+    );
+
+    let card = col()
+        .key("cut-popover-card")
+        .pin(Some(x), top, None, bottom)
+        .w(w)
+        .padding(12.0)
+        .radius(10.0)
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_strong)
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 8.0,
+            blur: 24.0,
+            spread: 0.0,
+            color: Color::srgba(0x00000055),
+            inset: false,
+        })
+        .child(body);
+
+    Some(
+        el().key("cut-popover-overlay")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .child(dismiss)
+            .child(card),
+    )
+}
+
+fn update_notice_overlay(
+    notice: &crate::updates::UpdateNotice,
+    beside: f32,
+    k: &Kit,
+    t: GenshortsTokens,
+) -> El {
+    let url = notice.url.clone();
+    row()
+        .key("update-notice")
+        .pin(None, Some(crate::views::titlebar::TITLEBAR_H + 10.0), Some(beside + 14.0), None)
+        .h(34.0)
+        .pl(12.0)
+        .pr(6.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .border(1.0, t.border_strong)
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 6.0,
+            blur: 18.0,
+            spread: 0.0,
+            color: Color::srgba(0x00000038),
+            inset: false,
+        })
+        .child(
+            text(format!("Genshorts {} is out", notice.version))
+                .font(TextStyle::new(12.0, 500.0))
+                .color(t.text_primary),
+        )
+        .child(
+            el().key("update-notice-open")
+                .role("button")
+                .px(8.0)
+                .h(22.0)
+                .radius(5.0)
+                .center()
+                .fill(t.accent_soft)
+                .hover(k.c.hover)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |_st: &mut AppState, tx: &mut Tx| {
+                    if crate::updates::allowed_url(&url) {
+                        let _ = tx.open_url(&url);
+                    }
+                })
+                .child(
+                    text("See what's new")
+                        .font(TextStyle::new(11.5, 500.0))
+                        .color(t.accent_text),
+                ),
+        )
+        .child(
+            el().key("update-notice-close")
+                .role("button")
+                .label("Close notice")
+                .size(22.0, 22.0)
+                .radius(5.0)
+                .center()
+                .hover(k.c.hover)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|st: &mut AppState| {
+                    st.dismiss_update_notice();
+                })
+                .child(icon(&icons::CLOSE, 11.0).color(t.text_muted)),
+        )
 }
 
 fn context_menu_overlay(

@@ -7,6 +7,7 @@ mod patch;
 mod repair;
 mod validate;
 
+pub use cuts::{MIN_CUT_SECONDS, RemovedCut, removed_cut_between, removed_cuts, skipped_frames};
 pub(crate) use repair::repair;
 pub(crate) use validate::check_style_pack;
 
@@ -90,6 +91,13 @@ pub enum EditCommand {
         min_seconds: f64,
         #[serde(default = "tenth")]
         keep_seconds: f64,
+    },
+    /// Bring back footage skipped at the join between two touching clips from the same asset at
+    /// the same speed (the reverse of cutting). On v1, unlocked non-audio tracks ripple later;
+    /// audio tracks stay put.
+    RestoreCut {
+        left_clip: Id,
+        right_clip: Id,
     },
     /// New edges on the timeline. Moving the head changes `source_in`. Clamped to the source and
     /// to neighbours; with `ripple`, later clips on the track move with the tail (v1 rules as in
@@ -326,6 +334,9 @@ pub fn apply(project: &mut Project, command: &EditCommand) -> Result<EditOutcome
         EditCommand::CutWords { asset, ranges } => cuts::apply_cut_words(project, asset, ranges),
         EditCommand::RemoveSilences { min_seconds, keep_seconds } => {
             cuts::apply_remove_silences(project, *min_seconds, *keep_seconds)
+        }
+        EditCommand::RestoreCut { left_clip, right_clip } => {
+            cuts::apply_restore_cut(project, left_clip, right_clip)
         }
         EditCommand::Trim { clip, start, end, ripple } => {
             apply_trim(project, clip, *start, *end, *ripple)

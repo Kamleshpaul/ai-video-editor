@@ -96,7 +96,8 @@ where two clips meet to change what happens there.
 | Split at the playhead | B |
 | Cut away what's before or after the playhead | Q or W |
 | Copy, paste, duplicate | ⌘C, ⌘V, ⌘D |
-| Select several clips | Shift-click |
+| Select several clips | Shift-click, or drag a box on empty timeline (Shift to add) |
+| Bring back a cut | Zoom in, press the scissors mark on the join, press "Bring back" |
 | Go to the next or last cut | ↓ or ↑ |
 | Move one frame, or ten | ← or →, with Shift for ten |
 | Watch full screen | F |
@@ -111,7 +112,9 @@ one half, a corner or a framed card. There you can also set its size, choose whi
 seen, and turn on "Glide here from the last clip".
 
 The sun or moon at the top right switches the window between light and dark, or lets it follow your
-computer.
+computer, and holds the toggle for new version notices (on by default, checked once a day without
+sending anything personal). While you drag, trim, move a slider or edit a field, edits from the AI
+wait and apply in order right after you let go.
 
 ## Build it yourself
 

@@ -43,6 +43,7 @@ EditCommand examples:
 - cut_range: {"op":"cut_range","start":30,"end":60}
 - cut_words: {"op":"cut_words","asset":"a1","ranges":[[2,4],[9,9]]}
 - remove_silences: {"op":"remove_silences","min_seconds":0.5,"keep_seconds":0.1}
+- restore_cut: {"op":"restore_cut","left_clip":"c1","right_clip":"c2"}
 - trim: {"op":"trim","clip":"c1","start":15,"end":120,"ripple":true}
 - move_clip: {"op":"move_clip","clip":"c2","start":0,"track":"v1"}
 - duplicate_clip: {"op":"duplicate_clip","clip":"c1","at":240}
@@ -182,7 +183,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "get_project",
-            "description": "Returns a compact summary of the open project (anything left out has its default value): canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), current style, caption settings, style references, the user's open comments, selection, and playhead.",
+            "description": "Returns a compact summary of the open project (anything left out has its default value): canvas (width, height, fps, background), assets, tracks and clips (in both frames and seconds), cuts where footage was skipped (with `left`/`right` clip ids for `restore_cut`), current style, caption settings, style references, the user's open comments, selection, and playhead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -237,6 +238,7 @@ pub fn definitions() -> Vec<Value> {
                                         "cut_range",
                                         "cut_words",
                                         "remove_silences",
+                                        "restore_cut",
                                         "trim",
                                         "move_clip",
                                         "duplicate_clip",
@@ -703,6 +705,6 @@ mod tests {
         }
 
         assert_eq!(seen_ops, enum_ops, "documented examples and op enum must match");
-        assert_eq!(seen_ops.len(), 36, "expected all 36 EditCommand variants documented");
+        assert_eq!(seen_ops.len(), 37, "expected all 37 EditCommand variants documented");
     }
 }

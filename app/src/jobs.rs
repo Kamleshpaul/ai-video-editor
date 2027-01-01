@@ -123,6 +123,10 @@ pub enum JobEvent {
         message: String,
         error: bool,
     },
+    UpdateChecked {
+        checked_at: u64,
+        notice: Option<crate::updates::UpdateNotice>,
+    },
 }
 
 impl JobEvent {

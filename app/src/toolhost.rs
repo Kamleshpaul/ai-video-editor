@@ -374,7 +374,7 @@ fn tool_get_project(state: &AppState) -> ToolReply {
             asset
         })
         .collect();
-    let summary = json!({
+    let mut summary = json!({
         "name": p.name,
         "canvas": p.canvas,
         "duration_frames": p.duration(),
@@ -397,6 +397,27 @@ fn tool_get_project(state: &AppState) -> ToolReply {
         }).collect::<Vec<_>>(),
         "undo_label": state.history.undo_label(),
     });
+    let cuts = genshorts_core::removed_cuts(p);
+    if !cuts.is_empty() {
+        summary["cuts"] = Value::Array(
+            cuts.into_iter()
+                .map(|c| {
+                    let mut entry = json!({
+                        "track": c.track,
+                        "left": c.left_clip,
+                        "right": c.right_clip,
+                        "at": c.at,
+                        "s": hundredths(p.seconds(c.at)),
+                        "removed_s": hundredths(c.seconds),
+                    });
+                    if !c.words.is_empty() {
+                        entry["words"] = json!(c.words_preview(80));
+                    }
+                    entry
+                })
+                .collect(),
+        );
+    }
     // Agents cut off long replies, so nothing here is padding.
     ToolReply::text(serde_json::to_string(&summary).unwrap_or_default())
 }

@@ -29,12 +29,15 @@ mod state;
 mod surface;
 mod theme;
 mod toolhost;
+mod updates;
 mod views;
 mod voices;
 mod youtube;
 
 #[cfg(test)]
 mod cover_check_tests;
+#[cfg(test)]
+mod features_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
@@ -97,7 +100,14 @@ fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis(100));
     }
     // An idle window draws nothing, so timed work has to ask for its own wake-up.
-    let next = s.toasts.iter().map(|t| t.expires_at).chain(s.autosave_due).reduce(f64::min);
+    let next = s
+        .toasts
+        .iter()
+        .map(|t| t.expires_at)
+        .chain(s.autosave_due)
+        .chain(s.update_check_due)
+        .chain(s.next_waiting_edit_wake())
+        .reduce(f64::min);
     if let Some(due) = next {
         tx.wake_after(std::time::Duration::from_secs_f64((due - secs).clamp(0.01, 60.0)));
     }

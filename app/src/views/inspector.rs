@@ -297,7 +297,13 @@ fn clip_tab(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
                             .on_edit(|st: &mut AppState| &mut st.caption_edit_cache)
                             .on_submit(|st: &mut AppState, _| st.sync_title())
                             .build(k)
-                            .w_full(),
+                            .w_full()
+                            .on_focus_within_change(|st: &mut AppState, focused, _| {
+                                st.editing_project_field = focused;
+                                if !focused {
+                                    st.sync_title();
+                                }
+                            }),
                     ),
                 )
                 .child(
@@ -1063,7 +1069,14 @@ pub fn slider_row(
                 .range(min..=max)
                 .fill()
                 .on_change(move |st: &mut AppState, v: f32, done: bool| {
-                    // Until it is let go, the value is only tried out in the preview.
+                    // Until it is let go, the value is only tried out in the preview, and AI edits wait.
+                    st.holding_slider = if done {
+                        None
+                    } else if st.inspector_tab == InspectorTab::Clip {
+                        Some(st.selected_clips.first().cloned().unwrap_or_default())
+                    } else {
+                        Some(String::new())
+                    };
                     st.trying = !done;
                     on_set(st, v);
                     st.trying = false;

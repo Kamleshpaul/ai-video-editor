@@ -1,11 +1,355 @@
 //! Shared timeline range-cutting routine used by `CutRange`, `CutWords`, `RemoveSilences`,
 //! and v1 ripple deletes.
 use crate::edit::validate::{
-    asset_not_found, check_f64, check_frame, drop_dangling_transitions, locked_track_err,
-    MAX_SECONDS,
+    asset_not_found, check_f64, check_frame, clip_not_found, drop_dangling_transitions,
+    find_clip_pos, locked_track_err, max_frames_for_media, MAX_FRAMES, MAX_SECONDS,
 };
 use crate::edit::{EditError, EditOutcome};
 use crate::model::*;
+use serde::{Deserialize, Serialize};
+
+/// Skips shorter than this (in timeline seconds) are ignored when listing removed cuts.
+pub const MIN_CUT_SECONDS: f64 = 0.1;
+
+/// A place on a track where two touching clips skip part of the same source file at the same speed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemovedCut {
+    pub track: Id,
+    pub left_clip: Id,
+    pub right_clip: Id,
+    /// Timeline frame where the two clips meet.
+    pub at: Frame,
+    /// First skipped second in the source file.
+    pub source_from: f64,
+    /// End of the skipped span in the source file.
+    pub source_to: f64,
+    /// Timeline seconds that bringing this cut back restores.
+    pub seconds: f64,
+    /// Timeline frames that bringing this cut back restores.
+    pub frames: Frame,
+    /// Spoken words skipped between the two clips.
+    pub words: Vec<String>,
+}
+
+impl RemovedCut {
+    /// Joins the skipped words into a short preview, ending with `…` when longer than `max_chars`.
+    pub fn words_preview(&self, max_chars: usize) -> String {
+        let joined = self.words.join(" ");
+        if joined.chars().count() <= max_chars {
+            return joined;
+        }
+        let take = max_chars.saturating_sub(1);
+        let cut: String = joined.chars().take(take).collect();
+        let trimmed = cut.rfind(' ').filter(|&i| i >= take / 2).map_or(cut.as_str(), |i| &cut[..i]);
+        format!("{}…", trimmed.trim_end_matches([',', '.', ';', ':']))
+    }
+}
+
+/// Checks whether the join between `track.clips[left_idx]` and `track.clips[left_idx + 1]` skips
+/// at least [`MIN_CUT_SECONDS`] of the same non-image asset at the same speed.
+pub fn removed_cut_between(project: &Project, track: &Track, left_idx: usize) -> Option<RemovedCut> {
+    let left = track.clips.get(left_idx)?;
+    let right = track.clips.get(left_idx + 1)?;
+    let (asset_id, src_from, src_to, _speed, frames) =
+        skip_between(project, left, right, true)?;
+    let fps = f64::from(project.canvas.fps.max(1));
+    let seconds = frames as f64 / fps;
+    let words = project
+        .asset(asset_id)
+        .and_then(|a| a.transcript.as_ref())
+        .map(|t| {
+            t.words
+                .iter()
+                .filter(|w| {
+                    let mid = 0.5 * (w.start + w.end);
+                    mid >= src_from && mid < src_to && !w.text.trim().is_empty()
+                })
+                .map(|w| w.text.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(RemovedCut {
+        track: track.id.clone(),
+        left_clip: left.id.clone(),
+        right_clip: right.id.clone(),
+        at: right.start,
+        source_from: src_from,
+        source_to: src_to,
+        seconds,
+        frames,
+        words,
+    })
+}
+
+/// How many frames the cut after `track.clips[left_idx]` skips, without looking up its words:
+/// cheap enough to ask for every clip on every frame drawn.
+pub fn skipped_frames(project: &Project, track: &Track, left_idx: usize) -> Option<Frame> {
+    let (left, right) = (track.clips.get(left_idx)?, track.clips.get(left_idx + 1)?);
+    skip_between(project, left, right, true).map(|(.., frames)| frames)
+}
+
+/// Lists every join on every non-text track where at least [`MIN_CUT_SECONDS`] of source was skipped.
+pub fn removed_cuts(project: &Project) -> Vec<RemovedCut> {
+    let mut out = Vec::new();
+    for track in &project.tracks {
+        if track.kind == TrackKind::Text || track.clips.len() < 2 {
+            continue;
+        }
+        for i in 0..track.clips.len() - 1 {
+            if let Some(cut) = removed_cut_between(project, track, i) {
+                out.push(cut);
+            }
+        }
+    }
+    out
+}
+
+/// Returns `(asset_id, src_from, src_to, speed, timeline_frames)` if `left` and `right` touch and
+/// skip source footage from the same non-image asset at the same speed.
+fn skip_between<'a>(
+    project: &Project,
+    left: &'a Clip,
+    right: &'a Clip,
+    ignore_tiny: bool,
+) -> Option<(&'a str, f64, f64, f64, Frame)> {
+    if left.end() != right.start {
+        return None;
+    }
+    let (
+        ClipContent::Media { asset: la, source_in: lin, speed: ls, .. },
+        ClipContent::Media { asset: ra, source_in: rin, speed: rs, .. },
+    ) = (&left.content, &right.content)
+    else {
+        return None;
+    };
+    if la != ra {
+        return None;
+    }
+    let speed = f64::from(*ls);
+    if !speed.is_finite() || speed <= 0.0 || (speed - f64::from(*rs)).abs() > 1e-4 {
+        return None;
+    }
+    let asset = project.asset(la)?;
+    if asset.kind == AssetKind::Image {
+        return None;
+    }
+    let fps = f64::from(project.canvas.fps.max(1));
+    let left_src_out = lin + (left.duration as f64 / fps) * speed;
+    let skip_source = rin - left_src_out;
+    if !skip_source.is_finite() || skip_source <= 0.0 {
+        return None;
+    }
+    let frames = ((skip_source / speed) * fps).round() as Frame;
+    if frames <= 0 {
+        return None;
+    }
+    if ignore_tiny && (frames as f64 / fps) < MIN_CUT_SECONDS - 1e-6 {
+        return None;
+    }
+    Some((la.as_str(), left_src_out, *rin, speed, frames))
+}
+
+fn clips_can_merge(left: &Clip, right: &Clip) -> bool {
+    let same_fit = matches!(
+        (&left.content, &right.content),
+        (ClipContent::Media { fit: lf, .. }, ClipContent::Media { fit: rf, .. }) if lf == rf
+    );
+    same_fit
+        && left.transform == right.transform
+        && left.volume == right.volume
+        && left.motion == right.motion
+        && left.color == right.color
+        && left.effects == right.effects
+        && left.behind == right.behind
+        && left.duck == right.duck
+        && right.transition.is_none()
+        && right.glide == 0
+        && left.fade_out == 0
+        && right.fade_in == 0
+}
+
+/// Restores `frames` at the join between `track.clips[li]` and `track.clips[li + 1]`, merging them
+/// when their looks match and there is no transition or inner fade at the join, otherwise growing
+/// `left` and shifting `right` (keeping both clips' looks and any transition). Always shifts clips
+/// after `right` later by `frames`.
+fn restore_pair_on_track(track: &mut Track, li: usize, frames: Frame) {
+    let ri = li + 1;
+    let merge = clips_can_merge(&track.clips[li], &track.clips[ri]);
+    if merge {
+        let right = track.clips.remove(ri);
+        let left = &mut track.clips[li];
+        left.duration += frames + right.duration;
+        left.fade_out = right.fade_out;
+        for c in &mut track.clips[li + 1..] {
+            c.start = c.start.saturating_add(frames);
+        }
+    } else {
+        track.clips[li].duration += frames;
+        for c in &mut track.clips[ri..] {
+            c.start = c.start.saturating_add(frames);
+        }
+    }
+    drop_dangling_transitions(track);
+}
+
+/// Reverses a cut of `frames` at `at` on a follower (non-audio) track.
+/// - If two clips meet at `at` with a matching source skip, restores that join too.
+/// - Clips starting at or after `at` move later by `frames`.
+/// - A clip spanning `at` stays whole (no hole): titles and images grow by `frames`; videos grow
+///   by `frames` when their source has room, otherwise keep their length.
+fn restore_follower_track(
+    project: &mut Project,
+    ti: usize,
+    at: Frame,
+    frames: Frame,
+    images: &[Id],
+) {
+    let fps = f64::from(project.canvas.fps.max(1));
+    let matching_join = (0..project.tracks[ti].clips.len().saturating_sub(1)).find(|&i| {
+        let left = &project.tracks[ti].clips[i];
+        let right = &project.tracks[ti].clips[i + 1];
+        right.start == at
+            && skip_between(project, left, right, false)
+                .is_some_and(|(_, _, _, _, skip_f)| (skip_f - frames).abs() <= 1)
+    });
+    if let Some(li) = matching_join {
+        restore_pair_on_track(&mut project.tracks[ti], li, frames);
+        return;
+    }
+
+    // Check which spanning media clips can extend without running past the end of their source.
+    let can_grow: Vec<bool> = project.tracks[ti]
+        .clips
+        .iter()
+        .map(|c| {
+            if !(c.start < at && c.end() > at) {
+                return false;
+            }
+            let whole = c.asset_id().is_none_or(|a| images.iter().any(|p| p == a));
+            if whole {
+                return true;
+            }
+            if let ClipContent::Media { asset, source_in, speed, .. } = &c.content
+                && let Some(a) = project.asset(asset)
+                && let Ok(max_f) = max_frames_for_media(a, *source_in, *speed, fps)
+            {
+                return c.duration.saturating_add(frames) <= max_f;
+            }
+            false
+        })
+        .collect();
+
+    for (c, grow) in project.tracks[ti].clips.iter_mut().zip(can_grow) {
+        if c.start >= at {
+            c.start = c.start.saturating_add(frames);
+        } else if grow {
+            c.duration = c.duration.saturating_add(frames);
+        }
+    }
+    drop_dangling_transitions(&mut project.tracks[ti]);
+}
+
+pub(crate) fn apply_restore_cut(
+    project: &mut Project,
+    left_id: &str,
+    right_id: &str,
+) -> Result<EditOutcome, EditError> {
+    let (lti, lci) = find_clip_pos(project, left_id).map_err(|_| clip_not_found(project, left_id))?;
+    let (rti, rci) = find_clip_pos(project, right_id).map_err(|_| clip_not_found(project, right_id))?;
+    if lti != rti {
+        return Err(EditError::new(format!(
+            "clips {left_id:?} and {right_id:?} are on different tracks ({:?} and {:?})",
+            project.tracks[lti].id, project.tracks[rti].id
+        )));
+    }
+    if project.tracks[lti].locked {
+        return Err(locked_track_err(&project.tracks[lti]));
+    }
+    if rci != lci + 1 {
+        return Err(EditError::new(format!(
+            "clips {left_id:?} and {right_id:?} are not neighbouring clips in order"
+        )));
+    }
+    let left = &project.tracks[lti].clips[lci];
+    let right = &project.tracks[lti].clips[rci];
+    if left.end() != right.start {
+        return Err(EditError::new(format!(
+            "clips {left_id:?} and {right_id:?} do not touch (gap from {} to {})",
+            left.end(),
+            right.start
+        )));
+    }
+    let (
+        ClipContent::Media { asset: la, source_in: lin, speed: ls, .. },
+        ClipContent::Media { asset: ra, source_in: rin, speed: rs, .. },
+    ) = (&left.content, &right.content)
+    else {
+        return Err(EditError::new("only neighbouring media clips can have a cut brought back"));
+    };
+    if la != ra {
+        return Err(EditError::new(format!(
+            "clips {left_id:?} and {right_id:?} use different assets ({la:?} and {ra:?})"
+        )));
+    }
+    let speed = f64::from(*ls);
+    if !speed.is_finite() || speed <= 0.0 || (speed - f64::from(*rs)).abs() > 1e-4 {
+        return Err(EditError::new(format!(
+            "clips {left_id:?} and {right_id:?} have different speeds ({ls}x and {rs}x)"
+        )));
+    }
+    let asset = project.asset(la).ok_or_else(|| asset_not_found(project, la))?;
+    if asset.kind == AssetKind::Image {
+        return Err(EditError::new("image clips have no skipped footage to bring back"));
+    }
+    let fps = f64::from(project.canvas.fps.max(1));
+    let left_src_out = lin + (left.duration as f64 / fps) * speed;
+    let skip_source = rin - left_src_out;
+    let frames = ((skip_source / speed) * fps).round() as Frame;
+    if !skip_source.is_finite() || skip_source <= 0.0 || frames <= 0 {
+        return Err(EditError::new(format!(
+            "no footage was skipped between {left_id:?} and {right_id:?}"
+        )));
+    }
+    if project.duration().checked_add(frames).is_none_or(|e| e > MAX_FRAMES) {
+        return Err(EditError::new("bringing this cut back would exceed maximum timeline length"));
+    }
+
+    let at = right.start;
+    let is_v1 = project.tracks[lti].id == "v1";
+    let follower_tracks = if is_v1 {
+        let mut tracks = Vec::new();
+        for (i, t) in project.tracks.iter().enumerate() {
+            if i == lti || t.kind == TrackKind::Audio {
+                continue;
+            }
+            if t.locked && t.clips.iter().any(|c| c.end() > at) {
+                return Err(locked_track_err(t));
+            }
+            tracks.push(i);
+        }
+        tracks
+    } else {
+        Vec::new()
+    };
+
+    let images: Vec<Id> = project
+        .assets
+        .iter()
+        .filter(|a| a.kind == AssetKind::Image)
+        .map(|a| a.id.clone())
+        .collect();
+
+    restore_pair_on_track(&mut project.tracks[lti], lci, frames);
+    for ti in follower_tracks {
+        restore_follower_track(project, ti, at, frames, &images);
+    }
+
+    let secs = project.seconds(frames);
+    Ok(EditOutcome {
+        created: Vec::new(),
+        summary: format!("Brought back {secs:.1} s"),
+    })
+}
 
 /// Padding before a cut word / next kept word so speech attacks are preserved without clipping.
 const WORD_LEAD_IN: f64 = 0.03;

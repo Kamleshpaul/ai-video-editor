@@ -6,8 +6,8 @@ use crate::filmstrip::{TILE, tiles};
 use crate::hand::{LANES, Look, Strip, is_cut};
 use crate::jobs;
 use crate::state::{
-    AppState, ContextMenuKind, ContextMenuState, DropPlacement, TimelineDrag, TimelineDragPayload,
-    TimelineFileDropPreview, format_secs,
+    AppState, BoxSelect, ContextMenuKind, ContextMenuState, CutPopover, DropPlacement,
+    TimelineDrag, TimelineDragPayload, TimelineFileDropPreview, format_secs,
 };
 use crate::theme::{GenshortsTokens, icons, mono_style};
 use crate::views::inspector::{EFFECTS, TRANSITIONS};
@@ -704,6 +704,9 @@ fn timeline_body(s: &AppState, k: &Kit, t: GenshortsTokens, lanes_w: f32, body_h
         .on_payload_hover(|st: &mut AppState, hover: &PayloadHover, tx: &mut Tx| {
             handle_lanes_stack_payload_hover(st, hover, tx);
         })
+        .on_drag(|st: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+            handle_box_select(st, *drag, tx);
+        })
         .child(ruler);
 
     for track in &p.tracks {
@@ -952,6 +955,9 @@ fn track_lane(s: &AppState, track: &Track, lane_w: f32, _k: &Kit, t: GenshortsTo
                 true.hash(&mut hasher);
                 before.start.hash(&mut hasher);
                 before.duration.hash(&mut hasher);
+                hash_clip_content(&mut hasher, &before.content);
+                genshorts_core::skipped_frames(p, track, i - 1).hash(&mut hasher);
+                s.cut_popover.as_ref().is_some_and(|pop| pop.right_clip == clip.id).hash(&mut hasher);
             } else {
                 false.hash(&mut hasher);
             }
@@ -1224,10 +1230,43 @@ fn cut_marks(s: &AppState, track: &Track, i: usize, lane_h: f32, t: GenshortsTok
                 .border(1.0, Color::srgba(0xffffffd0))
                 .cursor(rune::Cursor::Pointer)
                 .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                    st.cut_popover = None;
                     let pos = tx.press_point().map_or([200.0, 200.0], |p| [p.window_x, p.window_y]);
                     st.context_menu = Some(ContextMenuState { kind: ContextMenuKind::Cut(id.clone()), pos });
                 })
                 .child(icon(mark, if clip.transition.is_some() { 12.0 } else { 8.0 }).color(Color::WHITE)),
+        );
+    }
+    // Small scissors mark when something was skipped here and there's room beside the transition
+    // button and trim handles so it never crowds or blocks dragging.
+    if !track.locked
+        && let Some(left) = before
+        && clip.longest_transition(before) as f64 * ppf >= 72.0
+        && genshorts_core::skipped_frames(s.shown(), track, i - 1).is_some()
+    {
+        let open = s.cut_popover.as_ref().is_some_and(|pop| pop.right_clip == clip.id);
+        let (left_id, right_id) = (left.id.clone(), clip.id.clone());
+        marks.push(
+            el().key(format!("cut-bringback-{}", clip.id))
+                .role("button")
+                .label("Cut here")
+                .absolute(x + 11.0, 15.0)
+                .size(16.0, 15.0)
+                .radius(4.0)
+                .center()
+                .fill(if open { t.accent } else { Color::srgba(0x18191de0) })
+                .border(1.0, if open { Color::WHITE } else { Color::srgba(0xffffff98) })
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |st: &mut AppState, tx: &mut Tx| {
+                    st.context_menu = None;
+                    let pos = tx.press_point().map_or([240.0, 560.0], |p| [p.window_x, p.window_y]);
+                    st.cut_popover = Some(CutPopover {
+                        left_clip: left_id.clone(),
+                        right_clip: right_id.clone(),
+                        pos,
+                    });
+                })
+                .child(icon(&icons::SCISSORS, 9.5).color(Color::WHITE)),
         );
     }
     marks
@@ -2440,7 +2479,124 @@ fn render_drop_overlays(s: &AppState, mut lanes_col: El, t: GenshortsTokens) -> 
         }
     }
 
+    // Rubber-band selection box when dragging across an empty part of the timeline.
+    if let Some(b) = &s.box_select
+        && b.active
+    {
+        let x0 = b.start[0].min(b.current[0]).max(0.0);
+        let y0 = b.start[1].min(b.current[1]).max(RULER_H);
+        let x1 = b.start[0].max(b.current[0]);
+        let y1 = b.start[1].max(b.current[1]);
+        let w = (x1 - x0).max(2.0);
+        let h = (y1 - y0).max(2.0);
+        lanes_col = lanes_col.child(
+            el().key("tl-box-select")
+                .absolute(x0, y0)
+                .w(w)
+                .h(h)
+                .radius(3.0)
+                .fill(t.accent_soft)
+                .border(1.0, t.accent)
+                .a11y_hidden(),
+        );
+    }
+
     lanes_col
+}
+
+fn handle_box_select(st: &mut AppState, drag: Drag, tx: &mut Tx) {
+    match drag.phase {
+        Phase::Down => {
+            // What was typed belongs to the title selected until now.
+            st.sync_title();
+            let additive = drag.press_mods.shift;
+            st.box_select = Some(BoxSelect {
+                start: [drag.start_x, drag.start_y],
+                current: [drag.x, drag.y],
+                base: st.selected_clips.clone(),
+                additive,
+                active: false,
+            });
+        }
+        Phase::Move => {
+            let Some(mut b) = st.box_select.take() else { return };
+            let moved = (drag.x - b.start[0]).hypot(drag.y - b.start[1]) >= 4.0;
+            if moved && !b.active {
+                b.active = true;
+                // Delete is for the clips now, and typing a title starts a new undo step.
+                st.selected_word_range = None;
+                st.title_revision = None;
+            }
+            b.current = [drag.x, drag.y];
+            if b.active {
+                let touched = compute_box_selected_clips(
+                    st.shown(),
+                    st.scroll_frame,
+                    st.zoom_ppf,
+                    b.start,
+                    b.current,
+                );
+                let mut next = if b.additive { b.base.clone() } else { Vec::new() };
+                for id in touched {
+                    if !next.contains(&id) {
+                        next.push(id);
+                    }
+                }
+                if st.selected_clips != next {
+                    st.selected_clips = next;
+                }
+                tx.instant();
+            }
+            st.box_select = Some(b);
+        }
+        Phase::Up => {
+            if let Some(b) = st.box_select.take()
+                && b.active
+                && (drag.escaped || drag.cancelled)
+            {
+                st.selected_clips = b.base;
+            }
+            tx.instant();
+        }
+    }
+}
+
+/// Returns every clip touched by the rectangle between `start` and `current` in `tl-lanes-stack`
+/// coordinates. Uses `partition_point` per track so it stays fast with hundreds of clips.
+pub(crate) fn compute_box_selected_clips(
+    project: &Project,
+    scroll_frame: f64,
+    ppf: f64,
+    start: [f32; 2],
+    current: [f32; 2],
+) -> Vec<genshorts_core::Id> {
+    let x0 = start[0].min(current[0]);
+    let x1 = start[0].max(current[0]);
+    let y0 = start[1].min(current[1]);
+    let y1 = start[1].max(current[1]);
+    let max_frame = x_to_frame(x1, scroll_frame, ppf).saturating_add(1);
+    let mut out = Vec::new();
+    let mut lane_y = RULER_H;
+    for track in &project.tracks {
+        let h = track_height(track.kind);
+        let lane_bottom = lane_y + h;
+        let clip_top = lane_y + 3.0;
+        let clip_bottom = lane_bottom - 3.0;
+        lane_y = lane_bottom;
+        if clip_bottom < y0 || clip_top > y1 {
+            continue;
+        }
+        let end_idx = track.clips.partition_point(|c| c.start <= max_frame);
+        for clip in &track.clips[..end_idx] {
+            let cx0 = frame_to_x(clip.start as f64, scroll_frame, ppf);
+            let cw = ((clip.duration as f64) * ppf).max(12.0) as f32;
+            let cx1 = cx0 + cw;
+            if cx1 >= x0 && cx0 <= x1 {
+                out.push(clip.id.clone());
+            }
+        }
+    }
+    out
 }
 
 fn drag_preview_asset_el(

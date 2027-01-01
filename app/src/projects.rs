@@ -85,6 +85,10 @@ impl AppState {
             }
             self.shelf.chats.insert(path, chat);
         }
+        self.drop_waiting_edits("Another project was opened before this edit could be applied.");
+        self.cut_popover = None;
+        self.box_select = None;
+        self.release_holds();
         self.end_session();
         self.stop_listening();
         self.close_tabs();

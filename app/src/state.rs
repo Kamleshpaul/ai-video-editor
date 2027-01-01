@@ -337,6 +337,31 @@ pub struct ContextMenuState {
     pub pos: [f32; 2],
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutPopover {
+    pub left_clip: Id,
+    pub right_clip: Id,
+    pub pos: [f32; 2],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxSelect {
+    /// Start and current points in `tl-lanes-stack` coordinates (already respects scroll & zoom).
+    pub start: [f32; 2],
+    pub current: [f32; 2],
+    /// Selection before this drag began (for Shift-add and Escape restore).
+    pub base: Vec<Id>,
+    pub additive: bool,
+    /// True once pointer moved past the drag threshold.
+    pub active: bool,
+}
+
+pub struct WaitingEdit {
+    pub req: crate::jobs::ToolRequest,
+    pub queued_at: f64,
+    pub epoch: u64,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 /// A clip being moved or resized in the preview.
@@ -417,6 +442,8 @@ pub struct AppState {
     pub copied: Vec<Id>,
     pub timeline_drag: TimelineDrag,
     pub context_menu: Option<ContextMenuState>,
+    pub cut_popover: Option<CutPopover>,
+    pub box_select: Option<BoxSelect>,
     pub drop_hover: bool,
     pub brief: Brief,
     pub my_styles: crate::my_style::MyStyles,
@@ -496,10 +523,25 @@ pub struct AppState {
     /// Why this computer can't write captions.
     pub transcription_unavailable: Option<String>,
 
-    // Toasts
+    // Toasts & updates
     pub toasts: Vec<ToastItem>,
     pub next_toast_id: u64,
     pub now_secs: f64,
+    pub update_notice: Option<crate::updates::UpdateNotice>,
+    pub update_check_due: Option<f64>,
+    pub update_check_started: bool,
+
+    // Holding / deferred AI edits
+    pub waiting_edits: std::collections::VecDeque<WaitingEdit>,
+    pub hold_released_at: Option<f64>,
+    /// Clip id being adjusted with a slider, or empty string for a style slider.
+    pub holding_slider: Option<Id>,
+    /// A title's field has the cursor (not the chat box).
+    pub editing_project_field: bool,
+    /// A key was pressed in a field that changes the project since the last poll, and when one
+    /// last was. A cursor left in a field holds nothing.
+    pub typing_heard: bool,
+    pub typed_at: Option<f64>,
 
     // Autosave
     pub autosave_dirty: bool,
@@ -569,6 +611,8 @@ impl AppState {
             copied: Vec::new(),
             timeline_drag: TimelineDrag::None,
             context_menu: None,
+            cut_popover: None,
+            box_select: None,
             drop_hover: false,
             brief: Brief::default(),
             my_styles: Default::default(),
@@ -633,6 +677,15 @@ impl AppState {
             toasts: Vec::new(),
             next_toast_id: 1,
             now_secs: 0.0,
+            update_notice: None,
+            update_check_due: None,
+            update_check_started: false,
+            waiting_edits: std::collections::VecDeque::new(),
+            hold_released_at: None,
+            holding_slider: None,
+            editing_project_field: false,
+            typing_heard: false,
+            typed_at: None,
 
             autosave_dirty: false,
             autosave_due: None,
@@ -689,6 +742,13 @@ impl AppState {
         self.settings = jobs::load_settings();
         self.theme = genshorts_theme(self.settings.theme);
         self.keep_settings = !self.open_empty_window;
+        if !self.open_empty_window
+            && !cfg!(debug_assertions)
+            && !cfg!(test)
+            && crate::updates::should_check(&self.settings, crate::updates::unix_now())
+        {
+            self.update_check_due = Some(self.now_secs + crate::updates::START_DELAY_SECS);
+        }
         self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
         crate::my_style::spawn_load(sender.clone(), self.my_styles.folder.clone());
@@ -929,6 +989,12 @@ impl AppState {
         }
         // Drop selection ids that no longer exist.
         self.selected_clips.retain(|id| proj.clip(id).is_some());
+        if let Some(pop) = &self.cut_popover
+            && (proj.clip(&pop.left_clip).is_none() || proj.clip(&pop.right_clip).is_none())
+        {
+            self.cut_popover = None;
+        }
+        self.sanitize_holds();
 
         // Autosave soon after the last edit: quitting doesn't wait for it.
         if !self.scene_mode {
@@ -972,6 +1038,7 @@ impl AppState {
 
     /// The last thing before the app closes: nothing that was done is lost. *Blocking.*
     pub fn close(&mut self) {
+        self.drop_waiting_edits("Genshorts closed before this edit could be applied.");
         self.sync_title();
         if self.autosave_dirty {
             self.save_now();
@@ -1425,6 +1492,7 @@ impl AppState {
     }
 
     pub fn stop_agent(&mut self) {
+        self.drop_waiting_edits("Stopped before this edit could be applied.");
         self.keep_answer();
         if let Some(session) = &self.session {
             // Still busy until its `Finished` arrives: it can't take a message before that.
@@ -1453,6 +1521,7 @@ impl AppState {
 
     /// Nothing more is coming, so no step may look as if it were still running.
     fn turn_over(&mut self) {
+        self.drop_waiting_edits("This turn ended before this edit could be applied.");
         self.agent_busy = false;
         self.active_tool_ids.clear();
         for m in &mut self.messages {
@@ -1486,6 +1555,9 @@ impl AppState {
 
     pub fn poll(&mut self, secs: f64) -> bool {
         self.now_secs = secs;
+        if std::mem::take(&mut self.typing_heard) {
+            self.typed_at = Some(secs);
+        }
         let mut dirty = false;
         self.sync_title();
 
@@ -1533,6 +1605,21 @@ impl AppState {
                     self.save_now();
                     dirty = true;
                 }
+
+        // Delayed one-shot release version check (release builds only).
+        if !self.update_check_started
+            && let Some(due) = self.update_check_due
+            && secs >= due
+        {
+            self.update_check_due = None;
+            self.update_check_started = true;
+            if let Some(sender) = self.jobs_sender() {
+                crate::updates::spawn_check(sender, env!("CARGO_PKG_VERSION"));
+            }
+        }
+
+        // Flush or time out AI edits waiting on a drag/slider/field edit.
+        dirty |= self.tick_waiting_edits(secs);
 
         let events = match &self.jobs {
             Some(bridge) => bridge.drain(),
@@ -1786,11 +1873,17 @@ impl AppState {
                 Err(e) => self.push_toast(format!("Couldn't open project: {e}"), true),
             },
             JobEvent::ToolCall(req) => {
-                if self.agent_busy {
-                    toolhost::handle_tool_call(self, req);
-                } else {
-                    // A stopped turn's last words, perhaps about a project that is no longer open.
-                    let _ = req.reply_tx.send(genshorts_agent::ToolReply::error("This edit was stopped."));
+                self.receive_tool_call(req);
+            }
+            JobEvent::UpdateChecked { checked_at, notice } => {
+                self.settings.last_update_check = Some(checked_at);
+                self.save_settings();
+                if self.settings.check_updates
+                    && let Some(n) = notice
+                    && crate::updates::allowed_url(&n.url)
+                    && self.settings.dismissed_update.as_deref() != Some(n.version.as_str())
+                {
+                    self.update_notice = Some(n);
                 }
             }
             JobEvent::MyStyles(list) => self.my_styles_loaded(list),
@@ -1901,6 +1994,298 @@ impl AppState {
         }
     }
 
+    // --- New version notice ---
+
+    pub fn should_show_update_notice(&self) -> bool {
+        self.update_notice.is_some()
+            && self.settings.check_updates
+            && !self.export.open
+            && self.export.phase != ExportPhase::Running
+            && !self.agent_busy
+    }
+
+    pub fn dismiss_update_notice(&mut self) {
+        if let Some(notice) = self.update_notice.take() {
+            self.settings.dismissed_update = Some(notice.version);
+            self.save_settings();
+        }
+    }
+
+    pub fn set_check_updates(&mut self, on: bool) {
+        self.settings.check_updates = on;
+        if !on {
+            self.update_notice = None;
+            self.update_check_due = None;
+        }
+        self.save_settings();
+    }
+
+    // --- Waiting AI edits while the person is holding a drag, slider, or project field ---
+
+    pub const EDIT_SETTLE_SECS: f64 = 0.25;
+    pub const EDIT_MAX_WAIT_SECS: f64 = 20.0;
+    /// This long after the last key, typing has paused.
+    pub const TYPING_SECS: f64 = 2.0;
+
+    /// True while the person is dragging, trimming, sliding, or typing in a field that changes
+    /// the project. Typing in the chat box does not count.
+    pub fn is_editing_held(&self) -> bool {
+        self.is_dragging() || self.typing_until().is_some()
+    }
+
+    /// The cursor is in a field that changes the project.
+    pub fn in_project_field(&self) -> bool {
+        self.editing_project_field || self.word_edit_target.is_some() || self.renaming_project
+    }
+
+    /// When the typing going on now counts as paused, or None when nobody types.
+    fn typing_until(&self) -> Option<f64> {
+        if !self.in_project_field() {
+            return None;
+        }
+        let last = if self.typing_heard { Some(self.now_secs) } else { self.typed_at };
+        last.map(|at| at + Self::TYPING_SECS).filter(|until| *until > self.now_secs)
+    }
+
+    /// Something is held with the pointer: a clip, an edge, a slider or a frame in the preview.
+    pub fn is_dragging(&self) -> bool {
+        !matches!(self.timeline_drag, TimelineDrag::None | TimelineDrag::Scrub)
+            || self.active_clip().is_some()
+            || self.trying
+            || self.preview_drag.is_some()
+            || self.holding_slider.is_some()
+    }
+
+    /// Clears holds whose target clip or asset no longer exists in the project.
+    pub fn sanitize_holds(&mut self) {
+        let proj = Arc::clone(self.history.project());
+        if let Some(id) = self.active_clip().map(str::to_string)
+            && proj.clip(&id).is_none()
+        {
+            self.set_active_clip(None);
+            self.end_trial();
+        }
+        if let Some(drag) = &self.preview_drag
+            && proj.clip(&drag.clip).is_none()
+        {
+            self.preview_drag = None;
+        }
+        if let TimelineDrag::MoveClip { clip_id, .. } = &self.timeline_drag
+            && proj.clip(clip_id).is_none()
+        {
+            self.timeline_drag = TimelineDrag::None;
+            self.snap_line_frame = None;
+        }
+        if let Some(id) = &self.holding_slider
+            && !id.is_empty()
+            && proj.clip(id).is_none()
+        {
+            self.holding_slider = None;
+        }
+        if let Some((asset, _)) = &self.word_edit_target
+            && proj.asset(asset).is_none()
+        {
+            self.word_edit_target = None;
+        }
+    }
+
+    /// Lets go of any drag, trim, slider or selection box (the window lost focus, or Escape), so
+    /// the AI never stays waiting. What is being typed stays.
+    pub fn release_holds(&mut self) {
+        if let Some(b) = self.box_select.take()
+            && b.active
+        {
+            self.selected_clips = b.base;
+        }
+        self.cancel_timeline_drag();
+        self.preview_drag = None;
+        self.set_active_clip(None);
+        self.end_trial();
+        self.trying = false;
+        self.holding_slider = None;
+    }
+
+    pub fn drop_waiting_edits(&mut self, reason: &str) {
+        while let Some(item) = self.waiting_edits.pop_front() {
+            let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(reason));
+        }
+        self.hold_released_at = None;
+    }
+
+    pub fn receive_tool_call(&mut self, req: crate::jobs::ToolRequest) {
+        if !self.agent_busy {
+            let _ = req.reply_tx.send(genshorts_agent::ToolReply::error("This edit was stopped."));
+            return;
+        }
+        self.sanitize_holds();
+        if is_mutating_tool(&req.name) && (self.is_editing_held() || !self.waiting_edits.is_empty()) {
+            self.hold_released_at = None;
+            self.waiting_edits.push_back(WaitingEdit {
+                req,
+                queued_at: self.now_secs,
+                epoch: self.epoch,
+            });
+            return;
+        }
+        toolhost::handle_tool_call(self, req);
+    }
+
+    pub fn next_waiting_edit_wake(&self) -> Option<f64> {
+        let front = self.waiting_edits.front()?;
+        let timeout_at = front.queued_at + Self::EDIT_MAX_WAIT_SECS;
+        if self.is_dragging() {
+            Some(timeout_at)
+        } else if let Some(until) = self.typing_until() {
+            Some(until.min(timeout_at))
+        } else {
+            let settle_at = self.hold_released_at.unwrap_or(self.now_secs) + Self::EDIT_SETTLE_SECS;
+            Some(settle_at.min(timeout_at))
+        }
+    }
+
+    pub fn tick_waiting_edits(&mut self, secs: f64) -> bool {
+        if self.waiting_edits.is_empty() {
+            self.hold_released_at = None;
+            return false;
+        }
+        self.sanitize_holds();
+        if !self.is_editing_held() {
+            let released = *self.hold_released_at.get_or_insert(secs);
+            if secs >= released + Self::EDIT_SETTLE_SECS {
+                let mut changed = false;
+                while let Some(item) = self.waiting_edits.pop_front() {
+                    if item.epoch != self.epoch {
+                        let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(
+                            "Another project was opened before this edit could be applied.",
+                        ));
+                    } else if !self.agent_busy {
+                        let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(
+                            "This edit was stopped.",
+                        ));
+                    } else {
+                        toolhost::handle_tool_call(self, item.req);
+                    }
+                    changed = true;
+                }
+                self.hold_released_at = None;
+                return changed;
+            }
+            return false;
+        }
+        self.hold_released_at = None;
+        let mut changed = false;
+        while let Some(front) = self.waiting_edits.front() {
+            if secs - front.queued_at < Self::EDIT_MAX_WAIT_SECS {
+                break;
+            }
+            let Some(item) = self.waiting_edits.pop_front() else { break };
+            if item.epoch != self.epoch {
+                let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(
+                    "Another project was opened before this edit could be applied.",
+                ));
+            } else if !self.agent_busy {
+                let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(
+                    "This edit was stopped.",
+                ));
+            } else if self.edit_touches_held(&item.req.name, &item.req.arguments) {
+                let _ = item.req.reply_tx.send(genshorts_agent::ToolReply::error(
+                    "The person is still editing this part of the video. Please try again in a moment.",
+                ));
+            } else {
+                toolhost::handle_tool_call(self, item.req);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn edit_touches_held(&self, name: &str, args: &serde_json::Value) -> bool {
+        let mut held_clips: Vec<&str> = Vec::new();
+        if let TimelineDrag::MoveClip { clip_id, .. } = &self.timeline_drag {
+            held_clips.push(clip_id.as_str());
+        }
+        if let Some(id) = self.active_clip() {
+            held_clips.push(id);
+        }
+        if let Some(d) = &self.preview_drag {
+            held_clips.push(d.clip.as_str());
+        }
+        if let Some(id) = &self.holding_slider
+            && !id.is_empty()
+        {
+            held_clips.push(id.as_str());
+        }
+        if self.editing_project_field {
+            for id in &self.selected_clips {
+                held_clips.push(id.as_str());
+            }
+        }
+        let held_asset = self.word_edit_target.as_ref().map(|(a, _)| a.as_str());
+        let style_slider = self.holding_slider.as_deref() == Some("");
+        let proj = self.history.project();
+        let held_on_v1 = held_clips
+            .iter()
+            .any(|id| proj.clip(id).is_some_and(|(t, _)| t.id == "v1"));
+
+        match name {
+            "undo" => true,
+            "level_sound" => !held_clips.is_empty(),
+            "set_style" | "apply_style" => style_slider,
+            "edit_timeline" => {
+                let Some(edits) = args.get("edits").and_then(serde_json::Value::as_array) else {
+                    return true;
+                };
+                edits.iter().any(|edit| {
+                    let op = edit.get("op").and_then(serde_json::Value::as_str).unwrap_or("");
+                    if matches!(
+                        op,
+                        "cut_range"
+                            | "cut_words"
+                            | "remove_silences"
+                            | "restore_cut"
+                            | "set_canvas"
+                            | "set_all_transitions"
+                            | "remove_asset"
+                            | "remove_track"
+                            | "update_track"
+                    ) {
+                        return true;
+                    }
+                    if op == "rename" && self.renaming_project {
+                        return true;
+                    }
+                    if matches!(op, "set_style" | "patch_style") && style_slider {
+                        return true;
+                    }
+                    if op == "edit_word"
+                        && held_asset.is_some()
+                        && edit.get("asset").and_then(serde_json::Value::as_str) == held_asset
+                    {
+                        return true;
+                    }
+                    // These can push the held clip along, and it is let go at the place it had.
+                    if held_on_v1
+                        && matches!(op, "add_clip" | "split" | "delete_clips" | "trim" | "move_clip" | "duplicate_clip" | "set_speed")
+                    {
+                        return true;
+                    }
+                    if let Some(cid) = edit.get("clip").and_then(serde_json::Value::as_str)
+                        && held_clips.contains(&cid)
+                    {
+                        return true;
+                    }
+                    if let Some(clips) = edit.get("clips").and_then(serde_json::Value::as_array)
+                        && clips.iter().any(|v| v.as_str().is_some_and(|c| held_clips.contains(&c)))
+                    {
+                        return true;
+                    }
+                    false
+                })
+            }
+            _ => false,
+        }
+    }
+
     #[allow(dead_code)]
     pub fn track_has_audio(&self, track_id: &str) -> bool {
         self.history
@@ -1908,6 +2293,10 @@ impl AppState {
             .track(track_id)
             .is_some_and(|t| t.kind == TrackKind::Audio)
     }
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(name, "edit_timeline" | "set_style" | "apply_style" | "level_sound" | "undo")
 }
 
 fn humanize_tool_name(name: &str) -> String {

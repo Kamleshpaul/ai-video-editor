@@ -78,6 +78,12 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("missing-files", scene_missing_files),
     ("earlier-versions", scene_earlier_versions),
     ("earlier-versions-busy", scene_earlier_versions_busy),
+    ("cut-mark", scene_cut_mark),
+    ("cut-popover", scene_cut_popover),
+    ("cut-popover-dark", scene_cut_popover_dark),
+    ("update-notice", scene_update_notice),
+    ("update-setting", scene_update_setting),
+    ("box-select", scene_box_select),
     ("copy-project", scene_copy_project),
     ("copy-project-progress", scene_copy_project_progress),
 ];
@@ -1399,4 +1405,64 @@ fn scene_copy_project_progress(s: &mut AppState) {
     s.files.copy_running = true;
     s.files.copy_progress = 0.62;
     s.files.copy_status = "Copying 3 of 5…".into();
+}
+
+fn scene_cut_mark(s: &mut AppState) {
+    scene_editing(s);
+    let _ = s.apply_edit("Cut pause", &[EditCommand::CutRange { start: 30, end: 72 }]);
+    s.zoom_ppf = 2.6;
+}
+
+fn scene_cut_popover(s: &mut AppState) {
+    scene_cut_mark(s);
+    s.settings.theme = crate::theme::Theme::Light;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
+    if let Some(cut) = genshorts_core::removed_cuts(s.history.project()).into_iter().find(|c| c.track == "v1") {
+        s.cut_popover = Some(crate::state::CutPopover {
+            left_clip: cut.left_clip,
+            right_clip: cut.right_clip,
+            pos: [240.0, 706.0],
+        });
+    }
+}
+
+fn scene_cut_popover_dark(s: &mut AppState) {
+    scene_cut_popover(s);
+    s.settings.theme = crate::theme::Theme::Dark;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
+}
+
+fn scene_update_notice(s: &mut AppState) {
+    scene_editing(s);
+    s.agent_busy = false;
+    s.update_notice = Some(crate::updates::UpdateNotice {
+        version: "0.5.0".into(),
+        url: "https://github.com/Kamleshpaul/genshorts/releases/tag/v0.5.0".into(),
+    });
+}
+
+fn scene_update_setting(s: &mut AppState) {
+    scene_editing(s);
+    s.theme_menu_open = true;
+}
+
+fn scene_box_select(s: &mut AppState) {
+    scene_editing(s);
+    s.zoom_ppf = 1.6;
+    let start = [110.0, 34.0];
+    let current = [520.0, 128.0];
+    s.selected_clips = crate::views::timeline::compute_box_selected_clips(
+        s.shown(),
+        s.scroll_frame,
+        s.zoom_ppf,
+        start,
+        current,
+    );
+    s.box_select = Some(crate::state::BoxSelect {
+        start,
+        current,
+        base: Vec::new(),
+        additive: false,
+        active: true,
+    });
 }

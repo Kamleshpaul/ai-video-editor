@@ -24,6 +24,8 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
   `files.rs` finds moved files, keeps earlier versions, and copies a project for another computer (`views/files.rs`, `files_tests.rs`);
   `cover.rs` saves the playhead frame as a full-size PNG cover; `check_tools.rs` handles `check_video` and `watch_video` (`cover_check_tests.rs`);
+  `updates.rs` checks GitHub once a day in release builds for new versions;
+  `features_tests.rs` covers bringing back cuts, update notices, box selection and deferred AI edits;
   `hand.rs` is editing by hand on the timeline (zoom, transitions, copies); `filmstrip.rs` its pictures;
   `glyphs.rs` is the small picture beside every choice: a new move, transition or effect needs one;
   `os.rs` holds everything that differs between macOS and Windows;

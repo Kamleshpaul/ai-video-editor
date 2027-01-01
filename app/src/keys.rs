@@ -9,6 +9,7 @@ use rune::{Key, KeyEvent, Tx};
 pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let shift = ev.mods.shift;
     let text_focused = tx.text_focused();
+    s.typing_heard |= s.in_project_field();
 
     if s.my_styles.importing.is_some() {
         let closes = ev.key == Key::Escape;
@@ -164,6 +165,15 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         if s.word_edit_target.is_some() {
             s.word_edit_target = None;
             return true;
+        }
+        if s.cut_popover.is_some() {
+            s.cut_popover = None;
+            return true;
+        }
+        if s.box_select.is_some() || s.is_dragging() {
+            s.release_holds();
+            // Rune calls the drag itself off, so letting go changes nothing.
+            return false;
         }
         if s.context_menu.is_some()
             || s.aspect_menu_open
