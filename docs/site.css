@@ -122,5 +122,5 @@ main > .section.lesson-section { height: auto; min-height: 100svh; }
 @media (max-width: 639px) { .keys--list { grid-auto-flow: row; grid-template: none; } }
 .feat .panel--night > img.ask--mid { top: 50%; transform: translate(-50%, -50%); }
 .feat .card p a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
-#safe .panel--night > img.ask { width: auto; max-width: min(460px, 88%); max-height: 86%; border-radius: 12px; box-shadow: 0 0 0 1px rgb(255 255 255 / .14); }
-#safe .panel > img:not(.ask) { object-position: 0 0; }
+:is(#safe, #library) .panel--night > img.ask { width: auto; max-width: min(460px, 88%); max-height: 86%; border-radius: 12px; box-shadow: 0 0 0 1px rgb(255 255 255 / .14); }
+:is(#safe, #library) .panel > img:not(.ask) { object-position: 0 0; }
