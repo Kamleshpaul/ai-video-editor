@@ -33,6 +33,7 @@ impl AppState {
         if let Some((kind, id)) = self.conversation.take() {
             self.others.push(Left { kind, id, missed: self.missed.unwrap_or(self.next_msg_id) });
         }
+        self.skills_told = None;
         // Without one, it knows nothing at all.
         self.missed = Some(0);
         if let Some(at) = self.others.iter().position(|l| l.kind == kind) {
@@ -56,7 +57,8 @@ impl AppState {
     pub(crate) fn whole_chat(&self) -> Option<String> {
         let mut told = format!("({NEW_HERE} {RULES})\n\n{}", in_words(&self.messages)?);
         // Only the first message of a chat carries this otherwise.
-        if self.chosen_style().is_some_and(|s| self.wears(s))
+        if !self.in_library
+            && self.chosen_style().is_some_and(|s| self.wears(s))
             && let Some(note) = self.my_style_note()
         {
             told.push_str(&format!("\n\n{note}"));

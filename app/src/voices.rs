@@ -132,9 +132,14 @@ impl AppState {
             }
             Event::Done(Ok(())) => {
                 self.voices.getting = None;
-                if std::mem::take(&mut self.voices.wanted) {
-                    self.reply_to_ai("The voices are here now. Go on.".into());
-                } else {
+                let mut asked = false;
+                self.each_desk(|s| {
+                    if std::mem::take(&mut s.voices.wanted) {
+                        asked = true;
+                        s.reply_to_ai("The voices are here now. Go on.".into());
+                    }
+                });
+                if !asked {
                     self.push_toast("Voices are ready", false);
                 }
             }

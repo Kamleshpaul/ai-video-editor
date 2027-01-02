@@ -11,9 +11,11 @@ mod cli;
 mod comments;
 mod connect;
 mod cover;
+mod desks;
 mod files;
 mod jobs;
 mod keys;
+mod library;
 mod maps;
 mod my_style;
 mod os;
@@ -21,6 +23,8 @@ mod projects;
 mod questions;
 mod scenes;
 mod secrets;
+mod servers;
+mod skills;
 mod filmstrip;
 mod glyphs;
 mod hand;
@@ -37,6 +41,8 @@ mod youtube;
 
 #[cfg(test)]
 mod cover_check_tests;
+#[cfg(test)]
+mod desks_tests;
 #[cfg(test)]
 mod features_tests;
 #[cfg(test)]
@@ -106,6 +112,7 @@ fn poll(s: &mut AppState, secs: f64, tx: &mut Tx) -> bool {
         .iter()
         .map(|t| t.expires_at)
         .chain(s.autosave_due)
+        .chain(s.desks_due())
         .chain(s.update_check_due)
         .chain(s.next_waiting_edit_wake())
         .reduce(f64::min);

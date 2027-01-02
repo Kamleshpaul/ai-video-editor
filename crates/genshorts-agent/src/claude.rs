@@ -38,7 +38,7 @@ impl Claude {
                 "genshorts": {
                     "type": "stdio",
                     "command": config.mcp_exe.to_string_lossy(),
-                    "args": ["mcp", "--socket", config.socket.to_string_lossy()],
+                    "args": config.mcp_args(),
                     "timeout": CALL_TIMEOUT.as_millis() as u64,
                     // All of its tools are offered from the start, not looked up when needed.
                     "alwaysLoad": true,
@@ -63,7 +63,7 @@ impl Claude {
             .args(["--setting-sources", ""])
             .arg("--disable-slash-commands")
             .arg("--no-chrome")
-            .args(["--system-prompt", system_prompt()]);
+            .args(["--system-prompt", system_prompt(config.desk)]);
         if let Some(model) = config.chosen_model() {
             cmd.args(["--model", model]);
         }

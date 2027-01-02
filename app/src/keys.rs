@@ -19,6 +19,20 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         return closes;
     }
 
+    if s.closing_desk.is_some() {
+        let closes = ev.key == Key::Escape;
+        if closes {
+            s.closing_desk = None;
+        }
+        return closes;
+    }
+
+    if s.screen == Screen::Library
+        && let Some(taken) = library_key(s, ev, text_focused)
+    {
+        return taken;
+    }
+
     if s.screen != Screen::Editor {
         if ev.key == Key::Escape {
             if s.connect.typing.is_some() {
@@ -29,8 +43,9 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         }
         let Key::Command(c) = ev.key else { return false };
         match c.to_ascii_lowercase() {
-            'n' if s.screen == Screen::Home => s.new_project(),
+            'n' if s.screen != Screen::Welcome => s.new_project(),
             'o' => open_project_dialog(tx),
+            n @ '1'..='9' if s.screen != Screen::Welcome => s.show_desk_number(n as usize - '0' as usize),
             _ => return false,
         }
         return true;
@@ -44,6 +59,23 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if s.ending_chat {
         s.ending_chat = ev.key != Key::Escape;
         return !s.ending_chat;
+    }
+    if s.extras.open {
+        let closes = ev.key == Key::Escape;
+        if closes {
+            if s.skills.deleting.is_some() {
+                s.skills.deleting = None;
+            } else if !s.skills.pending_replace.is_empty() {
+                s.skills.pending_replace.clear();
+            } else if s.extras.deleting.is_some() {
+                s.extras.deleting = None;
+            } else if s.extras.form.is_some() {
+                s.extras.form = None;
+            } else {
+                s.close_extras();
+            }
+        }
+        return closes;
     }
     if s.my_styles.naming.is_some() || s.my_styles.deleting.is_some() {
         let closes = ev.key == Key::Escape;
@@ -68,6 +100,11 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         && let Some(n) = c.to_digit(10).filter(|n| *n > 0)
     {
         s.choose_picker_row(n as usize - 1);
+        return true;
+    }
+
+    if let Key::Command(c @ '1'..='9') = ev.key {
+        s.show_desk_number(c as usize - '0' as usize);
         return true;
     }
 
@@ -284,6 +321,54 @@ pub fn handle_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool 
         },
         _ => false,
     }
+}
+
+/// In the media library. None leaves the key to what works everywhere outside a project.
+fn library_key(s: &mut AppState, ev: &KeyEvent, text_focused: bool) -> Option<bool> {
+    let lib = &mut s.library;
+    // A question lies over everything.
+    if s.ending_chat || lib.deleting.is_some() || lib.naming.is_some() {
+        let closes = ev.key == Key::Escape;
+        if closes {
+            if s.ending_chat {
+                s.ending_chat = false;
+            } else if s.library.naming.is_some() {
+                s.library.naming = None;
+            } else {
+                s.library_delete_cancelled();
+            }
+        }
+        return Some(closes);
+    }
+    if s.agent_picker_open {
+        return match ev.key {
+            Key::Escape if s.connect.typing.is_some() => None,
+            Key::Escape => {
+                s.close_picker();
+                Some(true)
+            }
+            Key::Command(c @ '1'..='9') => {
+                s.choose_picker_row(c as usize - '1' as usize);
+                Some(true)
+            }
+            _ => None,
+        };
+    }
+    match ev.key {
+        Key::Escape if lib.move_menu_open || lib.use_menu_open => (lib.move_menu_open, lib.use_menu_open) = (false, false),
+        Key::Escape if !text_focused && !lib.chosen.is_empty() => lib.chosen.clear(),
+        Key::Backspace | Key::Delete if !text_focused && !lib.chosen.is_empty() => {
+            let ids = lib.chosen.iter().cloned().collect();
+            s.library_ask_delete(ids, None);
+        }
+        Key::Command('z' | 'Z') if !text_focused && !ev.mods.shift => return Some(s.library_undo()),
+        Key::Command('a' | 'A') if !text_focused => {
+            let shown = lib.filtered_indices();
+            lib.chosen = shown.into_iter().map(|i| lib.items[i].id.clone()).collect();
+        }
+        _ => return None,
+    }
+    Some(true)
 }
 
 /// In the tab of a YouTube video. The project is out of sight there, so nothing may change in it.

@@ -28,5 +28,5 @@ pub mod tools;
 pub use detect::{AgentEffort, AgentInfo, AgentKind, AgentModel, detect, detect_using, detect_with, look_at};
 pub use secret::{Secret, TokenHelp};
 pub use server::{ToolContent, ToolHost, ToolReply, ToolServer};
-pub use session::{AgentEvent, Session, SessionConfig};
+pub use session::{AgentEvent, Desk, Session, SessionConfig};
 pub use sign_in::{NotSignedIn, sign_in, signed_in};

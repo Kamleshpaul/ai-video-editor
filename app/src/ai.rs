@@ -226,6 +226,7 @@ impl AppState {
     /// The agent process goes; the conversation can be picked up again by the next one.
     pub fn end_session(&mut self) {
         self.agent_busy = false;
+        self.nobody_waits();
         if let Some(session) = self.session.take() {
             // Dropping it waits for the process to leave.
             jobs::spawn_to_the_end(move || drop(session));
@@ -352,6 +353,7 @@ impl AppState {
         self.stop_typing_token();
         match self.welcome_from {
             Screen::Editor => self.screen = Screen::Editor,
+            Screen::Library => self.screen = Screen::Library,
             Screen::Welcome | Screen::Home => {
                 self.screen = Screen::Home;
                 self.refresh_projects();

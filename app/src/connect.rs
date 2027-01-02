@@ -237,9 +237,16 @@ impl AppState {
         if let Some(agent) = self.detected_agents.iter_mut().find(|a| a.kind == kind) {
             agent.token = used == Some(true);
         }
-        if self.settings.agent == Some(kind) {
-            self.end_session();
-        }
+        self.each_desk(|s| {
+            if s.session_ai.0 != Some(kind) {
+                return;
+            }
+            let working = s.agent_busy;
+            s.end_session();
+            if working {
+                s.agent_failed("The account it used was changed. Send the message again to go on.".into());
+            }
+        });
         self.save_settings();
     }
 

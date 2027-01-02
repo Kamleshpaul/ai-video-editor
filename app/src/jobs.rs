@@ -8,7 +8,7 @@ use genshorts_core::{Id, Project, Transcript};
 use genshorts_media::{CancelToken, ExportSettings, FontInfo, MediaInfo, PlayerFrame, ThumbImage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -117,6 +117,11 @@ pub enum JobEvent {
     VoicesWanted { reply_tx: Sender<ToolReply> },
     Voices(crate::voices::Event),
     Files(crate::files::Event),
+    Library(crate::library::Event),
+    Skills(crate::skills::Event),
+    Servers(crate::servers::Event),
+    ServerMediaAdded { path: PathBuf, info: MediaInfo, reply_tx: Sender<ToolReply> },
+    LibraryChat(crate::projects::Chat),
     ToolCall(ToolRequest),
     PreviewFrame(PlayerFrame),
     Toast {
@@ -130,7 +135,12 @@ pub enum JobEvent {
 }
 
 impl JobEvent {
-    /// About one project's contents, so meaningless once another is open.
+    /// For the project it was made for, wherever that is now. The rest is the app's.
+    pub fn belongs_to_desk(&self) -> bool {
+        self.is_about_project() || matches!(self, Self::Saved { .. } | Self::YouTube(_) | Self::ToolCall(_))
+    }
+
+    /// About one project's contents, so meaningless once it is closed.
     pub fn is_about_project(&self) -> bool {
         matches!(
             self,
@@ -150,6 +160,10 @@ impl JobEvent {
                 | Self::SoundLevelled { .. }
                 | Self::Files(_)
                 | Self::AgentEvent(_)
+                | Self::ExportProgress(_)
+                | Self::LibraryChat(_)
+                | Self::ExportDone(_)
+                | Self::ServerMediaAdded { .. }
         )
     }
 }
@@ -168,10 +182,10 @@ pub struct ProjectCard {
 #[derive(Clone)]
 pub struct JobSender {
     tx: Sender<(u64, JobEvent)>,
-    /// Which project was open when the work began.
+    /// Which project the work is for.
     epoch: u64,
-    /// Which one is open now.
-    current: Arc<AtomicU64>,
+    /// The projects that were closed.
+    closed: Arc<Mutex<HashSet<u64>>>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -185,13 +199,17 @@ impl JobSender {
     }
 
     pub fn for_epoch(&self, epoch: u64) -> Self {
-        self.current.store(epoch, Ordering::Relaxed);
         Self { epoch, ..self.clone() }
     }
 
-    /// Whether the project this was for has been left.
+    /// The project this is for is being closed: what waits for it needn't be done any more.
+    pub fn close(&self) {
+        self.closed.lock().unwrap_or_else(|e| e.into_inner()).insert(self.epoch);
+    }
+
+    /// Whether the project this was for has been closed.
     fn is_stale(&self) -> bool {
-        self.current.load(Ordering::Relaxed) != self.epoch
+        self.closed.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.epoch)
     }
 
     pub fn set_waker(&self, waker: Waker) {
@@ -213,7 +231,7 @@ impl JobBridge {
             sender: JobSender {
                 tx,
                 epoch: 0,
-                current: Arc::new(AtomicU64::new(0)),
+                closed: Arc::default(),
                 waker: Arc::new(Mutex::new(None)),
             },
             rx,
@@ -843,6 +861,19 @@ fn chat_path(project: &Path) -> PathBuf {
     support_dir().join("chats").join(format!("{}.json", &name[from..]))
 }
 
+/// What the media library's conversation is kept under, as if it were a project.
+pub fn library_chat() -> PathBuf {
+    support_dir().join("media library")
+}
+
+pub fn spawn_load_library_chat(sender: JobSender) {
+    spawn_guarded(sender, "Opening the library's chat", |s| {
+        if let Some(chat) = std::fs::read(chat_path(&library_chat())).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            s.send(JobEvent::LibraryChat(chat));
+        }
+    });
+}
+
 /// Writes a project's conversation, or forgets it.
 pub fn spawn_save_chat(sender: JobSender, project: PathBuf, chat: Option<crate::projects::Chat>) {
     spawn_write(sender, "Saving the conversation", chat_path(&project), move |_, path| {
@@ -911,6 +942,18 @@ fn load_project_cards(
     found
 }
 
+/// Every saved project path found in recent projects and Genshorts' folders, sorted and deduped.
+pub fn list_project_paths() -> Vec<PathBuf> {
+    let mut paths = load_recent_projects();
+    for dir in [projects_dir(), crate::os::videos_dir().join(crate::os::OLD_APP)] {
+        paths.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
+    }
+    paths.retain(|p| is_project(p));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Lists every saved project, newest first, then draws a picture of each one that has changed
 /// since the picture we `have`.
 pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>) {
@@ -918,14 +961,8 @@ pub fn spawn_list_projects(sender: JobSender, have: HashMap<PathBuf, SystemTime>
     static CARDS: OnceLock<Mutex<HashMap<PathBuf, (FileStamp, ProjectCard)>>> = OnceLock::new();
     let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     spawn_guarded(sender, "Listing projects", move |s| {
-        let mut paths = load_recent_projects();
-        s.send(JobEvent::Recent(paths.clone()));
-        for dir in [projects_dir(), crate::os::videos_dir().join(crate::os::OLD_APP)] {
-            paths.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
-        }
-        paths.retain(|p| is_project(p));
-        paths.sort();
-        paths.dedup();
+        s.send(JobEvent::Recent(load_recent_projects()));
+        let paths = list_project_paths();
         let cache_cell = CARDS.get_or_init(Mutex::default);
         let mut snapshot = cache_cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let found = load_project_cards(paths, &mut snapshot, &mut |path| {
@@ -1120,13 +1157,14 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_project_drops_what_was_waiting_for_it() {
+    fn closing_a_project_drops_what_was_waiting_for_it() {
         let bridge = JobBridge::new();
         let (queue, gate) = (Queue::start(2), Arc::new(Mutex::new(())));
         let (tx, rx) = channel();
         let shut = gate.lock().unwrap();
         let old = bridge.sender.for_epoch(1);
         hold(&queue, &old, &gate);
+        old.close();
         for sender in [old, bridge.sender.for_epoch(2)] {
             let tx = tx.clone();
             queue.add(Turn::Later, sender, "work", move |s| {

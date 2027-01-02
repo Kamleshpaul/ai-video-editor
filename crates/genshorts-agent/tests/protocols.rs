@@ -1,4 +1,4 @@
-use genshorts_agent::{AgentEvent, AgentKind, Session, SessionConfig};
+use genshorts_agent::{AgentEvent, AgentKind, Desk, Session, SessionConfig};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,7 @@ fn base_config(kind: AgentKind, program: PathBuf, cwd: &Path) -> SessionConfig {
         cwd: cwd.to_path_buf(),
         mcp_exe: PathBuf::from("/usr/bin/true"),
         socket: cwd.join("dummy.sock"),
+        desk: Desk::Editor,
         resume: None,
         token: None,
     }
@@ -161,6 +162,9 @@ sid = resumed or "claude-sess-1"
 assert os.environ["MCP_CONNECTION_NONBLOCKING"] == "0"
 server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["genshorts"]
 assert server["alwaysLoad"] and server["timeout"] > 600000
+log("MCP_ARGS " + json.dumps(server["args"]))
+sys_prompt = args[args.index("--system-prompt") + 1] if "--system-prompt" in args else ""
+log("SYSTEM " + ("LIBRARY" if "media library inside Genshorts" in sys_prompt else "EDITOR"))
 def result(**more):
     send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": sid, **more})
 def text(piece):
@@ -325,7 +329,8 @@ def permission(rid, call):
           "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]}})
     asked[rid].wait(timeout=5)
 def prompt(rid, text):
-    log("PROMPT " + text.splitlines()[-1] + (" WITH INSTRUCTIONS" if len(text) > 500 else ""))
+    has_lib = "media library inside Genshorts" in text
+    log("PROMPT " + text.splitlines()[-1] + (" WITH LIBRARY" if has_lib else (" WITH INSTRUCTIONS" if len(text) > 500 else "")))
     if text.endswith("fail"):
         return fail(rid, -32000, "Something it wants first")
     if text.endswith("broken"):
@@ -351,6 +356,7 @@ for line in sys.stdin:
         log("ABLE " + json.dumps(params["clientCapabilities"]))
         reply(rid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}})
     elif method == "session/new":
+        log("MCP_ARGS " + json.dumps(params["mcpServers"][0]["args"]))
         if os.path.exists(os.path.join(os.path.dirname(LOG), "slow")):
             log("SLOW")
             time.sleep(30)
@@ -474,6 +480,8 @@ for line in sys.stdin:
         servers = params["config"]["mcp_servers"]
         ours = servers["genshorts"]
         assert ours["default_tools_approval_mode"] == "approve" and ours["args"][:2] == ["mcp", "--socket"]
+        log("MCP_ARGS " + json.dumps(ours["args"]))
+        log("SYSTEM " + ("LIBRARY" if "media library inside Genshorts" in params["developerInstructions"] else "EDITOR"))
         assert servers["github.tools"] == {"enabled": False}
         assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"
         assert len(params["developerInstructions"]) > 500
@@ -643,4 +651,29 @@ fn codex_gets_a_key_for_this_process_alone() {
     // And without one, the person's own setup is used as it is.
     let (log, failed) = with_token(AgentKind::Codex, "file", None);
     assert!(!log[0].contains("ephemeral") && failed.contains("codex login"), "{failed}");
+}
+
+#[test]
+fn library_desk_passes_library_flag_and_prompt_for_every_agent_kind() {
+    for (kind, fake_one) in [(AgentKind::Claude, FAKE_CLAUDE), (AgentKind::Codex, FAKE_CODEX), (AgentKind::OpenCode, FAKE_ACP)] {
+        for desk in [Desk::Editor, Desk::Library] {
+            let dir = TempDir::new("desk");
+            let (program, log) = fake(dir.path(), fake_one);
+            let mut config = base_config(kind, program, dir.path());
+            config.desk = desk;
+            let events = Talk::new(config).turn("hello");
+            assert_eq!(events.last(), Some(&AgentEvent::Finished), "{kind:?} {desk:?} {events:?}");
+            let heard = lines(&log);
+            let mcp_line = heard.iter().find(|l| l.starts_with("MCP_ARGS ")).unwrap_or_else(|| panic!("{kind:?} {desk:?} {heard:?}"));
+            let args: Vec<String> = serde_json::from_str(&mcp_line["MCP_ARGS ".len()..]).unwrap();
+            assert_eq!(args.iter().any(|a| a == "--library"), desk == Desk::Library, "{kind:?} {desk:?} {args:?}");
+            if kind == AgentKind::OpenCode {
+                let want = if desk == Desk::Library { "WITH LIBRARY" } else { "WITH INSTRUCTIONS" };
+                assert!(heard.iter().any(|l| l.starts_with("PROMPT ") && l.contains(want)), "{kind:?} {desk:?} {heard:?}");
+            } else {
+                let want = if desk == Desk::Library { "SYSTEM LIBRARY" } else { "SYSTEM EDITOR" };
+                assert!(heard.iter().any(|l| l == want), "{kind:?} {desk:?} {heard:?}");
+            }
+        }
+    }
 }

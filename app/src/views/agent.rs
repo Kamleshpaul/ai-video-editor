@@ -31,7 +31,7 @@ pub fn view(
                 .gap(6.0)
                 .center_y()
                 .child(icon(&icons::SPARKLE, 13.0).color(t.text_secondary))
-                .child(text("Edit assistant").font(k.ty.ui_medium).color(t.text_primary)),
+                .child(text(if s.in_library { "Library assistant" } else { "Edit assistant" }).font(k.ty.ui_medium).color(t.text_primary)),
         )
         .child(if s.agent_busy {
             row()
@@ -62,12 +62,15 @@ pub fn view(
                     .build(k)
                     .key("agent-new-chat")
             });
-            row().gap(2.0).center_y().child(setup).children(new_chat)
+            row().gap(2.0).center_y().children((!s.in_library).then_some(setup)).children(new_chat)
         });
     if s.ending_chat {
         let ask = Ask {
             title: "Start a new chat?",
-            why: "This chat is deleted and the AI forgets it. Your video stays as it is.".into(),
+            why: format!(
+                "This chat is deleted and the AI forgets it. {}",
+                if s.in_library { "Your files and folders stay as they are." } else { "Your video stays as it is." }
+            ),
             yes: "New chat",
             picture: &glyphs::NEW_CHAT,
         };
@@ -106,7 +109,7 @@ pub fn view(
             );
         }
         if s.agent_busy {
-            thread = thread.child(working_row(k, t));
+            thread = thread.child(working_row(s.in_library, k, t));
         }
     }
 
@@ -136,18 +139,29 @@ pub fn view(
 
 fn empty_thread(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
     let starters = s.starter_prompts();
+    let (title, about) = if s.in_library {
+        (
+            "What should happen with your files?",
+            "Ask it to sort them into folders, name them, or find what you can delete. Nothing is deleted before you say yes.",
+        )
+    } else {
+        (
+            "Describe the edit you want",
+            "Cut pauses, style captions, match a reference frame, or build a teaser directly on your timeline.",
+        )
+    };
     let wrap = col()
         .key("agent-empty")
         .w_full()
         .py(16.0)
         .gap(12.0)
         .child(
-            text("Describe the edit you want")
+            text(title)
                 .font(k.ty.ui_medium)
                 .color(t.text_primary),
         )
         .child(
-            text("Cut pauses, style captions, match a reference frame, or build a teaser directly on your timeline.")
+            text(about)
                 .font(k.ty.ui_compact)
                 .color(t.text_secondary)
                 .wrap(),
@@ -287,7 +301,7 @@ fn message_row(msg: &ChatMessage, newest_edit: bool, k: &Kit, t: GenshortsTokens
     }
 }
 
-fn working_row(k: &Kit, t: GenshortsTokens) -> El {
+fn working_row(library: bool, k: &Kit, t: GenshortsTokens) -> El {
     row()
         .key("agent-working-bar")
         .w_full()
@@ -300,13 +314,13 @@ fn working_row(k: &Kit, t: GenshortsTokens) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(Spinner::new().size(12.0).build(k))
-                .child(text("Editing…").font(k.ty.small).color(t.text_muted)),
+                .child(text(if library { "Working…" } else { "Editing…" }).font(k.ty.small).color(t.text_muted)),
         )
         .child(
             row()
                 .key("agent-stop-inline")
                 .role("button")
-                .label("Stop editing")
+                .label(if library { "Stop the AI" } else { "Stop editing" })
                 .h(22.0)
                 .px(8.0)
                 .gap(4.0)
@@ -334,10 +348,12 @@ fn composer_box(
         .gap(6.0)
         .radius(10.0)
         .fill(k.c.layer_02)
-        .border(1.0, t.border_strong)
-        .on_drop_files(|st: &mut AppState, paths, _| {
+        .border(1.0, t.border_strong);
+    if !s.in_library {
+        box_col = box_col.on_drop_files(|st: &mut AppState, paths, _| {
             st.attach_paths(paths);
         });
+    }
 
     // Attachment chips (style references / fonts).
     if !s.attachments.is_empty() {
@@ -381,7 +397,7 @@ fn composer_box(
     // Auto-growing prompt input; plain Return sends.
     let area = TextArea::new(&s.composer)
         .label("Prompt")
-        .placeholder("Ask to cut, caption, style, or pace…")
+        .placeholder(if s.in_library { "Ask to sort, name or clean up…" } else { "Ask to cut, caption, style, or pace…" })
         .auto_grow(1, 5)
         .plain()
         .on_edit(|st: &mut AppState| &mut st.composer)
@@ -445,7 +461,8 @@ fn composer_box(
                 .gap(4.0)
                 .center_y()
                 .shrink()
-                .child(attach_btn)
+                .children((!s.in_library).then_some(attach_btn))
+                .children((!s.in_library).then(|| super::extras::button(k, t)))
                 .child(picker_trigger),
         )
         .child(send_or_stop);

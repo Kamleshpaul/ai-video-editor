@@ -6,15 +6,18 @@ pub mod connect;
 pub mod cutter;
 pub mod empty;
 pub mod export;
+pub mod extras;
 pub mod files;
 pub mod home;
 pub mod import;
 pub mod inspector;
+pub mod library;
 pub mod my_style;
 pub mod picker;
 pub mod preview;
 pub mod questions;
 pub mod start;
+pub mod tabs;
 pub mod timeline;
 pub mod titlebar;
 pub mod voices;
@@ -30,14 +33,14 @@ use rune::{Color, Cx, Drag, El, Icon, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, KitCx, Toast, ToastRegion};
 
 /// What is asked before something that can't be taken back.
-struct Ask {
-    title: &'static str,
-    why: String,
-    yes: &'static str,
-    picture: &'static Icon,
+pub(super) struct Ask {
+    pub(super) title: &'static str,
+    pub(super) why: String,
+    pub(super) yes: &'static str,
+    pub(super) picture: &'static Icon,
 }
 
-fn ask_first(
+pub(super) fn ask_first(
     ask: Ask,
     go: impl Fn(&mut AppState) + 'static,
     leave: impl Fn(&mut AppState) + Copy + 'static,
@@ -82,6 +85,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             welcome::view(s, k, t)
         } else if s.screen == Screen::Home {
             home::view(s, k, t)
+        } else if s.screen == Screen::Library {
+            library::view(s, k, t, &mut overlays)
         } else if let Some(tab) = s.youtube.tab() {
             cutter::view(s, tab, k, t)
         } else if s.starting() && !s.export.open {
@@ -99,9 +104,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             import::view(s, k, t, &mut overlays);
             files::view(s, k, t, &mut overlays);
         }
+        extras::view(s, k, t, &mut overlays);
+        tabs::confirm_close(s, k, t, &mut overlays);
         my_style::import_dialog(s, k, t, &mut overlays);
         if s.screen == Screen::Home {
             home::confirm_delete(s, k, t, &mut overlays);
+        }
+        if s.screen == Screen::Library {
+            library::dialogs(s, k, t, &mut overlays);
         }
 
         // Timeline right-click context menu.
@@ -203,7 +213,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             })
             .child(bar)
             .child(h_rule("titlebar-rule", t))
-            .children((s.screen == Screen::Editor).then(|| cutter::tabs(s, k, t)).flatten())
+            .children(tabs::view(s, k, t))
             .child(body);
 
         rune_kit::root(root, overlays)

@@ -657,6 +657,11 @@ impl YouTube {
         self.tabs.iter().any(|t| t.importing.is_some())
     }
 
+    /// The tabs' numbers name their folders and pictures, which no two projects may share.
+    pub fn number_from(&mut self, first: u64) {
+        self.next = first;
+    }
+
     /// Whom to name for a file that was cut here.
     pub fn credit_for(&mut self, path: &Path) -> Option<String> {
         self.credits.remove(path)
@@ -749,8 +754,15 @@ impl AppState {
         self.load_tab();
     }
 
+    /// Another project is in front: nothing plays here, and its player's memory is free.
+    pub fn rest_cutter(&mut self) {
+        self.pause_cutter();
+        self.youtube.player = None;
+        self.youtube.dialog = false;
+    }
+
     /// Gives the player the video of the tab on screen.
-    fn load_tab(&mut self) {
+    pub fn load_tab(&mut self) {
         let Some(tab) = self.youtube.tab() else { return };
         let Stage::Ready(source) = &tab.stage else { return };
         let (project, at) = (Arc::clone(&source.project), (tab.playhead * f64::from(source.fps)).round() as i64);

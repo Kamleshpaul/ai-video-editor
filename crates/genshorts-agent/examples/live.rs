@@ -4,7 +4,7 @@
 //!   cargo run -p genshorts-agent --example live -- claude [model] [effort]
 //!
 //! Called as `<exe> mcp --socket <path>`, which is how the agent starts it, it is the tool bridge.
-use genshorts_agent::{AgentEvent, AgentInfo, AgentKind, Session, SessionConfig, ToolHost, ToolReply, ToolServer, detect, mcp};
+use genshorts_agent::{AgentEvent, AgentInfo, AgentKind, Desk, Session, SessionConfig, ToolHost, ToolReply, ToolServer, detect, mcp};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
@@ -72,6 +72,7 @@ impl Talk {
             cwd: cwd.to_path_buf(),
             mcp_exe: std::env::current_exe().expect("current_exe"),
             socket: socket.to_path_buf(),
+            desk: Desk::Editor,
             resume,
             token: None,
         };
@@ -112,7 +113,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("mcp") {
         let socket = args.iter().skip_while(|a| *a != "--socket").nth(1).expect("missing --socket");
-        return mcp::run_stdio(Path::new(socket)).expect("mcp");
+        let desk = if args.iter().any(|a| a == "--library") { Desk::Library } else { Desk::Editor };
+        return mcp::run_stdio(Path::new(socket), desk).expect("mcp");
     }
 
     let began = Instant::now();

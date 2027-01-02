@@ -402,8 +402,22 @@ pub struct AppState {
     pub screen: Screen,
     pub welcome_from: Screen,
     pub shelf: Shelf,
-    /// Counts project switches, so late results of the last one can be told apart.
+    /// Which project this is, for as long as it is open. What is made for it says so.
     pub epoch: u64,
+    pub last_epoch: u64,
+    /// False when there is no project in front at all, only an empty place for one.
+    pub opened: bool,
+    /// The media library is in front, not a project.
+    pub in_library: bool,
+    /// Something was finished while the person looked at something else.
+    pub unseen: bool,
+    /// The other open projects, and all of them in the order of their tabs.
+    pub parked: Vec<crate::desks::Desk>,
+    pub desk_order: Vec<u64>,
+    /// The one in front is there only for a moment, and the person doesn't see it.
+    pub behind: bool,
+    /// The project to close, once the person has said they're sure.
+    pub closing_desk: Option<u64>,
     pub listening: Vec<crate::captioning::Listening>,
     pub pending_open_paths: Vec<PathBuf>,
     pub open_empty_window: bool,
@@ -466,12 +480,15 @@ pub struct AppState {
     /// A comment put away before it was added.
     pub comment_kept: CommentDraft,
     /// The title in `caption_edit_cache` as the project has it, and the revision typing it made.
-    title_synced: String,
+    pub(crate) title_synced: String,
     pub title_revision: Option<u64>,
     pub questions: Vec<crate::questions::Question>,
     pub voices: crate::voices::Voices,
     pub connect: crate::connect::Connect,
     pub files: crate::files::FileTools,
+    pub library: crate::library::Library,
+    pub skills: crate::skills::Skills,
+    pub extras: crate::servers::Extras,
     /// An answer given before the AI's turn was over.
     pub answer_waiting: Option<String>,
     /// Nobody is watching: a command-line run.
@@ -568,6 +585,8 @@ pub struct AppState {
     pub session: Option<Session>,
     /// What `session` was started with.
     pub session_ai: AiChoice,
+    /// The skills this chat's AI was last told of.
+    pub skills_told: Option<String>,
 }
 
 impl AppState {
@@ -583,6 +602,14 @@ impl AppState {
             welcome_from: Screen::Home,
             shelf: Shelf::default(),
             epoch: 0,
+            last_epoch: 0,
+            opened: true,
+            in_library: false,
+            unseen: false,
+            parked: Vec::new(),
+            desk_order: vec![0],
+            behind: false,
+            closing_desk: None,
             listening: Vec::new(),
             pending_open_paths,
             open_empty_window: false,
@@ -639,6 +666,9 @@ impl AppState {
             voices: Default::default(),
             connect: Default::default(),
             files: Default::default(),
+            library: Default::default(),
+            skills: Default::default(),
+            extras: Default::default(),
             answer_waiting: None,
             unattended: false,
             ai_turn: AiTurn::default(),
@@ -708,6 +738,7 @@ impl AppState {
             tool_server: None,
             session: None,
             session_ai: Default::default(),
+            skills_told: None,
         }
     }
 
@@ -736,14 +767,6 @@ impl AppState {
             self.player = Some(player);
         }
 
-        // Start MCP ToolServer safely.
-        let host = Arc::new(GenshortsToolHost::new(sender.clone()));
-        if let Ok(Ok(server)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ToolServer::start(host)
-        })) {
-            self.tool_server = Some(server);
-        }
-
         // Background discovery: agents + fonts.
         self.settings = jobs::load_settings();
         self.theme = genshorts_theme(self.settings.theme);
@@ -758,6 +781,8 @@ impl AppState {
         self.look_for_agents();
         jobs::spawn_load_fonts(sender.clone());
         crate::my_style::spawn_load(sender.clone(), self.my_styles.folder.clone());
+        crate::skills::spawn_load(sender.clone(), self.skills.folder.clone());
+        crate::servers::spawn_load(sender.clone(), self.extras.servers_file.clone());
         if !self.open_empty_window {
             crate::youtube::spawn_tidy(sender.clone());
         }
@@ -768,14 +793,17 @@ impl AppState {
             let (proj_files, media_files): (Vec<_>, Vec<_>) = pending
                 .into_iter()
                 .partition(|p| jobs::is_project(p));
-            if let Some(p) = proj_files.first() {
+            for p in &proj_files {
                 jobs::spawn_load_project(sender.clone(), p.clone());
-            } else {
+            }
+            if proj_files.is_empty() {
                 self.brief.reading += media_files.len();
                 jobs::spawn_probe(sender.clone(), media_files, true);
             }
             jobs::spawn_load_recent_projects(sender);
         } else if !self.open_empty_window {
+            self.opened = false;
+            self.desk_order.clear();
             self.screen = if self.settings.welcomed { Screen::Home } else { Screen::Welcome };
             self.refresh_projects();
         }
@@ -785,18 +813,36 @@ impl AppState {
         self.jobs.as_ref().map(|b| b.sender.for_epoch(self.epoch))
     }
 
+    /// Each project has its own, so an AI's edits can only reach the project it was asked about.
+    fn start_tool_server(&mut self) {
+        let Some(sender) = self.jobs_sender().filter(|_| self.tool_server.is_none() && self.waker.is_some()) else { return };
+        let host = Arc::new(GenshortsToolHost::new(sender));
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ToolServer::start(host)));
+        self.tool_server = started.ok().and_then(Result::ok);
+    }
+
     pub fn is_empty(&self) -> bool {
         let p = self.history.project();
         p.assets.is_empty() && p.tracks.iter().all(|t| t.clips.is_empty())
     }
 
+    /// What to call the project in front in a message, when it isn't the one the person sees.
+    fn say_which(&self, message: String) -> String {
+        match (self.behind, self.in_library) {
+            (false, _) => message,
+            (true, true) => format!("Media library: {message}"),
+            (true, false) => format!("{}: {message}", self.history.project().name),
+        }
+    }
+
     pub fn push_toast(&mut self, message: impl Into<String>, error: bool) {
+        let message = self.say_which(message.into());
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         let ttl = if error { 6.0 } else { 3.5 };
         self.toasts.push(ToastItem {
             id,
-            message: message.into(),
+            message,
             error,
             expires_at: self.now_secs + ttl,
             show_path: None,
@@ -807,11 +853,12 @@ impl AppState {
     }
 
     pub fn push_toast_with_show(&mut self, message: impl Into<String>, path: PathBuf) {
+        let message = self.say_which(message.into());
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(ToastItem {
             id,
-            message: message.into(),
+            message,
             error: false,
             expires_at: self.now_secs + 6.0,
             show_path: Some(path),
@@ -1025,6 +1072,10 @@ impl AppState {
     }
 
     pub fn save_now(&mut self) {
+        if self.in_library {
+            (self.autosave_dirty, self.autosave_due) = (false, None);
+            return;
+        }
         let Some(sender) = self.jobs_sender() else {
             return;
         };
@@ -1044,27 +1095,19 @@ impl AppState {
 
     /// The last thing before the app closes: nothing that was done is lost. *Blocking.*
     pub fn close(&mut self) {
-        self.drop_waiting_edits("Genshorts closed before this edit could be applied.");
-        self.sync_title();
-        if self.autosave_dirty {
-            self.save_now();
-        }
-        self.keep_answer();
-        if !self.messages.is_empty() {
-            self.save_chat();
-        }
-        if let Some(export) = &self.export.cancel {
-            export.cancel();
-        }
-        self.close_tabs();
-        self.end_session();
+        self.each_desk(|s| {
+            s.step_back();
+            s.shut();
+        });
+        jobs::spawn_to_the_end(|| crate::servers::shared_manager().shutdown_all());
         jobs::finish(std::time::Duration::from_secs(5));
     }
 
     /// Whether to close now. A video that is being written is worth asking twice for.
     pub fn may_close(&mut self) -> bool {
         const ASK: &str = "Still exporting. Quit again to stop it.";
-        let busy = self.export.phase == ExportPhase::Running || self.youtube.is_importing();
+        let mut busy = false;
+        self.each_desk(|s| busy |= s.export.phase == ExportPhase::Running || s.youtube.is_importing());
         if !busy || self.toasts.iter().any(|t| t.message == ASK) {
             return true;
         }
@@ -1267,13 +1310,18 @@ impl AppState {
 
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
         let is_project = |p: &PathBuf| jobs::is_project(p);
-        if let Some(project) = paths.iter().find(|p| is_project(p)) {
-            self.open_project_file(project.clone());
+        if paths.iter().any(is_project) {
+            for project in paths.iter().filter(|p| is_project(p)) {
+                self.open_project_file(project.clone());
+            }
             return;
         }
         if let Some(style) = paths.iter().find(|p| crate::my_style::is_style_file(p)) {
             self.begin_import_style(style.clone());
             return;
+        }
+        if self.screen == Screen::Library {
+            return self.library_add(paths);
         }
         self.add_files(paths, Zone::Footage);
     }
@@ -1432,8 +1480,12 @@ impl AppState {
         if !details.is_empty() {
             full_message.push_str(&format!("\n\n{details}"));
         }
-        let with = |chat: Option<String>| chat.map_or_else(|| full_message.clone(), |chat| format!("{full_message}\n\n{chat}"));
-        let (full_message, anew) = (with(missed), with(whole));
+        let (new_skills, skills) = self.skills_to_tell();
+        let with = |chat: Option<String>, skills: &str| {
+            let parts = [full_message.as_str(), chat.as_deref().unwrap_or_default(), skills];
+            parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+        };
+        let (full_message, anew) = (with(missed, &new_skills), with(whole, &skills));
 
         // The choice can change on its own, when an AI turns out to be signed out.
         if self.session.is_some() && self.session_ai != self.chosen_ai() {
@@ -1458,6 +1510,7 @@ impl AppState {
         let effort = self.current_effort().cloned();
         let own_model = effort.as_ref().and_then(|e| e.model.clone());
         let effort = effort.filter(|e| e.model.is_none()).map(|e| e.id);
+        self.start_tool_server();
         let Some(server) = &self.tool_server else {
             return self.agent_failed("The AI can't reach the timeline. Quit Genshorts and open it again.".into());
         };
@@ -1478,6 +1531,7 @@ impl AppState {
             cwd: jobs::agent_dir(),
             mcp_exe,
             socket: server.socket().to_path_buf(),
+            desk: if self.in_library { genshorts_agent::Desk::Library } else { genshorts_agent::Desk::Editor },
             resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
             token,
         };
@@ -1504,8 +1558,18 @@ impl AppState {
         }
     }
 
+    /// The skills this AI hasn't heard of yet, and all of them for when it turns out to know nothing.
+    /// They are told once, and again when the person has changed them.
+    pub(crate) fn skills_to_tell(&mut self) -> (String, String) {
+        let all = if self.in_library { String::new() } else { self.skills_note() };
+        let known = self.conversation.is_some() && self.skills_told.as_ref() == Some(&all);
+        self.skills_told = Some(all.clone());
+        (if known { String::new() } else { all.clone() }, all)
+    }
+
     pub fn stop_agent(&mut self) {
         self.drop_waiting_edits("Stopped before this edit could be applied.");
+        self.nobody_waits();
         self.keep_answer();
         if let Some(session) = &self.session {
             // Still busy until its `Finished` arrives: it can't take a message before that.
@@ -1523,8 +1587,9 @@ impl AppState {
     }
 
     /// Ends the turn and says why in the thread, where it stays readable.
-    fn agent_failed(&mut self, why: String) {
+    pub(crate) fn agent_failed(&mut self, why: String) {
         self.turn_over();
+        self.note_done();
         self.keep_answer();
         let id = self.next_msg_id;
         self.next_msg_id += 1;
@@ -1532,9 +1597,19 @@ impl AppState {
         self.save_chat();
     }
 
+    /// The AI isn't waiting for an answer any more.
+    pub(crate) fn nobody_waits(&mut self) {
+        if self.in_library {
+            self.library_ai_left();
+        } else {
+            crate::servers::shared_manager().cancel_for(self.epoch);
+        }
+    }
+
     /// Nothing more is coming, so no step may look as if it were still running.
     fn turn_over(&mut self) {
         self.drop_waiting_edits("This turn ended before this edit could be applied.");
+        self.nobody_waits();
         self.agent_busy = false;
         self.active_tool_ids.clear();
         for m in &mut self.messages {
@@ -1545,6 +1620,9 @@ impl AppState {
     }
 
     pub fn starter_prompts(&self) -> Vec<&'static str> {
+        if self.in_library {
+            return vec!["Sort everything into folders", "Find files no project uses", "Give these files clear names"];
+        }
         let p = self.history.project();
         let has_transcript = p.assets.iter().any(|a| a.transcript.is_some());
         let has_refs = !p.references.is_empty();
@@ -1573,6 +1651,7 @@ impl AppState {
         }
         let mut dirty = false;
         self.sync_title();
+        self.reap_idle_servers(secs);
 
         // Expire old toasts.
         let prev_toasts = self.toasts.len();
@@ -1633,6 +1712,7 @@ impl AppState {
 
         // Flush or time out AI edits waiting on a drag/slider/field edit.
         dirty |= self.tick_waiting_edits(secs);
+        dirty |= self.poll_desks(secs);
 
         let events = match &self.jobs {
             Some(bridge) => bridge.drain(),
@@ -1641,15 +1721,13 @@ impl AppState {
         // A new frame of video shows itself; nothing around it has changed.
         dirty |= events.iter().any(|(_, ev)| !matches!(ev, JobEvent::PreviewFrame(_) | JobEvent::YouTube(crate::youtube::Event::Frame(_))));
         for (epoch, ev) in events {
-            if epoch == self.epoch || !ev.is_about_project() {
-                self.handle_job_event(ev);
-            }
+            self.deliver(epoch, ev);
         }
         self.load_details();
         dirty | self.move_needle()
     }
 
-    fn handle_job_event(&mut self, ev: JobEvent) {
+    pub(crate) fn handle_job_event(&mut self, ev: JobEvent) {
         match ev {
             JobEvent::Probed {
                 path,
@@ -1827,8 +1905,12 @@ impl AppState {
             }
             JobEvent::ExportDone(result) => {
                 self.export.cancel = None;
+                self.note_done();
                 match result {
                     Ok(path) => {
+                        if self.behind {
+                            self.push_toast_with_show("The video is ready", path.clone());
+                        }
                         self.export.phase = ExportPhase::Done;
                         self.export.progress = 1.0;
                         self.export.output_path = Some(path);
@@ -1872,6 +1954,10 @@ impl AppState {
             JobEvent::VoicesWanted { reply_tx } => crate::voices::ask_for_voices(self, &reply_tx),
             JobEvent::Voices(event) => self.voices_event(event),
             JobEvent::Files(event) => self.files_event(event),
+            JobEvent::Library(event) => self.library_event(event),
+            JobEvent::Skills(event) => self.skills_event(event),
+            JobEvent::Servers(event) => self.servers_event(event),
+            JobEvent::ServerMediaAdded { path, info, reply_tx } => toolhost::server_media_added(self, &path, info, &reply_tx),
             JobEvent::SoundMade { path, seconds, credit, transcript, about, reply_tx } => {
                 crate::toolhost::sound_made(self, &path, seconds, credit, transcript, about, &reply_tx);
             }
@@ -1885,6 +1971,7 @@ impl AppState {
                 }
                 Err(e) => self.push_toast(format!("Couldn't open project: {e}"), true),
             },
+            JobEvent::LibraryChat(chat) => self.library_chat_loaded(chat),
             JobEvent::ToolCall(req) => {
                 self.receive_tool_call(req);
             }
@@ -1989,6 +2076,7 @@ impl AppState {
             AgentEvent::Finished => {
                 self.missed = None;
                 self.turn_over();
+                self.note_done();
                 self.save_chat();
                 if let Some(answer) = self.answer_waiting.take() {
                     self.send_message(&answer, "");
@@ -2000,7 +2088,8 @@ impl AppState {
 
     pub fn open_project_file(&mut self, path: PathBuf) {
         // Reading it again would lose what was done since it was last saved.
-        if self.screen == Screen::Editor && self.project_path.as_ref() == Some(&path) {
+        if let Some(desk) = self.desk_of(&path) {
+            self.show_desk(desk);
             return;
         }
         if let Some(sender) = self.jobs_sender() {
@@ -2130,6 +2219,9 @@ impl AppState {
         if !self.agent_busy {
             let _ = req.reply_tx.send(genshorts_agent::ToolReply::error("This edit was stopped."));
             return;
+        }
+        if self.in_library {
+            return crate::library::handle_library_tool(self, req);
         }
         self.sanitize_holds();
         if is_mutating_tool(&req.name) && (self.is_editing_held() || !self.waiting_edits.is_empty()) {
@@ -2335,6 +2427,14 @@ fn humanize_tool_name(name: &str) -> String {
         "save_style" => "Remembered your style".into(),
         "level_sound" => "Balanced the sound".into(),
         "listen" => "Checked the sound".into(),
+        "list_media" => "Looked through the files".into(),
+        "view_media" => "Looked at files".into(),
+        "arrange_media" => "Arranged the files".into(),
+        "delete_media" => "Asked you about deleting".into(),
+        "use_skill" => "Opened a skill".into(),
+        "extra_tools" => "Looked at extra tools".into(),
+        "use_tool" => "Used an extra tool".into(),
+        "add_result" => "Added a file".into(),
         "view_asset" => "Inspected clip".into(),
         "view_reference" => "Checked reference".into(),
         "transcribe" => "Transcribed audio".into(),

@@ -48,6 +48,11 @@
 - **Bring back a cut.** Zoom in and press the scissors where two clips meet to see what was cut, and
   put it back with one press.
 - **Stay in control.** There's a full timeline to edit by hand, and everything the AI does can be undone.
+- **Several videos at once.** Each open project has a tab. The AI, an export or an import goes on in one
+  while you work in another, and a dot tells you when it is done.
+- **A media library.** Every clip, picture, sound and YouTube download in one place. Its own AI chat
+  sorts files into folders, names them and finds what nothing uses. Nothing is deleted before you say yes.
+- **Skills and tools.** Teach the AI your kind of video with a text file, or connect MCP servers.
 - **Light or dark.** The window follows your computer, or you choose.
 - **Save a cover.** Press the camera button under the preview, or "Save a cover" in the export
   window, to save the current frame as a full-size PNG with captions and titles included.
@@ -207,6 +212,18 @@ drag its edges, then import. Each part becomes its own file in the project, and 
 This uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), a free program that Genshorts downloads from its
 makers on GitHub (about 40 MB) the first time, after you press the button. YouTube's terms generally don't
 allow downloading, so use only videos you made or have permission to use.
+
+## Skills and tools
+
+Press the plug below the chat.
+
+- **Skills** are short guides the AI opens when they fit your video. Two come with the app: cartoon comedy
+  and product ads. To add your own, drop in a `.md` file or a folder with a `SKILL.md`. Only its text is read;
+  scripts are left out.
+- **Tools** are MCP servers, such as one for stock footage. Give a command or a web address, or paste the
+  config from the server's page. Keys go in your Mac's Keychain or Windows' Credential Manager. A server is
+  someone else's program and the AI can use all of its tools, so add only ones you trust. Servers that need you
+  to sign in through a browser don't work yet.
 
 ## Sounds from the internet
 

@@ -58,6 +58,11 @@ impl Filmstrip {
         self.version = self.version.wrapping_add(1);
     }
 
+    /// No two projects that are open may have the same version.
+    pub fn number_from(&mut self, first: u64) {
+        self.version = first;
+    }
+
     /// For another project. The version goes on, so nothing drawn for the last one is reused.
     pub fn clear(&mut self) {
         *self = Self { version: self.version.wrapping_add(1), ..Self::default() };

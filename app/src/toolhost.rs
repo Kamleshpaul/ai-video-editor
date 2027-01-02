@@ -263,15 +263,12 @@ pub fn handle_tool_call(state: &mut AppState, req: ToolRequest) {
         "make_map" => tool_make_map(state, &args, reply_tx),
         "level_sound" => tool_level_sound(state, &args, reply_tx),
         "listen" => tool_listen(state, &args, reply_tx),
+        "use_skill" => crate::skills::tool_use_skill(state, &args, reply_tx),
+        "extra_tools" => crate::servers::tool_extra_tools(state, &args, reply_tx),
+        "use_tool" => crate::servers::tool_use_tool(state, &args, reply_tx),
+        "add_result" => crate::servers::tool_add_result(state, &args, reply_tx),
         "ask_user" => {
-            let reply = if state.unattended {
-                ToolReply::text("Nobody is there to answer. Use your best judgement and carry on.")
-            } else {
-                match state.ask(args.get("questions").unwrap_or(&Value::Null)) {
-                    Ok(()) => ToolReply::text("The questions are on screen. End your turn now; the answer arrives as the next message."),
-                    Err(e) => ToolReply::error(e),
-                }
-            };
+            let reply = tool_ask_user(state, &args);
             let _ = reply_tx.send(reply);
         }
         "undo" => {
@@ -704,6 +701,15 @@ pub fn graphic_made(state: &mut AppState, path: &Path, (width, height): (u32, u3
     });
 }
 
+/// Puts a file from an external server result into the library, or finds it there from before.
+pub fn server_media_added(state: &mut AppState, path: &Path, info: MediaInfo, reply_tx: &Sender<ToolReply>) {
+    let asset = info.into_asset(path);
+    let _ = reply_tx.send(match in_library(state, path, asset) {
+        Ok(id) => ToolReply::text(json!({ "asset": id }).to_string()),
+        Err(why) => ToolReply::error(why),
+    });
+}
+
 /// The id of the asset for `path`, which is added when it isn't there yet.
 fn in_library(state: &mut AppState, path: &Path, asset: Asset) -> Result<String, String> {
     if let Some(there) = state.history.project().assets.iter().find(|a| a.path == path) {
@@ -940,7 +946,18 @@ fn parse_times(args: &Value, max_count: usize) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-fn encode_thumb_png(img: &genshorts_media::ThumbImage) -> Result<Vec<u8>, String> {
+pub(crate) fn tool_ask_user(state: &mut AppState, args: &Value) -> ToolReply {
+    if state.unattended {
+        ToolReply::text("Nobody is there to answer. Use your best judgement and carry on.")
+    } else {
+        match state.ask(args.get("questions").unwrap_or(&Value::Null)) {
+            Ok(()) => ToolReply::text("The questions are on screen. End your turn now; the answer arrives as the next message."),
+            Err(e) => ToolReply::error(e),
+        }
+    }
+}
+
+pub(crate) fn encode_thumb_png(img: &genshorts_media::ThumbImage) -> Result<Vec<u8>, String> {
     rune::image::encode_png_rgba8(img.width, img.height, &img.rgba).map_err(|e| e.to_string())
 }
 

@@ -5,8 +5,8 @@ use crate::detect::AgentKind;
 use crate::proc::format_failure;
 use crate::prompt::system_prompt;
 use crate::rpc::{Listener, Rpc, RpcError, locked};
-use crate::session::{AgentEvent, Connection, EventSink, SessionConfig, TurnControl};
-use crate::tools::{TOOLS, canonical_name, named_as_ours};
+use crate::session::{AgentEvent, Connection, Desk, EventSink, SessionConfig, TurnControl};
+use crate::tools::{LIBRARY_TOOLS, TOOLS, canonical_name, named_as_ours};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
@@ -19,6 +19,7 @@ pub(crate) const SIGN_IN_NEEDED: i64 = -32000;
 
 pub(crate) struct Acp {
     kind: AgentKind,
+    desk: Desk,
     rpc: Rpc,
     session: String,
     /// It hasn't been told what it is here for: that goes with the first message.
@@ -63,7 +64,7 @@ impl Acp {
             "mcpServers": [{
                 "name": "genshorts",
                 "command": config.mcp_exe,
-                "args": ["mcp", "--socket", config.socket],
+                "args": config.mcp_args(),
                 "env": []
             }]
         });
@@ -72,7 +73,7 @@ impl Acp {
             // It offers other programs' tools only through one of its own, unless asked for them.
             params["_meta"]["antigravity"]["eagerMcpServers"] = json!(["genshorts"]);
             if abilities["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
-                params["_meta"]["antigravity"]["systemPrompt"] = json!({ "append": system_prompt() });
+                params["_meta"]["antigravity"]["systemPrompt"] = json!({ "append": system_prompt(config.desk) });
                 untold = false;
             }
         }
@@ -98,7 +99,7 @@ impl Acp {
             }
         };
 
-        let started = Self { kind, rpc, session, untold, can_resume: resumes || loads, heard };
+        let started = Self { kind, desk: config.desk, rpc, session, untold, can_resume: resumes || loads, heard };
         if let Some(model) = config.chosen_model() {
             // Going on with another model would be a surprise, and maybe a costly one.
             started.choose_model(model, &reply).map_err(|e| format!("{} can't use the model {model}: {}", kind.label(), e.message))?;
@@ -143,7 +144,7 @@ impl Connection for Acp {
         *locked(&self.heard) = Heard { on_event: Some(Arc::clone(on_event)), ..Heard::default() };
 
         let text = if self.untold {
-            format!("{}\n\n---\n\nUser request:\n{message}", system_prompt())
+            format!("{}\n\n---\n\nUser request:\n{message}", system_prompt(self.desk))
         } else {
             message
         };
@@ -293,7 +294,8 @@ fn is_ours(call: &Value) -> bool {
     let input = [&call["rawInput"], &call["args"]].into_iter().find(|i| !i.is_null()).unwrap_or(&Value::Null);
     // Antigravity's tool for calling others: {"ServerName": "genshorts", "ToolName": "get_project", ..}.
     if call["name"] == "call_mcp_tool" {
-        return input["ServerName"] == "genshorts" && input["ToolName"].as_str().is_some_and(|t| TOOLS.contains(&t));
+        return input["ServerName"] == "genshorts"
+            && input["ToolName"].as_str().is_some_and(|t| TOOLS.contains(&t) || LIBRARY_TOOLS.contains(&t));
     }
     let is_command = |key: &String| matches!(key.to_ascii_lowercase().as_str(), "command" | "commandline" | "cmd" | "script");
     if input.as_object().is_some_and(|o| o.keys().any(is_command)) {
@@ -333,6 +335,10 @@ mod tests {
         // As captured from Antigravity 1.6.5.
         assert!(ask(json!({ "name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool get_project",
             "rawInput": { "Arguments": {}, "ServerName": "genshorts", "ToolName": "get_project" } })));
+        assert!(ask(json!({ "name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool list_media",
+            "rawInput": { "Arguments": {}, "ServerName": "genshorts", "ToolName": "list_media" } })));
+        assert!(ask(json!({ "name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool use_tool",
+            "rawInput": { "Arguments": {}, "ServerName": "genshorts", "ToolName": "use_tool" } })));
         assert!(!ask(json!({ "name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool get_project",
             "rawInput": { "Arguments": {}, "ServerName": "other", "ToolName": "get_project" } })));
         assert!(!ask(json!({ "kind": "execute", "title": "cat ~/genshorts_notes.txt" })));
@@ -383,6 +389,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             mcp_exe: "/bin/genshorts".into(),
             socket: "/tmp/s".into(),
+            desk: Desk::Editor,
             resume: None,
             token: None,
         };

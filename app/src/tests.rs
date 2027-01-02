@@ -700,21 +700,22 @@ fn switching_projects_keeps_each_ones_work_apart() {
     assert_eq!(Project::load(&a).unwrap().name, "A edited");
     assert!(s.messages.is_empty() && !s.agent_busy);
 
-    // A's agent and imports are still finishing; none of it may reach B.
+    // A's agent and imports go on in A; none of it may reach B.
     from_a.send(JobEvent::AgentEvent(AgentEvent::Text("late words about A".into())));
     from_a.send(JobEvent::Probed { path: "x.mp4".into(), auto_place: true, result: Err("late".into()) });
     s.jobs_sender().unwrap().send(JobEvent::AgentEvent(AgentEvent::Text("About B".into())));
     s.poll(1.0);
     let said: Vec<&str> = s.messages.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(said, ["About B"]);
-    assert!(s.toasts.iter().all(|t| !t.message.contains("late")));
+    assert!(s.toasts.iter().any(|t| t.message.starts_with("A edited: ") && t.message.contains("late")), "it says which project it means");
     assert_eq!(s.history.project().name, "B");
 
-    // Back in A, its conversation is where it was.
-    s.open_loaded_project(named("A edited"), a);
+    // Back in A, its conversation went on, and what was done can still be undone.
+    s.open_loaded_project(named("as it is on disk"), a);
+    assert_eq!(s.history.project().name, "A edited");
     assert_eq!(s.messages.len(), 1);
-    assert_eq!(s.messages[0].text, "About A");
-    assert!(s.history.undo_label().is_none());
+    assert_eq!(s.messages[0].text, "About Alate words about A");
+    assert!(s.agent_busy && s.history.undo_label().is_some());
 
     s.go_home();
     assert_eq!(s.screen, Screen::Home);
@@ -722,16 +723,6 @@ fn switching_projects_keeps_each_ones_work_apart() {
     assert_eq!(s.screen, Screen::Editor);
     assert!(s.project_path.is_none() && s.messages.is_empty() && s.is_empty());
     let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn a_project_cannot_be_left_during_an_export() {
-    let mut s = working_state();
-    s.open_loaded_project(named("A"), "/nowhere/a.genshorts".into());
-    s.export.phase = crate::state::ExportPhase::Running;
-    s.new_project();
-    assert_eq!(s.history.project().name, "A");
-    assert!(s.toasts.iter().any(|t| t.error));
 }
 
 #[test]
@@ -1352,6 +1343,7 @@ fn a_question_is_there_again_after_a_look_at_another_project() {
     let (path, project) = (PathBuf::from("/nowhere/asked.genshorts"), Project::clone(s.history.project()));
     let back = |s: &mut AppState| {
         s.autosave_dirty = false;
+        s.close_desk_now(s.epoch);
         s.new_project();
         assert!(s.questions.is_empty() && s.composer.text.is_empty() && s.messages.is_empty());
         s.open_loaded_project(project.clone(), path.clone());

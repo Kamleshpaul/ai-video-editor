@@ -53,7 +53,7 @@ impl Codex {
         }
         servers.insert("genshorts".into(), json!({
             "command": config.mcp_exe,
-            "args": ["mcp", "--socket", config.socket],
+            "args": config.mcp_args(),
             "enabled": true,
             "required": true,
             "default_tools_approval_mode": "approve",
@@ -69,7 +69,7 @@ impl Codex {
             // It has our tools and nothing else to ask about.
             "approvalPolicy": "never",
             "sandbox": "read-only",
-            "developerInstructions": system_prompt(),
+            "developerInstructions": system_prompt(config.desk),
             "threadSource": "user",
             "config": {
                 "mcp_servers": servers,

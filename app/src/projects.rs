@@ -1,10 +1,10 @@
-//! Many projects, one open at a time: listing, creating, switching and trashing them.
+//! Many projects: listing, creating, opening and trashing them. `desks.rs` keeps several open at once.
 
 use crate::captioning::all_selected;
 use crate::handover::Left;
 use crate::jobs::{self, ProjectCard};
 use crate::questions::{Asked, Question};
-use crate::state::{AppState, ChatMessage, ExportPhase, ExportState};
+use crate::state::{AppState, ChatMessage, ExportState};
 use rune::{Pixels, TextEdit, Tx};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ pub enum Screen {
     /// Pick an AI, or carry on without one.
     Welcome,
     Home,
+    Library,
     #[default]
     Editor,
 }
@@ -67,23 +68,11 @@ impl AppState {
         path
     }
 
-    /// Puts the open project away. False if it can't be left right now.
-    fn leave_project(&mut self) -> bool {
-        if self.export.phase == ExportPhase::Running {
-            self.push_toast("Wait for the export to finish, or cancel it first", true);
-            return false;
-        }
-        if self.autosave_dirty {
-            self.save_now();
-        }
-        if self.playing {
-            self.pause();
-        }
+    /// Ends everything about the project in front and keeps its chat, before another takes its place.
+    pub fn shut(&mut self) {
         self.keep_answer();
-        if let Some(path) = self.project_path.clone().filter(|_| !self.messages.is_empty()) {
+        if let Some(path) = self.chat_key().filter(|_| !self.messages.is_empty()) {
             let chat = self.chat();
-            (self.messages, self.conversation) = Default::default();
-            (self.missed, self.others) = Default::default();
             if self.keep_settings
                 && let Some(sender) = self.jobs_sender()
             {
@@ -91,16 +80,38 @@ impl AppState {
             }
             self.shelf.chats.insert(path, chat);
         }
-        self.drop_waiting_edits("Another project was opened before this edit could be applied.");
-        self.cut_popover = None;
-        self.box_select = None;
-        self.release_holds();
+        if let Some(export) = self.export.cancel.take() {
+            export.cancel();
+        }
+        self.drop_waiting_edits("The project was closed before this edit could be applied.");
         self.end_session();
         self.stop_listening();
         self.close_tabs();
         // Whatever is still running was for this project; its results no longer count.
-        self.epoch += 1;
-        true
+        if let Some(sender) = self.jobs_sender() {
+            sender.close();
+        }
+    }
+
+    /// The file this chat is kept under: the project's, or the library's own name for it.
+    fn chat_key(&self) -> Option<PathBuf> {
+        if self.in_library { Some(jobs::library_chat()) } else { self.project_path.clone() }
+    }
+
+    /// The library's chat from the last time the app ran, unless a new one has begun.
+    pub fn library_chat_loaded(&mut self, chat: Chat) {
+        if !self.in_library || !self.messages.is_empty() {
+            return;
+        }
+        self.next_msg_id = chat.messages.iter().map(|m| m.id + 1).fold(self.next_msg_id, u64::max);
+        self.take_chat(chat);
+    }
+
+    fn take_chat(&mut self, chat: Chat) {
+        (self.messages, self.conversation) = (chat.messages, chat.conversation);
+        (self.missed, self.others) = (chat.missed, chat.others);
+        self.questions = chat.questions.into_iter().map(Question::from).collect();
+        self.composer = TextEdit::new(&chat.draft);
     }
 
     fn chat(&self) -> Chat {
@@ -117,7 +128,7 @@ impl AppState {
     /// Keeps the conversation for the next time the app runs.
     pub fn save_chat(&self) {
         if self.keep_settings
-            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
+            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.chat_key())
         {
             jobs::spawn_save_chat(sender, path, Some(self.chat()));
         }
@@ -126,7 +137,7 @@ impl AppState {
     /// A conversation read from disk, unless this run of the app has a newer one.
     pub fn remember_chat(&mut self, path: &Path, chat: Option<Chat>) {
         let Some(chat) = chat else { return };
-        if self.shelf.chats.contains_key(path) || self.project_path.as_deref() == Some(path) {
+        if self.shelf.chats.contains_key(path) || self.desk_of(path).is_some() {
             return;
         }
         self.next_msg_id = chat.messages.iter().map(|m| m.id + 1).fold(self.next_msg_id, u64::max);
@@ -145,10 +156,11 @@ impl AppState {
         self.others.clear();
         self.messages.clear();
         self.questions.clear();
+        self.skills_told = None;
         self.voices.wanted = false;
         self.ai_turn = Default::default();
         if self.keep_settings
-            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.project_path.clone())
+            && let (Some(sender), Some(path)) = (self.jobs_sender(), self.chat_key())
         {
             jobs::spawn_save_chat(sender, path, None);
         }
@@ -185,77 +197,43 @@ impl AppState {
         true
     }
 
+    /// Puts a project on a desk of its own, in front.
     fn show_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.clear_the_front();
         let name = project.name.clone();
         self.history = History::new(project);
-        self.selected_clips.clear();
-        self.selected_word_range = None;
-        self.word_edit_target = None;
-        self.context_menu = None;
-        self.renaming_project = false;
-        self.playhead = 0;
-        self.playing = false;
-        self.asset_posters.clear();
-        self.clip_thumbs.clear();
-        self.filmstrip.clear();
-        self.trial = None;
-        self.timeline_x = 0.0;
-        self.copied.clear();
-        self.waveforms.clear();
-        self.pending_file_drops.clear();
-        self.file_drop_preview = None;
-        self.attachments.clear();
-        self.brief = Default::default();
         (self.my_styles.naming, self.my_styles.deleting, self.my_styles.importing) = (None, None, None);
-        self.comment_draft = None;
-        self.active_tool_ids.clear();
-        self.last_saved_text = None;
-        self.save_failed = false;
-        self.cancel_timeline_drag();
         self.export = ExportState::new(&name);
         self.rename_edit = TextEdit::new(&name);
-        self.preview_composite = None;
-
-        self.answer_waiting = None;
-        self.ai_turn = Default::default();
-        self.missing.clear();
         self.files.reset_for_project(path.is_some());
-        self.preview_drag = None;
-        self.comment_kept = Default::default();
-        self.ending_chat = false;
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p)).unwrap_or_default();
-        (self.messages, self.conversation) = (chat.messages, chat.conversation);
-        (self.missed, self.others) = (chat.missed, chat.others);
-        self.questions = chat.questions.into_iter().map(Question::from).collect();
-        self.voices.wanted = false;
-        self.composer = TextEdit::new(&chat.draft);
+        self.take_chat(chat);
         self.project_path = path;
         self.after_project_change();
         // Nothing has been edited yet.
         self.autosave_dirty = false;
         self.autosave_due = None;
+        self.seek(0);
+        self.screen = Screen::Editor;
     }
 
     #[cfg(test)]
     pub fn show_for_test(&mut self, project: Project, path: PathBuf) {
         self.show_project(project, Some(path));
-        self.screen = Screen::Editor;
     }
 
     pub fn new_project(&mut self) {
-        if self.leave_project() {
-            self.show_project(Project::default(), None);
-            self.screen = Screen::Editor;
-            self.start_with_my_style();
-        }
+        self.show_project(Project::default(), None);
+        self.start_with_my_style();
     }
 
     pub fn open_loaded_project(&mut self, project: Project, path: PathBuf) {
-        if !self.leave_project() {
+        // Opened twice before it was read once: the one that is open may have newer edits.
+        if let Some(desk) = self.desk_of(&path) {
+            self.show_desk(desk);
             return;
         }
         self.show_project(project, Some(path.clone()));
-        self.screen = Screen::Editor;
         self.recent_projects.retain(|p| *p != path);
         self.recent_projects.insert(0, path.clone());
         let Some(sender) = self.jobs_sender() else { return };
@@ -292,13 +270,9 @@ impl AppState {
         }
     }
 
+    /// The open projects stay open, and what goes on in them goes on.
     pub fn go_home(&mut self) {
-        if self.screen == Screen::Editor {
-            if !self.leave_project() {
-                return;
-            }
-            self.show_project(Project::default(), None);
-        }
+        self.step_back();
         self.screen = Screen::Home;
         self.refresh_projects();
     }
@@ -310,6 +284,15 @@ impl AppState {
     }
 
     pub fn trash_project(&mut self, card: ProjectCard) {
+        if let Some(desk) = self.desk_of(&card.path) {
+            // Saving it on the way out would bring the file back.
+            self.with_desk(desk, |s| {
+                (s.autosave_dirty, s.project_path, s.renaming_project) = (false, None, false);
+                s.selected_clips.clear();
+                s.messages.clear();
+            });
+            self.close_desk_now(desk);
+        }
         self.shelf.cards.retain(|c| c.path != card.path);
         self.shelf.chats.remove(&card.path);
         self.recent_projects.retain(|p| *p != card.path);

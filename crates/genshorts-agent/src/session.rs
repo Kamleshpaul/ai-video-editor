@@ -25,6 +25,14 @@ const TOO_LONG: &str = "Our chat had grown too long for the AI, so it starts fre
 /// What the agent is told in the second case.
 const STARTED_ANEW: &str = "(The conversation before this one had grown too long, so this is a new one. The project is as it was left, and parts of this request may be done already: look at it before you change anything.)";
 
+/// Which conversation the agent is running, and therefore which tools and instructions it gets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Desk {
+    #[default]
+    Editor,
+    Library,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     pub kind: AgentKind,
@@ -38,9 +46,11 @@ pub struct SessionConfig {
     pub effort: Option<String>,
     /// An empty scratch folder the agent runs in, so it never picks up a project's own config.
     pub cwd: PathBuf,
-    /// This app's executable, run as `<exe> mcp --socket <socket>`.
+    /// This app's executable, run as `<exe> mcp --socket <socket>` (plus `--library` for [`Desk::Library`]).
     pub mcp_exe: PathBuf,
     pub socket: PathBuf,
+    /// Which tool set and system prompt this session receives.
+    pub desk: Desk,
     /// Continue an earlier conversation.
     pub resume: Option<String>,
     /// Used instead of the account the agent is signed in to.
@@ -55,6 +65,15 @@ impl SessionConfig {
     pub(crate) fn chosen_effort(&self) -> Option<&str> {
         self.effort.as_deref().filter(|e| !e.is_empty())
     }
+
+    /// Arguments passed to [`Self::mcp_exe`] to start the matching MCP proxy.
+    pub(crate) fn mcp_args(&self) -> Vec<String> {
+        let mut args = vec!["mcp".to_string(), "--socket".to_string(), self.socket.to_string_lossy().into_owned()];
+        if self.desk == Desk::Library {
+            args.push("--library".to_string());
+        }
+        args
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +83,7 @@ pub enum AgentEvent {
     /// A piece of the reply, in order. One that comes after something else begins with a blank line.
     Text(String),
     Thinking(String),
-    /// `name` is one of [`crate::tools::TOOLS`]; an agent's internal tools aren't reported.
+    /// `name` is one of [`crate::tools::TOOLS`] or [`crate::tools::LIBRARY_TOOLS`]; an agent's internal tools aren't reported.
     ToolStarted { id: String, name: String, arguments: String },
     ToolFinished { id: String, ok: bool },
     /// The turn is over; the session can take another message.

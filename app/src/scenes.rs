@@ -20,6 +20,8 @@ use std::path::PathBuf;
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("empty", scene_empty),
     ("editing", scene_editing),
+    ("projects-open", scene_projects_open),
+    ("home-open", scene_home_open),
     ("clip-selected", scene_clip_selected),
     ("style", scene_style),
     ("transcript", scene_transcript),
@@ -56,6 +58,12 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("picker-ready", scene_picker_ready),
     ("home", scene_home),
     ("delete-project", scene_delete_project),
+    ("library", scene_library),
+    ("library-chosen", scene_library_chosen),
+    ("library-delete", scene_library_delete),
+    ("library-chat", scene_library_chat),
+    ("library-use", scene_library_use),
+    ("library-use-light", scene_library_use_light),
     ("model-picker", scene_model_picker),
     ("my-style", scene_my_style),
     ("my-style-start", scene_my_style_start),
@@ -86,6 +94,12 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("box-select", scene_box_select),
     ("copy-project", scene_copy_project),
     ("copy-project-progress", scene_copy_project_progress),
+    ("skills", scene_skills),
+    ("skills-light", scene_skills_light),
+    ("servers", scene_servers),
+    ("servers-light", scene_servers_light),
+    ("server-add", scene_server_add),
+    ("server-add-light", scene_server_add_light),
 ];
 
 /// The import window, ready to search.
@@ -461,6 +475,26 @@ pub fn scene_home(s: &mut AppState) {
         let clips = if *seconds > 0.0 { 5 } else { 0 };
         s.shelf.cards.push(ProjectCard { path, name: (*name).into(), modified, seconds: *seconds, clips });
     }
+}
+
+/// Three projects open: one being edited by its AI, one finished behind it.
+fn scene_projects_open(s: &mut AppState) {
+    populate_rich_project(s);
+    s.agent_busy = true;
+    let first = s.epoch;
+    for name in ["Coffee launch", "Sunday market: a long walk through the old town"] {
+        let project = genshorts_core::Project { name: name.into(), ..Default::default() };
+        s.open_loaded_project(project, PathBuf::from(format!("/Users/demo/Movies/Genshorts/{name}.genshorts")));
+        s.unseen = name == "Coffee launch";
+    }
+    s.show_desk(first);
+}
+
+fn scene_home_open(s: &mut AppState) {
+    scene_projects_open(s);
+    let front = s.settings.clone();
+    scene_home(s);
+    s.settings = front;
 }
 
 fn scene_delete_project(s: &mut AppState) {
@@ -1465,4 +1499,203 @@ fn scene_box_select(s: &mut AppState) {
         additive: false,
         active: true,
     });
+}
+
+fn scene_library(s: &mut AppState) {
+    use crate::library::{Item, Origin};
+    use std::time::{Duration, SystemTime};
+    s.scene_mode = true;
+    s.screen = Screen::Library;
+    s.in_library = true;
+    s.library.loaded = true;
+    s.library.marks_loaded = true;
+    s.library.marks.folders = vec!["Hooks".into(), "B-roll".into(), "Music".into()];
+    let now = SystemTime::now();
+    struct Sample {
+        id: &'static str,
+        name: &'static str,
+        kind: AssetKind,
+        origin: Origin,
+        folder: Option<&'static str>,
+        seconds: Option<f64>,
+        used_in: &'static [&'static str],
+        c0: [u8; 3],
+        c1: [u8; 3],
+    }
+    let specs = [
+        Sample { id: "a000000001", name: "Morning coffee pour", kind: AssetKind::Video, origin: Origin::Footage, folder: Some("Hooks"), seconds: Some(14.2), used_in: &["Sunday Market", "Morning Routine"], c0: [0x2b, 0x3a, 0x55], c1: [0xc4, 0x86, 0x58] },
+        Sample { id: "a000000002", name: "Kyoto rain walk", kind: AssetKind::Video, origin: Origin::YouTube, folder: Some("B-roll"), seconds: Some(61.0), used_in: &["Travel Diary"], c0: [0x1c, 0x3d, 0x47], c1: [0x58, 0x8f, 0x99] },
+        Sample { id: "a000000003", name: "Lo-fi rainy beat", kind: AssetKind::Audio, origin: Origin::Sound, folder: Some("Music"), seconds: Some(92.0), used_in: &["Sunday Market"], c0: [0x1f, 0x3c, 0x30], c1: [0x3d, 0x73, 0x5b] },
+        Sample { id: "a000000004", name: "Subtle whoosh", kind: AssetKind::Audio, origin: Origin::Sound, folder: Some("Music"), seconds: Some(1.4), used_in: &[], c0: [0x23, 0x3c, 0x34], c1: [0x4f, 0x7e, 0x6a] },
+        Sample { id: "a000000005", name: "Subscribe badge", kind: AssetKind::Image, origin: Origin::Graphic, folder: None, seconds: None, used_in: &["Sunday Market"], c0: [0x33, 0x26, 0x4d], c1: [0x82, 0x5c, 0xb8] },
+        Sample { id: "a000000006", name: "Jaipur skyline map", kind: AssetKind::Image, origin: Origin::Graphic, folder: Some("B-roll"), seconds: None, used_in: &[], c0: [0x20, 0x32, 0x4d], c1: [0x50, 0x85, 0xc2] },
+        Sample { id: "a000000007", name: "Phone night shot", kind: AssetKind::Video, origin: Origin::Footage, folder: None, seconds: Some(28.5), used_in: &[], c0: [0x1c, 0x1e, 0x2b], c1: [0x5c, 0x66, 0x99] },
+        Sample { id: "a000000008", name: "Studio desk close-up", kind: AssetKind::Video, origin: Origin::Footage, folder: Some("Hooks"), seconds: Some(8.0), used_in: &["Desk Setup"], c0: [0x3b, 0x2f, 0x2c], c1: [0x99, 0x76, 0x61] },
+    ];
+    s.library.items.clear();
+    s.library.pictures.clear();
+    for (i, sample) in specs.iter().enumerate() {
+        let Sample { id, name, kind, origin, folder, seconds, used_in, c0, c1 } = *sample;
+        let modified = now - Duration::from_secs(i as u64 * 3600 * 6);
+        let ext = match kind {
+            AssetKind::Video => "mp4",
+            AssetKind::Image => "png",
+            AssetKind::Audio => "wav",
+        };
+        s.library.items.push(Item {
+            id: id.into(),
+            path: PathBuf::from(format!("/Library/Sample/{name}.{ext}")),
+            name: name.into(),
+            kind,
+            origin,
+            folder: folder.map(str::to_string),
+            size: (i as u64 + 1) * 3 * 1_048_576,
+            modified,
+            seconds,
+            used_in: used_in.iter().map(|p| (*p).to_string()).collect(),
+            credit: None,
+        });
+        if kind != AssetKind::Audio {
+            s.library.pictures.insert(id.into(), (modified, synth_thumb(240, 156, c0, c1, i as u32 + 1)));
+        }
+    }
+}
+
+fn scene_library_chosen(s: &mut AppState) {
+    scene_library(s);
+    s.library.chosen.insert("a000000001".into());
+}
+
+fn scene_library_delete(s: &mut AppState) {
+    scene_library(s);
+    s.library.chosen.insert("a000000001".into());
+    s.library.chosen.insert("a000000002".into());
+    s.library_ask_delete(vec!["a000000001".into(), "a000000002".into()], None);
+}
+
+fn scene_library_chat(s: &mut AppState) {
+    scene_library(s);
+    s.detected_agents = fake_agents();
+    s.settings.agent = Some(AgentKind::Claude);
+    let say = |s: &mut AppState, role, text: &str| {
+        let id = s.next_msg_id;
+        s.next_msg_id += 1;
+        s.messages.push(ChatMessage { id, role, text: text.into(), sent_to: None });
+    };
+    let done = |label: &str| ChatRole::Tool { id: label.into(), label: label.into(), ok: Some(true), undoable: false };
+    say(s, ChatRole::User, "Sort everything into folders and tell me what I can delete");
+    say(s, done("Looked through the files"), "");
+    say(s, done("Arranged the files"), "");
+    say(s, ChatRole::Assistant, "Sorted into **Hooks**, **B-roll** and **Music**. Three files aren't used in any project: *Subtle whoosh*, *Jaipur skyline map* and *Phone night shot*. Shall I ask to delete them?");
+}
+
+fn scene_library_use(s: &mut AppState) {
+    scene_projects_open(s);
+    s.show_library_desk();
+    scene_library(s);
+    s.detected_agents = fake_agents();
+    s.settings.agent = Some(AgentKind::Claude);
+    s.library.chosen.insert("a000000001".into());
+    s.library.use_menu_open = true;
+}
+
+fn scene_library_use_light(s: &mut AppState) {
+    scene_library_use(s);
+    s.settings.theme = crate::theme::Theme::Light;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
+}
+
+fn scene_skills(s: &mut AppState) {
+    scene_editing(s);
+    s.open_extras();
+    s.extras.tab = crate::servers::ExtrasTab::Skills;
+    s.skills.list.push(crate::skills::Skill {
+        slug: "coffee-shop-promo".into(),
+        name: "Coffee shop promo".into(),
+        description: "Fast vertical promo cuts with warm morning pacing, steam close-ups, and clean menu callouts.".into(),
+        on: true,
+        built_in: false,
+        files: vec!["examples.md".into(), "hooks.txt".into()],
+        dir: None,
+    });
+    s.skills.list.push(crate::skills::Skill {
+        slug: "podcast-clips".into(),
+        name: "Podcast clips".into(),
+        description: "Trim long interviews down to one punchy takeaway with balanced voices and clear captions.".into(),
+        on: false,
+        built_in: false,
+        files: Vec::new(),
+        dir: None,
+    });
+    s.skills.notice = Some("Left out 2 files: Genshorts only reads a skill's text".into());
+}
+
+fn scene_servers(s: &mut AppState) {
+    scene_editing(s);
+    s.open_extras();
+    s.extras.tab = crate::servers::ExtrasTab::Tools;
+    s.extras.servers = vec![
+        crate::servers::Server {
+            name: "Stock media".into(),
+            on: true,
+            how: crate::servers::ServerHow::Program {
+                command: "npx".into(),
+                args: vec!["-y".into(), "stock-media-mcp".into()],
+                env_names: vec!["API_KEY".into()],
+            },
+        },
+        crate::servers::Server {
+            name: "Caption helper".into(),
+            on: true,
+            how: crate::servers::ServerHow::Web {
+                url: "https://captions.example.com/mcp".into(),
+                header_name: "Authorization".into(),
+            },
+        },
+        crate::servers::Server {
+            name: "Old local tool".into(),
+            on: false,
+            how: crate::servers::ServerHow::Program {
+                command: "my-tool".into(),
+                args: vec!["--stdio".into()],
+                env_names: Vec::new(),
+            },
+        },
+    ];
+    s.extras.statuses.insert("Stock media".into(), crate::servers::ServerStatus::Ready(12));
+    s.extras.statuses.insert(
+        "Caption helper".into(),
+        crate::servers::ServerStatus::Error("Couldn't start: This server needs you to sign in in a browser first.".into()),
+    );
+}
+
+fn scene_server_add(s: &mut AppState) {
+    scene_servers(s);
+    let mut form = crate::servers::ServerForm::new();
+    form.name = rune::TextEdit::new("Stock media");
+    form.command = rune::TextEdit::new("npx -y stock-media-mcp");
+    form.env_rows.push(crate::servers::SecretField {
+        name: rune::TextEdit::new("API_KEY"),
+        value: rune::TextEdit::new("fake-secret-value-123"),
+        saved: false,
+    });
+    s.extras.form = Some(form);
+}
+
+fn scene_skills_light(s: &mut AppState) {
+    scene_skills(s);
+    s.settings.theme = crate::theme::Theme::Light;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
+}
+
+fn scene_servers_light(s: &mut AppState) {
+    scene_servers(s);
+    s.settings.theme = crate::theme::Theme::Light;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
+}
+
+fn scene_server_add_light(s: &mut AppState) {
+    scene_server_add(s);
+    s.settings.theme = crate::theme::Theme::Light;
+    s.theme = crate::theme::genshorts_theme(s.settings.theme);
 }

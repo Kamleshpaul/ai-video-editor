@@ -23,8 +23,13 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
     match args[1].as_str() {
         "mcp" => {
             let socket = require_flag(&args[2..], "--socket")
-                .context("usage: genshorts mcp --socket PATH")?;
-            genshorts_agent::mcp::run_stdio(Path::new(&socket))
+                .context("usage: genshorts mcp --socket PATH [--library]")?;
+            let desk = if args[2..].iter().any(|a| a == "--library") {
+                genshorts_agent::Desk::Library
+            } else {
+                genshorts_agent::Desk::Editor
+            };
+            genshorts_agent::mcp::run_stdio(Path::new(&socket), desk)
                 .context("MCP stdio proxy failed")?;
             Ok(LaunchMode::Done)
         }
@@ -266,7 +271,7 @@ pub fn maybe_run_cli() -> Result<LaunchMode> {
                    genshorts frame PROJECT --at S -o OUT   Render a single PNG frame [--size 1080] [--overwrite]\n  \
                    genshorts export PROJECT -o OUT.mp4     Export MP4 [--size 1080] [--fps 30] [--hevc] [--overwrite]\n  \
                    genshorts prompt PROJECT TEXT           Edit with an agent [--agent claude] [--model sonnet] [--effort medium]
-  genshorts mcp --socket PATH             MCP stdio proxy\n  \
+  genshorts mcp --socket PATH [--library] MCP stdio proxy\n  \
                    genshorts bundle [--out DIR]            Build dist/Genshorts.app"
             );
             Ok(LaunchMode::Done)

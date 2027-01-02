@@ -1,4 +1,4 @@
-//! Tabs for YouTube videos, and the screen in one: watch it, mark the parts to keep, import those.
+//! The screen of a YouTube video's tab: watch it, mark the parts to keep, import those.
 
 use super::import::poster;
 use crate::glyphs;
@@ -11,58 +11,6 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 const SIDE: f32 = 300.0;
 const STRIP_H: f32 = 84.0;
 const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
-
-/// The row of tabs, once there is more than the project.
-pub fn tabs(s: &AppState, k: &Kit, t: GenshortsTokens) -> Option<El> {
-    if s.youtube.tabs.is_empty() {
-        return None;
-    }
-    let tab = |key: String, mark: &'static rune::Icon, name: String, on: bool| {
-        row()
-            .key(key)
-            .role("tab")
-            .label(name.clone())
-            .h_full()
-            .max_w(240.0)
-            .px(12.0)
-            .gap(7.0)
-            .center_y()
-            .fill(if on { t.surface_canvas } else { t.surface_chrome })
-            .border_sides([0.0, 1.0, 0.0, 0.0], t.border_hairline)
-            .hover(k.c.hover)
-            .child(icon(mark, 13.0).color(if on { t.accent_text } else { t.text_muted }))
-            .child(text(name).font(k.ty.ui_compact).color(if on { t.text_primary } else { t.text_secondary }).truncate())
-    };
-    let active = s.youtube.active;
-    let mut all = row()
-        .key("tabs")
-        .w_full()
-        .h(32.0)
-        .fill(t.surface_chrome)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_hairline)
-        .child(tab("tab-project".into(), &icons::MARK, s.history.project().name.clone(), active.is_none()).on_press(|st: &mut AppState| st.show_tab(None)));
-    for one in &s.youtube.tabs {
-        let id = one.id;
-        let mark = if one.sound_only { &icons::MUSIC } else { &glyphs::YOUTUBE };
-        all = all.child(
-            tab(format!("tab-{id}"), mark, one.video.title.clone(), active == Some(id))
-                .pr(6.0)
-                .on_press(move |st: &mut AppState| st.show_tab(Some(id)))
-                .child(
-                    el().key(format!("tab-close-{id}"))
-                        .role("button")
-                        .label(format!("Close {}", one.video.title))
-                        .size(18.0, 18.0)
-                        .radius(4.0)
-                        .center()
-                        .hover(k.c.hover)
-                        .on_press(move |st: &mut AppState| st.close_tab(id))
-                        .child(icon(&icons::CLOSE, 10.0).color(t.text_muted)),
-                ),
-        );
-    }
-    Some(all)
-}
 
 pub fn view(s: &AppState, tab: &Cutter, k: &Kit, t: GenshortsTokens) -> El {
     let body = match &tab.stage {

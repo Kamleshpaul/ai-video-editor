@@ -1,4 +1,5 @@
-//! Where tokens are kept: the Mac's Keychain or Windows' Credential Manager. Never in a file of ours.
+//! Where tokens and server secrets are kept: the Mac's Keychain or Windows' Credential Manager.
+//! Never in a file of ours.
 
 use genshorts_agent::{AgentKind, Secret};
 use std::sync::Arc;
@@ -16,8 +17,98 @@ pub trait Store: Send + Sync {
     fn forget(&self, kind: AgentKind) -> Result<(), String>;
 }
 
+/// String-keyed secret storage for MCP server environment variables and headers.
+/// All of it is *blocking*. What goes wrong is told without a word of the value.
+pub trait KeyStore: Send + Sync {
+    fn keep_key(&self, key: &str, value: &Secret) -> Result<(), String>;
+    fn read_key(&self, key: &str) -> Result<Option<Secret>, String>;
+    fn forget_key(&self, key: &str) -> Result<(), String>;
+
+    /// Keeps a server secret value (which may include spaces like `"Bearer ..."`, or be shorter
+    /// than `Secret::new`'s 12-character minimum). Never logged, written to JSON, or shown.
+    fn keep_server_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        let secret = Secret::new(value).map_err(|e| e.to_string())?;
+        self.keep_key(key, &secret)
+    }
+
+    /// Reads a server secret value stored with `keep_server_secret`.
+    fn read_server_secret(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.read_key(key)?.map(|s| s.expose().to_string()))
+    }
+}
+
+/// Replaces every non-empty secret value in `text` with `[redacted]`.
+/// Uses `Secret::hidden_in` for values accepted by `Secret::new`, and replaces raw values too
+/// (longest first so a value containing another is hidden whole).
+pub fn redact_text(text: &str, values: &[String]) -> String {
+    let mut sorted: Vec<&str> = values.iter().map(String::as_str).filter(|v| !v.is_empty()).collect();
+    sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    let mut out = text.to_string();
+    for val in sorted {
+        out = match Secret::new(val) {
+            Ok(secret) => secret.hidden_in(&out),
+            Err(_) => out.replace(val, "[redacted]"),
+        };
+    }
+    out
+}
+
+/// Validates a string account key so it is safe for both Keychain and Credential Manager.
+pub fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 160
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+#[cfg(any(target_os = "macos", test))]
+const ENCODED_PREFIX: &str = "gs-b64:";
+
+#[cfg(any(target_os = "macos", test))]
+fn encode_server_secret(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err("Secret value cannot be empty.".into());
+    }
+    if value.len() > 4096 {
+        return Err("That secret value is too long.".into());
+    }
+    if value.contains('\0') {
+        return Err("That secret value contains an invalid character.".into());
+    }
+    if Secret::new(value).is_ok() {
+        Ok(value.to_string())
+    } else {
+        use base64::Engine as _;
+        Ok(format!("{ENCODED_PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(value.as_bytes())))
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_server_secret(stored: &str) -> Result<String, String> {
+    if let Some(b64) = stored.strip_prefix(ENCODED_PREFIX) {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| "a saved secret couldn't be read".to_string())?;
+        String::from_utf8(bytes).map_err(|_| "a saved secret couldn't be read".to_string())
+    } else {
+        Ok(stored.to_string())
+    }
+}
+
 /// The system's own. Tests have one in memory and never touch the person's.
 pub fn store() -> Arc<dyn Store> {
+    #[cfg(test)]
+    return Arc::new(tests::Memory::default());
+    #[cfg(all(not(test), target_os = "macos"))]
+    return Arc::new(keychain::Keychain { service: SERVICE, file: None });
+    #[cfg(all(not(test), windows))]
+    return Arc::new(Credentials);
+    #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
+    return Arc::new(Nowhere);
+}
+
+/// The system's own string-keyed store. Tests use an in-memory store and never touch the person's.
+pub fn key_store() -> Arc<dyn KeyStore> {
     #[cfg(test)]
     return Arc::new(tests::Memory::default());
     #[cfg(all(not(test), target_os = "macos"))]
@@ -34,13 +125,14 @@ fn account(kind: AgentKind) -> String {
 
 #[cfg(target_os = "macos")]
 mod keychain {
-    use super::{Store, account};
+    use super::{KeyStore, Store, account, decode_server_secret, encode_server_secret, valid_key};
     use genshorts_agent::{AgentKind, Secret};
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
 
     const TROUBLE: &str = "the Keychain didn't allow it. Is it locked?";
+    const BAD_KEY: &str = "invalid secret key name";
     /// What `security` ends with when there is no such item.
     const NOT_FOUND: i32 = 44;
 
@@ -67,36 +159,93 @@ mod keychain {
             cmd.args(self.file.as_deref().map(Path::as_os_str));
             cmd
         }
-    }
 
-    impl Store for Keychain {
-        fn keep(&self, kind: AgentKind, token: &Secret) -> Result<(), String> {
-            // The command itself goes through the input: others can read a program's arguments. A
-            // `Secret` has no quotes or spaces that would mean something here.
+        fn keep_raw(&self, account: &str, label: &str, value: &str) -> Result<(), String> {
+            if !valid_key(account) {
+                return Err(BAD_KEY.into());
+            }
+            // The command itself goes through the input: others can read a program's arguments.
+            // Callers pass either a `Secret` (no quotes/spaces/backslashes) or a base64-encoded value.
+            if !value.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '\\' | '`')) {
+                return Err("A secret value has unsafe characters.".into());
+            }
             let file = self.file.as_ref().map_or_else(String::new, |f| format!(" \"{}\"", f.display()));
+            let safe_label: String = label.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | ':' | '.')).collect();
             let line = format!(
-                "add-generic-password -U -s \"{}\" -a \"{}\" -l \"Genshorts: {kind:?} token\" -w \"{}\"{file}\n",
-                self.service, account(kind), token.expose()
+                "add-generic-password -U -s \"{}\" -a \"{}\" -l \"{safe_label}\" -w \"{value}\"{file}\n",
+                self.service, account
             );
             let mut child = self.security(&["-i"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|_| TROUBLE)?;
             let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(line.as_bytes()).is_ok());
             let ended = child.wait().is_ok_and(|s| s.success());
             // It can end well without having done it.
-            if sent && ended && self.read(kind)?.as_ref() == Some(token) { Ok(()) } else { Err(TROUBLE.into()) }
+            if sent && ended && self.read_raw(account)?.as_deref() == Some(value) { Ok(()) } else { Err(TROUBLE.into()) }
         }
 
-        fn read(&self, kind: AgentKind) -> Result<Option<Secret>, String> {
-            let out = self.item("find-generic-password", &account(kind)).output().map_err(|_| TROUBLE)?;
+        fn read_raw(&self, account: &str) -> Result<Option<String>, String> {
+            if !valid_key(account) {
+                return Err(BAD_KEY.into());
+            }
+            let out = self.item("find-generic-password", account).output().map_err(|_| TROUBLE)?;
             match out.status.code() {
-                Some(0) => Secret::new(&String::from_utf8_lossy(&out.stdout)).map(Some).map_err(Into::into),
+                Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string())),
                 Some(NOT_FOUND) => Ok(None),
                 _ => Err(TROUBLE.into()),
             }
         }
 
-        fn forget(&self, kind: AgentKind) -> Result<(), String> {
-            let done = self.item("delete-generic-password", &account(kind)).stdout(Stdio::null()).status().map_err(|_| TROUBLE)?;
+        fn forget_raw(&self, account: &str) -> Result<(), String> {
+            if !valid_key(account) {
+                return Err(BAD_KEY.into());
+            }
+            let done = self.item("delete-generic-password", account).stdout(Stdio::null()).status().map_err(|_| TROUBLE)?;
             if matches!(done.code(), Some(0 | NOT_FOUND)) { Ok(()) } else { Err(TROUBLE.into()) }
+        }
+    }
+
+    impl Store for Keychain {
+        fn keep(&self, kind: AgentKind, token: &Secret) -> Result<(), String> {
+            self.keep_raw(&account(kind), &format!("Genshorts: {kind:?} token"), token.expose())
+        }
+
+        fn read(&self, kind: AgentKind) -> Result<Option<Secret>, String> {
+            match self.read_raw(&account(kind))? {
+                Some(raw) => Secret::new(&raw).map(Some).map_err(Into::into),
+                None => Ok(None),
+            }
+        }
+
+        fn forget(&self, kind: AgentKind) -> Result<(), String> {
+            self.forget_raw(&account(kind))
+        }
+    }
+
+    impl KeyStore for Keychain {
+        fn keep_key(&self, key: &str, value: &Secret) -> Result<(), String> {
+            self.keep_raw(key, "Genshorts: server secret", value.expose())
+        }
+
+        fn read_key(&self, key: &str) -> Result<Option<Secret>, String> {
+            match self.read_raw(key)? {
+                Some(raw) => Secret::new(&raw).map(Some).map_err(Into::into),
+                None => Ok(None),
+            }
+        }
+
+        fn forget_key(&self, key: &str) -> Result<(), String> {
+            self.forget_raw(key)
+        }
+
+        fn keep_server_secret(&self, key: &str, value: &str) -> Result<(), String> {
+            let encoded = encode_server_secret(value)?;
+            self.keep_raw(key, "Genshorts: server secret", &encoded)
+        }
+
+        fn read_server_secret(&self, key: &str) -> Result<Option<String>, String> {
+            match self.read_raw(key)? {
+                Some(raw) => decode_server_secret(&raw).map(Some),
+                None => Ok(None),
+            }
         }
     }
 }
@@ -106,8 +255,11 @@ struct Credentials;
 
 #[cfg(all(not(test), windows))]
 impl Credentials {
-    fn entry(kind: AgentKind) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, &account(kind)).map_err(|_| Self::trouble())
+    fn entry(key: &str) -> Result<keyring::Entry, String> {
+        if !valid_key(key) {
+            return Err("invalid secret key name".into());
+        }
+        keyring::Entry::new(SERVICE, key).map_err(|_| Self::trouble())
     }
 
     /// The library's own words can hold what it read, so they aren't told.
@@ -119,11 +271,11 @@ impl Credentials {
 #[cfg(all(not(test), windows))]
 impl Store for Credentials {
     fn keep(&self, kind: AgentKind, token: &Secret) -> Result<(), String> {
-        Self::entry(kind)?.set_password(token.expose()).map_err(|_| Self::trouble())
+        Self::entry(&account(kind))?.set_password(token.expose()).map_err(|_| Self::trouble())
     }
 
     fn read(&self, kind: AgentKind) -> Result<Option<Secret>, String> {
-        match Self::entry(kind)?.get_password() {
+        match Self::entry(&account(kind))?.get_password() {
             Ok(token) => Secret::new(&token).map(Some).map_err(Into::into),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err(Self::trouble()),
@@ -131,8 +283,45 @@ impl Store for Credentials {
     }
 
     fn forget(&self, kind: AgentKind) -> Result<(), String> {
-        match Self::entry(kind)?.delete_credential() {
+        match Self::entry(&account(kind))?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(Self::trouble()),
+        }
+    }
+}
+
+#[cfg(all(not(test), windows))]
+impl KeyStore for Credentials {
+    fn keep_key(&self, key: &str, value: &Secret) -> Result<(), String> {
+        Self::entry(key)?.set_password(value.expose()).map_err(|_| Self::trouble())
+    }
+
+    fn read_key(&self, key: &str) -> Result<Option<Secret>, String> {
+        match Self::entry(key)?.get_password() {
+            Ok(token) => Secret::new(&token).map(Some).map_err(Into::into),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(Self::trouble()),
+        }
+    }
+
+    fn forget_key(&self, key: &str) -> Result<(), String> {
+        match Self::entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(Self::trouble()),
+        }
+    }
+
+    fn keep_server_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        if value.is_empty() || value.len() > 4096 || value.contains('\0') {
+            return Err("That secret value can't be saved.".into());
+        }
+        Self::entry(key)?.set_password(value).map_err(|_| Self::trouble())
+    }
+
+    fn read_server_secret(&self, key: &str) -> Result<Option<String>, String> {
+        match Self::entry(key)?.get_password() {
+            Ok(val) => Ok(Some(val)),
+            Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err(Self::trouble()),
         }
     }
@@ -154,6 +343,19 @@ impl Store for Nowhere {
     }
 }
 
+#[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
+impl KeyStore for Nowhere {
+    fn keep_key(&self, _: &str, _: &Secret) -> Result<(), String> {
+        Err("there is no safe place for it on this computer".into())
+    }
+    fn read_key(&self, _: &str) -> Result<Option<Secret>, String> {
+        Ok(None)
+    }
+    fn forget_key(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -163,24 +365,77 @@ pub mod tests {
     #[derive(Default)]
     pub struct Memory {
         pub kept: Mutex<HashMap<String, Secret>>,
+        pub raw: Mutex<HashMap<String, String>>,
         pub locked: bool,
     }
 
     impl Store for Memory {
         fn keep(&self, kind: AgentKind, token: &Secret) -> Result<(), String> {
+            self.keep_key(&account(kind), token)
+        }
+        fn read(&self, kind: AgentKind) -> Result<Option<Secret>, String> {
+            self.read_key(&account(kind))
+        }
+        fn forget(&self, kind: AgentKind) -> Result<(), String> {
+            self.forget_key(&account(kind))
+        }
+    }
+
+    impl KeyStore for Memory {
+        fn keep_key(&self, key: &str, value: &Secret) -> Result<(), String> {
             if self.locked {
                 return Err("it is locked".into());
             }
-            self.kept.lock().unwrap().insert(account(kind), token.clone());
+            if !valid_key(key) {
+                return Err("invalid secret key name".into());
+            }
+            self.kept.lock().unwrap().insert(key.to_string(), value.clone());
+            self.raw.lock().unwrap().insert(key.to_string(), value.expose().to_string());
             Ok(())
         }
-        fn read(&self, kind: AgentKind) -> Result<Option<Secret>, String> {
-            Ok(self.kept.lock().unwrap().get(&account(kind)).cloned())
+        fn read_key(&self, key: &str) -> Result<Option<Secret>, String> {
+            Ok(self.kept.lock().unwrap().get(key).cloned())
         }
-        fn forget(&self, kind: AgentKind) -> Result<(), String> {
-            self.kept.lock().unwrap().remove(&account(kind));
+        fn forget_key(&self, key: &str) -> Result<(), String> {
+            self.kept.lock().unwrap().remove(key);
+            self.raw.lock().unwrap().remove(key);
             Ok(())
         }
+        fn keep_server_secret(&self, key: &str, value: &str) -> Result<(), String> {
+            if self.locked {
+                return Err("it is locked".into());
+            }
+            if !valid_key(key) {
+                return Err("invalid secret key name".into());
+            }
+            if let Ok(sec) = Secret::new(value) {
+                self.kept.lock().unwrap().insert(key.to_string(), sec);
+            }
+            self.raw.lock().unwrap().insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn read_server_secret(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.raw.lock().unwrap().get(key).cloned())
+        }
+    }
+
+    #[test]
+    fn key_store_roundtrips_and_redacts_secrets() {
+        let mem = Memory::default();
+        let sec = Secret::new("sk-test-FAKE_SECRET_12345").unwrap();
+        mem.keep_key("mcp:demo:env:API_KEY", &sec).unwrap();
+        assert_eq!(mem.read_key("mcp:demo:env:API_KEY").unwrap(), Some(sec));
+        mem.keep_server_secret("mcp:demo:hdr:Authorization", "Bearer fake-token-998877").unwrap();
+        assert_eq!(
+            mem.read_server_secret("mcp:demo:hdr:Authorization").unwrap().as_deref(),
+            Some("Bearer fake-token-998877")
+        );
+        let msg = "server said bad sk-test-FAKE_SECRET_12345 and Bearer fake-token-998877";
+        let clean = redact_text(msg, &["sk-test-FAKE_SECRET_12345".into(), "Bearer fake-token-998877".into()]);
+        assert_eq!(clean, "server said bad [redacted] and [redacted]");
+        assert_eq!(encode_server_secret("Bearer a b c").and_then(|s| decode_server_secret(&s)), Ok("Bearer a b c".into()));
+        assert!(!valid_key("bad\"key"));
+        assert!(!valid_key("../escape"));
     }
 
     /// In a keychain of its own, made for this and deleted after; the person's isn't opened.
@@ -202,9 +457,13 @@ pub mod tests {
             let codex = store.read(AgentKind::Codex)?;
             store.forget(AgentKind::Claude)?;
             store.forget(AgentKind::Claude)?;
-            Ok::<_, String>((none, one, other, codex, store.read(AgentKind::Claude)?))
+            let k = "mcp:test-server:hdr:Authorization";
+            store.keep_server_secret(k, "Bearer test-header-token-12345")?;
+            let srv = store.read_server_secret(k)?;
+            store.forget_key(k)?;
+            Ok::<_, String>((none, one, other, codex, store.read(AgentKind::Claude)?, srv, store.read_server_secret(k)?))
         })();
         assert!(security(&["delete-keychain"]));
-        assert_eq!(done, Ok((None, Some(first), Some(second), None, None)));
+        assert_eq!(done, Ok((None, Some(first), Some(second), None, None, Some("Bearer test-header-token-12345".into()), None)));
     }
 }

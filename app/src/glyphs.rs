@@ -121,6 +121,8 @@ glyphs! {
     KEEP_AFTER "keep-after" r#"<path d="M8 2.4V13.6M8 4.4H13.8V11.6H8"/><path d="M5.6 4.4H2.2V11.6H5.6" stroke-dasharray="1.4 2"/>"#
     KEEP_BEFORE "keep-before" r#"<path d="M8 2.4V13.6M8 4.4H2.2V11.6H8"/><path d="M10.4 4.4H13.8V11.6H10.4" stroke-dasharray="1.4 2"/>"#
     ALERT "alert" r#"<path d="M8 2.2L14.2 13.2H1.8Z"/><path d="M8 6.4V9.4M8 11.4V11.5"/>"#
+    LIBRARY "library" r#"<rect x="2" y="5.6" width="12" height="8" rx="1.6"/><path d="M3.8 3.6H12.2M5.6 1.8H10.4M6.9 7.9L10 9.6L6.9 11.3Z"/>"#
+    PLUG "plug" r#"<path d="M5.5 2.2V5.8M10.5 2.2V5.8M3.8 5.8H12.2V8.2A4.2 4.2 0 0 1 8 12.4A4.2 4.2 0 0 1 3.8 8.2ZM8 12.4V14.4"/>"#
 }
 
 pub fn layout(layout: Layout) -> &'static Icon {

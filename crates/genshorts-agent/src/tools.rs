@@ -25,7 +25,15 @@
 //! | `make_map` | `name`, `map` | a new moving map, and shows it |
 //! | `level_sound` | `voice_lufs?`, `music_below?`, `music_lift?` | sets the volumes: voice to a loudness, music under it |
 //! | `listen` | `asset` | how loud it is over time, and its beats |
+//! | `use_skill` | `name`, `file?` | opens a skill's instructions or one of its text files |
+//! | `extra_tools` | `server?` | lists tools from MCP servers the person added |
+//! | `use_tool` | `server`, `tool`, `arguments?` | calls one of those tools and saves returned media |
+//! | `add_result` | `result`, `name?` | imports a file or https link from `use_tool` into the project |
 //! | `undo` | – | takes back the agent's last step, never one the person made after it |
+//!
+//! Library desk ([`LIBRARY_TOOLS`]): `list_media`, `view_media`, `arrange_media`, `delete_media`,
+//! `ask_user`, `undo`.
+use crate::session::Desk;
 use serde_json::{Value, json};
 
 const EDIT_TIMELINE_DESCRIPTION: &str = r##"Apply a batch of EditCommands to the timeline atomically (all-or-nothing, one undo step). Always include a concise human `label` summarizing the batch. Every command is tagged with `"op"`. Colours are "#RRGGBB" or "#RRGGBBAA". Positions on the timeline are integer `frames` at canvas.fps; source positions are `seconds`.
@@ -129,8 +137,8 @@ Any mark's "text" is written by it. Few words at a time; time each to the senten
 
 Example: {"size":[1080,1920],"views":[{"place":"world"},{"place":"India","start":0.6,"seconds":2},{"place":["Mumbai","Goa"],"start":4,"seconds":1.6}],"marks":[{"mark":"country","place":"India","start":2.2,"until":4.2},{"mark":"label","place":"India","text":"INDIA","start":2.4,"until":4},{"mark":"pin","place":"Mumbai","text":"Mumbai","start":5.4},{"mark":"route","places":["Mumbai",[15.49,73.83]],"ride":"plane","start":5.8,"seconds":1.8},{"mark":"pin","place":[15.49,73.83],"text":"Goa","start":7.5}]}"##;
 
-/// Every tool's name.
-pub const TOOLS: [&str; 25] = [
+/// Every editor tool's name.
+pub const TOOLS: [&str; 29] = [
     "get_project",
     "get_transcript",
     "edit_timeline",
@@ -154,9 +162,27 @@ pub const TOOLS: [&str; 25] = [
     "make_map",
     "level_sound",
     "listen",
+    "use_skill",
+    "extra_tools",
+    "use_tool",
+    "add_result",
     "ask_user",
     "undo",
 ];
+
+/// Every media library tool's name.
+pub const LIBRARY_TOOLS: [&str; 6] = [
+    "list_media",
+    "view_media",
+    "arrange_media",
+    "delete_media",
+    "ask_user",
+    "undo",
+];
+
+fn find_tool(bare: &str) -> Option<&'static str> {
+    TOOLS.into_iter().chain(LIBRARY_TOOLS).find(|t| *t == bare)
+}
 
 /// Which of our tools an agent means by its own name for the call: Claude says
 /// `mcp__genshorts__undo`, OpenCode `genshorts_undo`, Antigravity `Run mcp_genshorts_undo`. None for
@@ -164,7 +190,7 @@ pub const TOOLS: [&str; 25] = [
 pub fn canonical_name(name: &str) -> Option<&'static str> {
     let bare = name.trim();
     let bare = bare.strip_prefix("MCP Tool ").unwrap_or(bare);
-    named_as_ours(name).or_else(|| TOOLS.into_iter().find(|t| *t == bare))
+    named_as_ours(name).or_else(|| find_tool(bare))
 }
 
 /// The same for a name that says whose tool it is: `undo` alone could be anyone's.
@@ -174,7 +200,15 @@ pub(crate) fn named_as_ours(name: &str) -> Option<&'static str> {
     let name = name.strip_suffix('?').unwrap_or(name);
     let ours = ["mcp__genshorts__", "mcp_genshorts_", "genshorts__", "genshorts_", "genshorts/", "genshorts:", "genshorts."];
     let bare = ours.iter().find_map(|prefix| name.strip_prefix(prefix))?;
-    TOOLS.into_iter().find(|t| *t == bare)
+    find_tool(bare)
+}
+
+/// MCP `tools/list` entries for the given [`Desk`].
+pub fn definitions_for(desk: Desk) -> Vec<Value> {
+    match desk {
+        Desk::Editor => definitions(),
+        Desk::Library => library_definitions(),
+    }
 }
 
 /// MCP `tools/list` entries: `[{name, description, inputSchema}]`. `edit_timeline`'s description
@@ -562,59 +596,229 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "ask_user",
-            "description": "Shows the person questions with options to press and a box to type another answer. Use it instead of writing a question in your reply. It returns at once: end your turn right after it, and the answer arrives as their next message.",
+            "name": "use_skill",
+            "description": "Opens one of the person's skills (written know-how for a kind of video). Without `file`, returns its instructions and the names of its other files; with `file`, returns one of those text files.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "questions": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "question": {
-                                    "type": "string",
-                                    "description": "One short question in the person's own language."
-                                },
-                                "options": {
-                                    "type": "array",
-                                    "maxItems": 6,
-                                    "description": "2 to 4 real choices, the one you recommend first. Leave empty when only they know the answer, such as a name.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "label": { "type": "string", "description": "A few words." },
-                                            "description": { "type": "string", "description": "What choosing it does to the video, in one short line. Optional." }
-                                        },
-                                        "required": ["label"],
-                                        "additionalProperties": false
-                                    }
-                                },
-                                "several": {
-                                    "type": "boolean",
-                                    "description": "True when more than one option may be picked."
-                                }
-                            },
-                            "required": ["question"],
-                            "additionalProperties": false
-                        }
-                    }
+                    "name": { "type": "string", "description": "The skill's name." },
+                    "file": { "type": "string", "description": "Optional name of one of the skill's other text files." }
                 },
-                "required": ["questions"],
+                "required": ["name"],
                 "additionalProperties": false
             }
         }),
         json!({
-            "name": "undo",
-            "description": "Takes back your last edit step. If the person has edited since, it refuses rather than undo their work.",
+            "name": "extra_tools",
+            "description": "Lists the tools of the MCP servers the person has added (names and descriptions; with `server`, the full input schemas of that server's tools). Use only when the built-in tools can't do what is asked.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "server": { "type": "string", "description": "Optional server name to inspect its full tool input schemas." }
+                },
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "use_tool",
+            "description": "Calls one tool from an MCP server the person has added. Files, pictures and sounds it returns are saved and their ids for `add_result` come back in the reply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "server": { "type": "string", "description": "The server's name from `extra_tools`." },
+                    "tool": { "type": "string", "description": "The tool's name on that server." },
+                    "arguments": { "type": "object", "description": "Arguments matching the tool's input schema.", "additionalProperties": true }
+                },
+                "required": ["server", "tool"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "add_result",
+            "description": "Puts a file or https link that a `use_tool` reply named into this project's assets and returns the asset id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "result": { "type": "string", "description": "The result id, file or https link from a `use_tool` reply." },
+                    "name": { "type": "string", "description": "Optional display name for the new asset." }
+                },
+                "required": ["result"],
+                "additionalProperties": false
+            }
+        }),
+        ask_user_definition(),
+        undo_definition(),
+    ]
+}
+
+fn ask_user_definition() -> Value {
+    json!({
+        "name": "ask_user",
+        "description": "Shows the person questions with options to press and a box to type another answer. Use it instead of writing a question in your reply. It returns at once: end your turn right after it, and the answer arrives as their next message.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "description": "One short question in the person's own language."
+                            },
+                            "options": {
+                                "type": "array",
+                                "maxItems": 6,
+                                "description": "2 to 4 real choices, the one you recommend first. Leave empty when only they know the answer, such as a name.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": { "type": "string", "description": "A few words." },
+                                        "description": { "type": "string", "description": "What choosing it does to the video, in one short line. Optional." }
+                                    },
+                                    "required": ["label"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "several": {
+                                "type": "boolean",
+                                "description": "True when more than one option may be picked."
+                            }
+                        },
+                        "required": ["question"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["questions"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn undo_definition() -> Value {
+    json!({
+        "name": "undo",
+        "description": "Takes back your last edit step. If the person has edited since, it refuses rather than undo their work.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }
+    })
+}
+
+fn library_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "list_media",
+            "description": "Lists files in the person's media library. Reply has folders with counts, total count, and files with id, name, file, kind, origin (youtube|sound|graphic|footage), folder, mb, days_old, seconds, and used_in; `next` is included when there are more.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "search": { "type": "string", "description": "Optional text to match." },
+                    "kind": { "type": "string", "enum": ["video", "picture", "sound"], "description": "Only files of this kind." },
+                    "folder": { "type": "string", "description": "Only files in this folder. \"\" lists those in no folder." },
+                    "unused": { "type": "boolean", "description": "True to list only files no project uses." },
+                    "from": { "type": "integer", "minimum": 0, "description": "Start index for the next page." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "view_media",
+            "description": "Shows 1 to 8 media library items as images so you can see what is in them before sorting or renaming.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 8,
+                        "items": { "type": "string" },
+                        "description": "Media ids to look at."
+                    }
+                },
+                "required": ["ids"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "arrange_media",
+            "description": "Sorts, renames, renames folders, or removes empty folder labels in the library. All changes in one call are one undo step. Folders are labels and nothing moves on disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "moves": {
+                        "type": "array",
+                        "description": "Move items into folder labels (\"\" puts them in no folder).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                                "folder": { "type": "string" }
+                            },
+                            "required": ["ids", "folder"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "renames": {
+                        "type": "array",
+                        "description": "Rename items inside the library.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "name": { "type": "string" }
+                            },
+                            "required": ["id", "name"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "rename_folders": {
+                        "type": "array",
+                        "description": "Rename existing folder labels.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            },
+                            "required": ["from", "to"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "remove_folders": {
+                        "type": "array",
+                        "description": "Folder labels to remove.",
+                        "items": { "type": "string" }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "delete_media",
+            "description": "Asks the person to move the listed files to the Trash, and returns their answer. This may take minutes. Only claim something is deleted if the reply says so.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" },
+                        "description": "Media ids to ask to move to the Trash."
+                    }
+                },
+                "required": ["ids"],
+                "additionalProperties": false
+            }
+        }),
+        ask_user_definition(),
+        undo_definition(),
     ]
 }
 
@@ -629,8 +833,14 @@ mod tests {
         for name in ["undo", "mcp__genshorts__undo", "genshorts_undo", "MCP Tool undo", "Run mcp_genshorts_undo"] {
             assert_eq!(canonical_name(name), Some("undo"), "{name}");
         }
+        assert_eq!(canonical_name("mcp__genshorts__list_media"), Some("list_media"));
+        assert_eq!(canonical_name("genshorts_delete_media"), Some("delete_media"));
+        assert_eq!(canonical_name("Run mcp_genshorts_use_tool"), Some("use_tool"));
         assert_eq!(named_as_ours("undo"), None, "it doesn't say whose");
         assert_eq!(named_as_ours("Run mcp_genshorts_undo?"), Some("undo"));
+        assert_eq!(named_as_ours("mcp__genshorts__list_media"), Some("list_media"));
+        assert_eq!(named_as_ours("genshorts_delete_media"), Some("delete_media"));
+        assert_eq!(named_as_ours("Run mcp_genshorts_use_tool"), Some("use_tool"));
         assert_eq!(canonical_name("File ../undo"), None);
         assert_eq!(canonical_name("mcp__other__undo"), None);
     }
@@ -638,39 +848,25 @@ mod tests {
     #[test]
     fn all_tool_definitions_have_required_mcp_fields() {
         let defs = definitions();
+        assert_eq!(defs, definitions_for(Desk::Editor));
         let names: BTreeSet<&str> = defs.iter().filter_map(|v| v["name"].as_str()).collect();
-        let expected: BTreeSet<&str> = [
-            "get_project",
-            "get_transcript",
-            "edit_timeline",
-            "set_style",
-            "list_styles",
-            "apply_style",
-            "save_style",
-            "list_fonts",
-            "view_frame",
-            "watch_video",
-            "check_video",
-            "view_asset",
-            "view_reference",
-            "transcribe",
-            "make_sound",
-            "make_voice",
-            "search_sounds",
-            "download_sound",
-            "make_graphic",
-            "make_3d",
-            "make_map",
-            "level_sound",
-            "listen",
-            "ask_user",
-            "undo",
-        ]
-        .into_iter()
-        .collect();
+        let expected: BTreeSet<&str> = TOOLS.into_iter().collect();
         assert_eq!(names, expected);
+        assert_eq!(defs.len(), TOOLS.len());
+        for skill_tool in ["use_skill", "extra_tools", "use_tool", "add_result"] {
+            assert!(names.contains(skill_tool), "{skill_tool} missing from editor tools");
+        }
 
-        for def in &defs {
+        let lib_defs = definitions_for(Desk::Library);
+        let lib_names: BTreeSet<&str> = lib_defs.iter().filter_map(|v| v["name"].as_str()).collect();
+        let lib_expected: BTreeSet<&str> = LIBRARY_TOOLS.into_iter().collect();
+        assert_eq!(lib_names, lib_expected);
+        assert_eq!(lib_defs.len(), LIBRARY_TOOLS.len());
+        for forbidden in ["use_skill", "extra_tools", "use_tool", "add_result"] {
+            assert!(!lib_names.contains(forbidden), "{forbidden} must not be in library tools");
+        }
+
+        for def in defs.iter().chain(&lib_defs) {
             assert!(def["description"].as_str().is_some_and(|s| !s.is_empty()));
             assert_eq!(def["inputSchema"]["type"].as_str(), Some("object"));
         }

@@ -1,5 +1,6 @@
 //! `genshorts mcp --socket <path>`: a Model Context Protocol stdio server that forwards tool calls.
 use crate::server::{WireContent, WireReply, WireRequest};
+use crate::session::Desk;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -13,16 +14,17 @@ const DEFAULT_VERSION: &str = "2025-03-26";
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(65 * 60);
 
 /// *Blocking* until stdin closes.
-pub fn run_stdio(socket: &Path) -> std::io::Result<()> {
+pub fn run_stdio(socket: &Path, desk: Desk) -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
-    run_with_io(BufReader::new(stdin.lock()), stdout, socket)
+    run_with_io(BufReader::new(stdin.lock()), stdout, socket, desk)
 }
 
 pub(crate) fn run_with_io<R: BufRead, W: Write + Send + 'static>(
     mut reader: R,
     writer: Arc<Mutex<W>>,
     socket: &Path,
+    desk: Desk,
 ) -> std::io::Result<()> {
     let mut line = String::new();
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
@@ -93,7 +95,7 @@ pub(crate) fn run_with_io<R: BufRead, W: Write + Send + 'static>(
                     &json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": { "tools": crate::tools::definitions() }
+                        "result": { "tools": crate::tools::definitions_for(desk) }
                     }),
                 )?;
             }
@@ -276,7 +278,7 @@ mod tests {
 
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(SharedBuf(bytes.clone())));
-        run_with_io(Cursor::new(input), writer, server.socket()).expect("run mcp");
+        run_with_io(Cursor::new(input), writer, server.socket(), Desk::Editor).expect("run mcp");
 
         let text = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -285,13 +287,39 @@ mod tests {
         let by_id = |id: i64| replies.iter().find(|r| r["id"].as_i64() == Some(id)).unwrap();
         assert_eq!(by_id(1)["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(by_id(2)["result"], json!({}));
-        assert!(by_id(3)["result"]["tools"].as_array().unwrap().len() >= 12);
+        let listed: Vec<&str> = by_id(3)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(listed, crate::tools::TOOLS);
         assert_eq!(by_id(4)["result"]["content"][0]["text"], "slow-done");
         assert_eq!(by_id(5)["result"]["content"][0]["text"], "hi");
         assert_eq!(by_id(6)["result"]["content"][0]["type"], "image");
         assert_eq!(by_id(6)["result"]["content"][0]["mimeType"], "image/png");
         assert_eq!(by_id(6)["result"]["content"][0]["data"], "UE5HIQ==");
         assert!(host.max_active.load(Ordering::SeqCst) >= 2, "calls should execute concurrently");
+    }
+
+    #[test]
+    fn mcp_lists_library_tools_for_library_desk() {
+        let host = Arc::new(TestHost { active: AtomicUsize::new(0), max_active: AtomicUsize::new(0) });
+        let server = ToolServer::start(host).expect("start server");
+        let input = format!("{}\n", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::new(Mutex::new(SharedBuf(bytes.clone())));
+        run_with_io(Cursor::new(input), writer, server.socket(), Desk::Library).expect("run mcp library");
+
+        let text = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        let reply: Value = serde_json::from_str(text.trim()).unwrap();
+        let listed: Vec<&str> = reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(listed, crate::tools::LIBRARY_TOOLS);
     }
 
     #[test]
@@ -307,7 +335,7 @@ mod tests {
         );
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(SharedBuf(bytes.clone())));
-        run_with_io(Cursor::new(input), writer, &sock).expect("run mcp against closed server");
+        run_with_io(Cursor::new(input), writer, &sock, Desk::Editor).expect("run mcp against closed server");
 
         let text = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         let reply: Value = serde_json::from_str(text.trim()).unwrap();

@@ -11,6 +11,67 @@ use genshorts_core::EditCommand;
 
 pub const TITLEBAR_H: f32 = 42.0;
 
+/// The two places outside a project.
+fn places(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
+    let place = |key: &'static str, label: &'static str, picture, on: bool| {
+        row()
+            .key(key)
+            .role("tab")
+            .label(label)
+            .h(26.0)
+            .px(9.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .fill(if on { t.accent_soft } else { Color::TRANSPARENT })
+            .hover(k.c.hover)
+            .child(icon(picture, 13.0).color(if on { t.accent_text } else { t.text_muted }))
+            .child(text(label).font(TextStyle::new(12.5, 500.0)).color(if on { t.text_primary } else { t.text_secondary }))
+    };
+    let library = s.screen == Screen::Library;
+    row()
+        .key("places")
+        .role("tablist")
+        .ml(14.0)
+        .gap(4.0)
+        .center_y()
+        .child(place("place-projects", "Projects", &icons::HOME, !library).on_press(|st: &mut AppState| {
+            if st.screen != Screen::Home {
+                st.go_home();
+            }
+        }))
+        .child(
+            place("place-library", "Media library", &glyphs::LIBRARY, library)
+                .on_press(|st: &mut AppState| {
+                    if st.screen != Screen::Library {
+                        st.open_library();
+                    }
+                })
+                .children(if library { None } else { library_dot(s, t) }),
+        )
+}
+
+/// The library's AI is at work, or has something to show.
+fn library_dot(s: &AppState, t: GenshortsTokens) -> Option<El> {
+    let (color, says) = match s.library_news() {
+        (_, true) => (t.success, "Something new"),
+        (true, _) => (t.accent, "Working"),
+        _ => return None,
+    };
+    Some(el().key("library-dot").label(says).size(6.0, 6.0).radius(3.0).fill(color))
+}
+
+fn library_button(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
+    let button = IconButton::new(&glyphs::LIBRARY)
+        .label("Media library")
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|st: &mut AppState| st.open_library())
+        .build(k)
+        .key("btn-library");
+    row().center_y().child(button).children(library_dot(s, t))
+}
+
 pub fn view(
     s: &AppState,
     k: &Kit,
@@ -38,6 +99,7 @@ pub fn view(
             .gap(6.0)
             .child(icon(&icons::LOGO, 15.0).color(t.text_primary))
             .child(text("Genshorts").font(TextStyle::new(13.0, 500.0).lh(18.0)).color(t.text_secondary))
+            .children((s.screen != Screen::Welcome).then(|| places(s, k, t)))
             .child(el().grow(1.0))
             .child(theme_btn);
     }
@@ -168,8 +230,18 @@ pub fn view(
                 .build(k)
                 .key("btn-home"),
         )
+        .child(library_button(s, k, t))
         .child(title_el)
-        .child(recent_trigger);
+        .child(recent_trigger)
+        .children((!super::tabs::shown(s)).then(|| {
+            IconButton::new(&icons::PLUS)
+                .label("New project in a tab")
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|st: &mut AppState| st.new_project())
+                .build(k)
+                .key("btn-new-tab")
+        }));
 
     // Center: Undo / Redo + saved status dot
     let can_undo = s.history.undo_label().is_some();

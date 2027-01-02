@@ -731,7 +731,7 @@ impl AppState {
 
     /// The same, for a first message written in the chat instead of on the start screen.
     pub fn first_message_note(&self) -> String {
-        let first = self.messages.is_empty() && self.chosen_style().is_some_and(|s| self.wears(s));
+        let first = !self.in_library && self.messages.is_empty() && self.chosen_style().is_some_and(|s| self.wears(s));
         first.then(|| self.my_style_note()).flatten().unwrap_or_default()
     }
 }
