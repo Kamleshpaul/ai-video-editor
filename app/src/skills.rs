@@ -917,9 +917,17 @@ pub fn tool_use_skill(state: &AppState, args: &Value, reply_tx: Sender<ToolReply
 }
 
 impl AppState {
-    /// Switched-on skills to append to the AI's first message. Empty when none are switched on.
+    /// Switched-on skills and servers to append to the AI's first message. Empty when none are switched on.
     pub fn skills_note(&self) -> String {
-        self.skills.note()
+        let servers: Vec<&str> = self.extras.servers.iter().filter(|s| s.on).map(|s| s.name.as_str()).collect();
+        let mut note = self.skills.note();
+        if !servers.is_empty() {
+            if !note.is_empty() {
+                note.push_str("\n\n");
+            }
+            note.push_str(&format!("Servers the person has added (see their tools with `extra_tools`): {}", servers.join(", ")));
+        }
+        note
     }
 
     pub fn toggle_skill(&mut self, slug: &str) {

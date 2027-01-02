@@ -610,7 +610,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "extra_tools",
-            "description": "Lists the tools of the MCP servers the person has added (names and descriptions; with `server`, the full input schemas of that server's tools). Use only when the built-in tools can't do what is asked.",
+            "description": "Lists the tools of the MCP servers the person has added (names and descriptions; with `server`, the full input schemas of that server's tools). Use when the person names one of their servers, or when the built-in tools can't do what is asked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

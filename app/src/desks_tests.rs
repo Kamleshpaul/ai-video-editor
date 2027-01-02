@@ -308,6 +308,14 @@ fn an_ai_is_told_of_the_skills_once_and_again_when_they_change() {
     assert!(s.skills_to_tell().0.contains("Promo two"));
     s.go_over_to(genshorts_agent::AgentKind::Codex);
     assert!(s.skills_to_tell().0.contains("Promo two"));
+    let server = |name: &str, on| crate::servers::Server {
+        name: name.into(),
+        on,
+        how: crate::servers::ServerHow::Web { url: "https://example.com".into(), header_name: String::new() },
+    };
+    s.extras.servers = vec![server("Maya voice", true), server("Stock clips", false)];
+    let told = s.skills_to_tell().0;
+    assert!(told.contains("Maya voice") && !told.contains("Stock clips"));
     s.in_library = true;
     assert_eq!(s.skills_to_tell(), Default::default());
 }
@@ -393,4 +401,22 @@ for line in sys.stdin:
     assert!(labels.contains("Opened a skill") && labels.contains("Used an extra tool"));
     crate::servers::shared_manager().shutdown_all();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "uses a signed-in Claude account and a voice server: GENSHORTS_SERVERS=servers.json"]
+fn live_the_ai_speaks_with_a_voice_server() {
+    let (mut s, wait) = live();
+    wait(&mut s, &|s| s.extras.loaded);
+    s.new_project();
+    s.extras.servers = crate::servers::load_servers(std::path::Path::new(&std::env::var("GENSHORTS_SERVERS").unwrap()));
+    assert!(!s.extras.servers.is_empty());
+    s.send_prompt("Use my Maya voice to say \"नमस्ते दोस्तों, स्वागत है!\" and put it at the start of the video. Nothing else.");
+    wait(&mut s, &|s| !s.agent_busy);
+    println!("{:?}", s.messages);
+    let project = s.history.project();
+    println!("{:?}", project.assets);
+    assert!(project.assets.iter().any(|m| m.path.exists() && m.path.extension().is_some_and(|e| e == "wav")));
+    assert!(project.tracks.iter().any(|t| t.clips.iter().any(|c| c.start == 0)));
+    crate::servers::shared_manager().shutdown_all();
 }

@@ -1118,7 +1118,9 @@ pub fn tool_add_result(state: &AppState, args: &Value, reply_tx: Sender<ToolRepl
     let sounds_dir = jobs::projects_dir().join("Sounds");
     thread::spawn(move || {
         let prepared = match item {
-            RememberedResult::File(path) => validate_media_file(&path),
+            RememberedResult::File(path) => {
+                validate_media_file(&path).and_then(|p| keep_temporary(p, wanted_name.as_deref(), &graphics_dir, &sounds_dir))
+            }
             RememberedResult::Url(url) => download_result_url(&url, wanted_name.as_deref(), &graphics_dir, &sounds_dir),
         };
         let path = match prepared {
@@ -1149,6 +1151,32 @@ fn validate_media_file(path: &Path) -> Result<PathBuf, String> {
         return Err("That file isn't a supported picture, video, or sound.".into());
     }
     Ok(path.to_path_buf())
+}
+
+/// Servers often leave what they made in the temporary folder, which is emptied sooner or later.
+/// Such a file is copied beside the other sounds and pictures; any other stays where it is.
+fn keep_temporary(path: PathBuf, name: Option<&str>, graphics_dir: &Path, sounds_dir: &Path) -> Result<PathBuf, String> {
+    let real = path.canonicalize().map_err(|e| e.to_string())?;
+    let temporary = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp")]
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .any(|dir| real.starts_with(dir));
+    if !temporary {
+        return Ok(path);
+    }
+    let ext = jobs::ending(&path);
+    let folder = if jobs::is_sound(&ext) { sounds_dir } else { graphics_dir };
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let base = match name {
+        Some(name) => crate::toolhost::file_name(name),
+        None => path.file_stem().map_or_else(|| "server result".into(), |stem| stem.to_string_lossy().into_owned()),
+    };
+    let dest = jobs::free_path(&folder.join(format!("{base}.{ext}")));
+    std::fs::copy(&real, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&dest);
+        format!("Couldn't keep a copy of that file: {e}")
+    })?;
+    Ok(dest)
 }
 
 fn download_result_url(url: &str, name: Option<&str>, graphics_dir: &Path, sounds_dir: &Path) -> Result<PathBuf, String> {
@@ -2459,6 +2487,25 @@ mod tests {
         assert_eq!(id, "r1");
         assert_eq!(mgr.lookup_result("r1"), Some(RememberedResult::File(media.clone())));
         assert_eq!(mgr.lookup_result(&media.to_string_lossy()), Some(RememberedResult::File(media)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_result_left_in_the_temporary_folder_is_kept() {
+        let dir = temp("keep");
+        let made = dir.join("speech_1.wav");
+        std::fs::write(&made, b"sound").unwrap();
+        let (graphics, sounds) = (dir.join("g"), dir.join("s"));
+        let kept = keep_temporary(made.clone(), None, &graphics, &sounds).unwrap();
+        assert_eq!(kept, sounds.join("speech_1.wav"));
+        let named = keep_temporary(made.clone(), Some("Welcome"), &graphics, &sounds).unwrap();
+        assert_eq!(named, sounds.join("Welcome.wav"));
+        std::fs::remove_file(&made).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"sound");
+
+        // One that isn't temporary is used where it is.
+        let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(keep_temporary(own.clone(), None, &graphics, &sounds).unwrap(), own);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
