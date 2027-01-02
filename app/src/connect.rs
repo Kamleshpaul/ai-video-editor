@@ -190,7 +190,7 @@ impl AppState {
                 return;
             }
         };
-        if self.settings.agent == Some(kind) && !self.may_change_ai() {
+        if self.ai.0 == Some(kind) && !self.may_change_ai() {
             return;
         }
         let Some(sender) = self.jobs_sender() else { return };
@@ -207,7 +207,7 @@ impl AppState {
 
     /// Between the token and the agent's own account, for an agent that has both.
     pub fn use_token(&mut self, kind: AgentKind, used: bool) {
-        if self.settings.agent == Some(kind) && !self.may_change_ai() {
+        if self.ai.0 == Some(kind) && !self.may_change_ai() {
             return;
         }
         self.set_token(kind, Some(used));
@@ -215,7 +215,7 @@ impl AppState {
     }
 
     pub fn remove_token(&mut self, kind: AgentKind) {
-        if self.settings.agent == Some(kind) && !self.may_change_ai() {
+        if self.ai.0 == Some(kind) && !self.may_change_ai() {
             return;
         }
         let Some(sender) = self.jobs_sender() else { return };

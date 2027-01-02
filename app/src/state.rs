@@ -584,6 +584,8 @@ pub struct AppState {
     pub tool_server: Option<ToolServer>,
     pub session: Option<Session>,
     /// What `session` was started with.
+    /// The AI this project is edited with.
+    pub ai: AiChoice,
     pub session_ai: AiChoice,
     /// The skills this chat's AI was last told of.
     pub skills_told: Option<String>,
@@ -737,6 +739,7 @@ impl AppState {
             player_error: None,
             tool_server: None,
             session: None,
+            ai: Default::default(),
             session_ai: Default::default(),
             skills_told: None,
         }
@@ -769,6 +772,7 @@ impl AppState {
 
         // Background discovery: agents + fonts.
         self.settings = jobs::load_settings();
+        self.ai = self.usual_ai();
         self.theme = genshorts_theme(self.settings.theme);
         self.keep_settings = !self.open_empty_window;
         if !self.open_empty_window
@@ -1488,7 +1492,7 @@ impl AppState {
         let (full_message, anew) = (with(missed, &new_skills), with(whole, &skills));
 
         // The choice can change on its own, when an AI turns out to be signed out.
-        if self.session.is_some() && self.session_ai != self.chosen_ai() {
+        if self.session.is_some() && self.session_ai != self.ai {
             self.end_session();
         }
         if let Some(session) = &self.session {
@@ -1526,7 +1530,7 @@ impl AppState {
             kind,
             program,
             version,
-            model: own_model.or_else(|| self.settings.model.clone()),
+            model: own_model.or_else(|| self.ai.1.clone()),
             effort,
             cwd: jobs::agent_dir(),
             mcp_exe,
@@ -1535,7 +1539,7 @@ impl AppState {
             resume: self.conversation.as_ref().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()),
             token,
         };
-        self.session_ai = self.chosen_ai();
+        self.session_ai = self.ai.clone();
         let cb_sender = sender.clone();
         let created = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Session::new(

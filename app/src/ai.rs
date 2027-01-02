@@ -16,6 +16,7 @@ pub struct Settings {
     pub welcomed: bool,
     /// Editing by hand: no assistant pane.
     pub by_hand: bool,
+    /// The AI chosen last, which new projects start with. Each project has its own in `AppState::ai`.
     pub agent: Option<AgentKind>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -125,34 +126,49 @@ impl<'a> PickerRow<'a> {
 }
 
 impl AppState {
-    pub fn chosen_ai(&self) -> AiChoice {
+    /// What a new project starts with.
+    pub fn usual_ai(&self) -> AiChoice {
         (self.settings.agent, self.settings.model.clone(), self.settings.effort.clone())
     }
 
+    fn set_usual_ai(&mut self, ai: AiChoice) {
+        (self.settings.agent, self.settings.model, self.settings.effort) = ai;
+    }
+
     pub fn current_agent(&self) -> Option<&AgentInfo> {
-        let kind = self.settings.agent?;
+        let kind = self.ai.0?;
         self.detected_agents.iter().find(|a| a.kind == kind && a.ready())
     }
 
     pub fn current_model(&self) -> Option<&AgentModel> {
-        let id = self.settings.model.as_deref()?;
+        let id = self.ai.1.as_deref()?;
         self.current_agent()?.models.iter().find(|m| m.id == id)
     }
 
     pub fn current_effort(&self) -> Option<&AgentEffort> {
-        self.current_model()?.effort(self.settings.effort.as_deref()?)
+        self.current_model()?.effort(self.ai.2.as_deref()?)
     }
 
     /// "Opus 5.6 Medium": exactly what the next message goes to.
     pub fn current_model_label(&self) -> Option<String> {
-        let agent = self.current_agent()?;
-        let Some(model) = self.current_model() else {
-            return Some(format!("{} default", agent.label));
+        self.label_of(&self.ai).map(|(_, label)| label)
+    }
+
+    /// What new projects are edited with, for the home screen.
+    pub fn usual_ai_label(&self) -> Option<(AgentKind, String)> {
+        self.label_of(&self.usual_ai())
+    }
+
+    fn label_of(&self, (kind, model, effort): &AiChoice) -> Option<(AgentKind, String)> {
+        let agent = self.detected_agents.iter().find(|a| Some(a.kind) == *kind && a.ready())?;
+        let Some(model) = agent.models.iter().find(|m| Some(&m.id) == model.as_ref()) else {
+            return Some((agent.kind, format!("{} default", agent.label)));
         };
-        Some(match self.current_effort() {
+        let label = match effort.as_deref().and_then(|e| model.effort(e)) {
             Some(effort) => format!("{} {}", model.label, effort.label()),
             None => model.label.clone(),
-        })
+        };
+        Some((agent.kind, label))
     }
 
     /// One agent, while the others are still being asked. The choice waits until all have answered.
@@ -170,29 +186,38 @@ impl AppState {
         self.detected_agents.sort_by_key(AgentInfo::place);
     }
 
-    /// Keeps the saved choice if it still exists, else picks the first agent that can be used.
+    /// Keeps every project's choice if it still exists, else picks the first agent that can be used.
     pub fn agents_detected(&mut self, agents: Vec<AgentInfo>) {
         self.detecting_agents = false;
         for agent in agents {
             self.agent_found(agent);
         }
-        let kind = self
-            .current_agent()
-            .or_else(|| self.detected_agents.iter().find(|a| a.ready()))
-            .map(|a| a.kind);
-        let Some(kind) = kind else { return };
-        let same = self.settings.agent == Some(kind);
-        self.settings.agent = Some(kind);
-        if !same || self.current_model().is_none() {
-            self.settings.model = self.current_agent().and_then(|a| a.models.first()).map(|m| m.id.clone());
-        }
-        self.settle_effort();
+        let usual = self.usable_ai(self.usual_ai());
+        self.set_usual_ai(usual);
+        self.each_desk(Self::settle_ai);
+    }
+
+    /// Makes this project's choice one that can be used now.
+    pub fn settle_ai(&mut self) {
+        let wanted = if self.ai.0.is_some() { self.ai.clone() } else { self.usual_ai() };
+        self.ai = if self.detecting_agents { wanted } else { self.usable_ai(wanted) };
+    }
+
+    /// The same choice, or the nearest to it that there is.
+    fn usable_ai(&self, (kind, model, effort): AiChoice) -> AiChoice {
+        let ready = |a: &&AgentInfo| a.ready();
+        let wanted = self.detected_agents.iter().filter(ready).find(|a| Some(a.kind) == kind);
+        let Some(agent) = wanted.or_else(|| self.detected_agents.iter().find(ready)) else { return (kind, model, effort) };
+        let kept = agent.models.iter().find(|m| wanted.is_some() && Some(&m.id) == model.as_ref());
+        let Some(model) = kept.or(agent.models.first()) else { return (Some(agent.kind), None, None) };
+        let effort = effort.filter(|e| model.effort(e).is_some()).or_else(|| model.default_effort().map(|e| e.id.clone()));
+        (Some(agent.kind), Some(model.id.clone()), effort)
     }
 
     /// Keeps the effort if the model has it, else falls back to the model's own middle setting.
     fn settle_effort(&mut self) {
         if self.current_effort().is_none() {
-            self.settings.effort = self.current_model().and_then(AgentModel::default_effort).map(|e| e.id.clone());
+            self.ai.2 = self.current_model().and_then(AgentModel::default_effort).map(|e| e.id.clone());
         }
     }
 
@@ -204,23 +229,30 @@ impl AppState {
     }
 
     pub fn choose_model(&mut self, kind: AgentKind, model: Option<String>) {
-        if (self.settings.agent == Some(kind) && self.settings.model == model) || !self.may_change_ai() {
+        if (self.ai.0 == Some(kind) && self.ai.1 == model) || !self.may_change_ai() {
             return;
         }
-        self.settings.agent = Some(kind);
-        self.settings.model = model;
+        (self.ai.0, self.ai.1) = (Some(kind), model);
         self.settle_effort();
+        self.ai_chosen();
+    }
+
+    /// The choice is this project's alone. Only projects made later begin with it too.
+    fn ai_chosen(&mut self) {
         self.end_session();
-        self.save_settings();
+        if !self.in_library || self.settings.agent.is_none() {
+            self.set_usual_ai(self.ai.clone());
+            self.save_settings();
+        }
+        self.save_chat();
     }
 
     pub fn choose_effort(&mut self, effort: &str) {
-        if self.settings.effort.as_deref() == Some(effort) || !self.may_change_ai() {
+        if self.ai.2.as_deref() == Some(effort) || !self.may_change_ai() {
             return;
         }
-        self.settings.effort = Some(effort.to_string());
-        self.end_session();
-        self.save_settings();
+        self.ai.2 = Some(effort.to_string());
+        self.ai_chosen();
     }
 
     /// The agent process goes; the conversation can be picked up again by the next one.
@@ -303,7 +335,7 @@ impl AppState {
     }
 
     pub fn is_current(&self, row: PickerRow<'_>) -> bool {
-        self.settings.agent == Some(row.agent.kind) && self.settings.model == row.model_id()
+        self.ai.0 == Some(row.agent.kind) && self.ai.1 == row.model_id()
     }
 
     /// ⌘1 to ⌘9 while the picker is open.
@@ -337,16 +369,30 @@ impl AppState {
     /// The answer to the welcome screen: an agent, or None to edit by hand.
     pub fn finish_welcome(&mut self, agent: Option<AgentKind>) {
         if let Some(kind) = agent
-            && (self.settings.agent != Some(kind) || self.current_model().is_none())
+            && (self.welcome_ai() != Some(kind) || (self.welcome_from_project() && self.current_model().is_none()))
         {
-            let model = self.detected_agents.iter().find(|a| a.kind == kind).and_then(|a| a.models.first());
-            let model = model.map(|m| m.id.clone());
-            self.choose_model(kind, model);
+            if self.welcome_from_project() {
+                let model = self.detected_agents.iter().find(|a| a.kind == kind).and_then(|a| a.models.first());
+                self.choose_model(kind, model.map(|m| m.id.clone()));
+            } else {
+                let usual = self.usable_ai((Some(kind), None, None));
+                self.set_usual_ai(usual);
+            }
         }
         self.settings.welcomed = true;
         self.settings.by_hand = agent.is_none();
         self.save_settings();
         self.close_welcome();
+    }
+
+    /// Whether the welcome screen was opened from a project or the library, and so chooses for that.
+    fn welcome_from_project(&self) -> bool {
+        matches!(self.welcome_from, Screen::Editor | Screen::Library)
+    }
+
+    /// The agent in use where the welcome screen was opened from.
+    pub fn welcome_ai(&self) -> Option<AgentKind> {
+        if self.welcome_from_project() { self.ai.0 } else { self.settings.agent }
     }
 
     pub fn close_welcome(&mut self) {

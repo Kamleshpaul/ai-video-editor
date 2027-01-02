@@ -86,8 +86,8 @@ fn ai_line(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
         .on_press(|st: &mut AppState| st.open_welcome());
     let label = if s.settings.by_hand {
         "Editing by hand".to_string()
-    } else if let (Some(agent), Some(label)) = (s.current_agent(), s.current_model_label()) {
-        line = line.child(brand(agent.kind, 12.0, t));
+    } else if let Some((agent, label)) = s.usual_ai_label() {
+        line = line.child(brand(agent, 12.0, t));
         format!("Editing with {label}")
     } else if s.detecting_agents {
         "Finding your AI…".to_string()

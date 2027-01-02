@@ -728,9 +728,9 @@ fn switching_projects_keeps_each_ones_work_apart() {
 #[test]
 fn the_model_choice_is_kept_and_always_named() {
     let mut s = working_state();
-    s.settings.agent = Some(AgentKind::Claude);
-    s.settings.model = Some("claude-sonnet-5-6".into());
-    s.settings.effort = Some("xhigh".into());
+    s.ai.0 = Some(AgentKind::Claude);
+    s.ai.1 = Some("claude-sonnet-5-6".into());
+    s.ai.2 = Some("xhigh".into());
     s.agents_detected(scenes::fake_agents());
     assert_eq!(s.current_model_label().as_deref(), Some("Sonnet 5.6 Extra High"));
 
@@ -746,14 +746,14 @@ fn the_model_choice_is_kept_and_always_named() {
     s.agent_busy = false;
 
     // The model was retired: use the agent's default, not nothing.
-    s.settings.model = Some("gemini-gone".into());
+    s.ai.1 = Some("gemini-gone".into());
     s.agents_detected(scenes::fake_agents());
     assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium High"));
 
     // OpenCode is installed but signed out, so it can't be what we fall back on.
-    s.settings.agent = Some(AgentKind::OpenCode);
+    s.ai.0 = Some(AgentKind::OpenCode);
     s.agents_detected(scenes::fake_agents());
-    assert_eq!(s.settings.agent, Some(AgentKind::Claude));
+    assert_eq!(s.ai.0, Some(AgentKind::Claude));
 }
 
 #[test]
@@ -802,6 +802,9 @@ fn welcome_leads_to_an_ai_or_to_editing_by_hand() {
     rt.frame(0.016);
     rt.click("welcome-use-Antigravity");
     assert!(!rt.state.settings.by_hand);
+    assert_eq!(rt.state.usual_ai_label().map(|(_, l)| l).as_deref(), Some("Gemini Helium Low"));
+    assert_eq!(rt.state.current_model_label().as_deref(), Some("Opus 5.6 Medium"), "the open project keeps its own");
+    rt.state.new_project();
     assert_eq!(rt.state.current_model_label().as_deref(), Some("Gemini Helium Low"));
 }
 
@@ -2112,11 +2115,11 @@ fn a_signed_out_agent_makes_way_for_one_that_works() {
     assert!(s.agent_ready(), "nobody has to wait for the others");
     let order: Vec<_> = s.detected_agents.iter().map(|a| a.kind).collect();
     assert_eq!(order, [AgentKind::Claude, AgentKind::Codex]);
-    let first = s.chosen_ai();
+    let first = s.ai.clone();
 
     s.agents_detected(vec![agent(AgentKind::Claude, false), agent(AgentKind::Codex, true)]);
-    assert_eq!(s.settings.agent, Some(AgentKind::Codex));
-    assert_ne!(s.chosen_ai(), first, "so the next message starts the other one");
+    assert_eq!(s.ai.0, Some(AgentKind::Codex));
+    assert_ne!(s.ai.clone(), first, "so the next message starts the other one");
 }
 
 #[test]
@@ -2843,7 +2846,7 @@ fn the_ai_is_asked_what_it_learned_unless_it_is_busy() {
     let dir = temp_dir("lessons");
     let mut s = state_with_styles(&dir);
     s.detected_agents = scenes::fake_agents();
-    s.settings.agent = Some(AgentKind::Claude);
+    s.ai.0 = Some(AgentKind::Claude);
     s.conversation = Some((AgentKind::Claude, "one".into()));
     s.agent_busy = true;
     save_as(&mut s, "Mine");

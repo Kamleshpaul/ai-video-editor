@@ -1,5 +1,6 @@
 //! Many projects: listing, creating, opening and trashing them. `desks.rs` keeps several open at once.
 
+use crate::ai::AiChoice;
 use crate::captioning::all_selected;
 use crate::handover::Left;
 use crate::jobs::{self, ProjectCard};
@@ -40,6 +41,9 @@ pub struct Chat {
     /// A message that was typed and not sent.
     #[serde(default)]
     draft: String,
+    /// The AI chosen for this project. None in chats from before each had its own.
+    #[serde(default)]
+    ai: Option<AiChoice>,
 }
 
 #[derive(Default)]
@@ -71,7 +75,7 @@ impl AppState {
     /// Ends everything about the project in front and keeps its chat, before another takes its place.
     pub fn shut(&mut self) {
         self.keep_answer();
-        if let Some(path) = self.chat_key().filter(|_| !self.messages.is_empty()) {
+        if let Some(path) = self.chat_key() {
             let chat = self.chat();
             if self.keep_settings
                 && let Some(sender) = self.jobs_sender()
@@ -112,6 +116,10 @@ impl AppState {
         (self.missed, self.others) = (chat.missed, chat.others);
         self.questions = chat.questions.into_iter().map(Question::from).collect();
         self.composer = TextEdit::new(&chat.draft);
+        if let Some(ai) = chat.ai {
+            self.ai = ai;
+            self.settle_ai();
+        }
     }
 
     fn chat(&self) -> Chat {
@@ -122,6 +130,7 @@ impl AppState {
             others: self.others.clone(),
             questions: self.questions.iter().map(Question::asked).collect(),
             draft: self.composer.text.clone(),
+            ai: Some(self.ai.clone()),
         }
     }
 
@@ -162,7 +171,8 @@ impl AppState {
         if self.keep_settings
             && let (Some(sender), Some(path)) = (self.jobs_sender(), self.chat_key())
         {
-            jobs::spawn_save_chat(sender, path, None);
+            let only_the_ai = Chat { ai: Some(self.ai.clone()), ..Chat::default() };
+            jobs::spawn_save_chat(sender, path, Some(only_the_ai));
         }
     }
 

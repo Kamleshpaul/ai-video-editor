@@ -318,7 +318,7 @@ fn model_row(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: Gensho
 /// The model in use, with its effort as a row of steps filled up to the chosen one.
 fn current_model(s: &AppState, index: usize, item: PickerRow<'_>, k: &Kit, t: GenshortsTokens) -> El {
     let efforts = item.model.map_or(&[][..], |m| &m.efforts);
-    let chosen = efforts.iter().position(|e| s.settings.effort.as_deref() == Some(e.id.as_str()));
+    let chosen = efforts.iter().position(|e| s.ai.2.as_deref() == Some(e.id.as_str()));
     let mut card = col()
         .key(format!("picker-row-{index}"))
         .w_full()

@@ -98,7 +98,7 @@ pub fn view(s: &AppState, k: &Kit, t: GenshortsTokens) -> El {
 fn agent_row(s: &AppState, agent: &AgentInfo, k: &Kit, t: GenshortsTokens) -> El {
     let kind = agent.kind;
     let installed = agent.path.is_some();
-    let using = !s.settings.by_hand && s.settings.welcomed && s.settings.agent == Some(kind) && agent.ready();
+    let using = !s.settings.by_hand && s.settings.welcomed && s.welcome_ai() == Some(kind) && agent.ready();
     let busy = s.connect.tasks.contains_key(&kind);
 
     let mut right = row().gap(6.0).center_y();

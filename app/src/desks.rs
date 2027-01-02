@@ -108,6 +108,7 @@ desk! {
     last_saved_text: Option<String>,
     tool_server: Option<genshorts_agent::ToolServer>,
     session: Option<genshorts_agent::Session>,
+    ai: crate::ai::AiChoice,
     session_ai: crate::ai::AiChoice,
     skills_told: Option<String>,
 }
@@ -286,6 +287,7 @@ impl AppState {
         self.last_epoch += 1;
         let mut desk = Desk::new();
         desk.epoch = self.last_epoch;
+        desk.ai = self.usual_ai();
         // Pictures are kept by what is in them, and no two projects may share one.
         desk.filmstrip.number_from(desk.epoch << 32);
         desk.youtube.number_from(desk.epoch << 32);

@@ -199,7 +199,7 @@ fn scene_mine(s: &mut AppState) {
     s.selected_clips.clear();
     s.history = genshorts_core::History::new((*project).clone());
     // The model that edited the website's reels.
-    s.settings.model = Some("claude-sonnet-5-6".into());
+    s.ai.1 = Some("claude-sonnet-5-6".into());
     if let Some(chat) = std::env::var_os("GENSHORTS_SCENE_CHAT").and_then(|p| std::fs::read_to_string(p).ok()) {
         s.messages.clear();
         for (i, part) in chat.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).enumerate() {
@@ -1246,9 +1246,8 @@ pub fn populate_rich_project(s: &mut AppState) {
 }
 
 fn use_claude(s: &mut AppState) {
-    s.settings.agent = Some(AgentKind::Claude);
-    s.settings.model = Some("claude-opus-5-6".into());
-    s.settings.effort = Some("medium".into());
+    s.ai = (Some(AgentKind::Claude), Some("claude-opus-5-6".into()), Some("medium".into()));
+    (s.settings.agent, s.settings.model, s.settings.effort) = s.ai.clone();
 }
 
 pub fn fake_agents() -> Vec<AgentInfo> {
@@ -1576,7 +1575,7 @@ fn scene_library_delete(s: &mut AppState) {
 fn scene_library_chat(s: &mut AppState) {
     scene_library(s);
     s.detected_agents = fake_agents();
-    s.settings.agent = Some(AgentKind::Claude);
+    s.ai.0 = Some(AgentKind::Claude);
     let say = |s: &mut AppState, role, text: &str| {
         let id = s.next_msg_id;
         s.next_msg_id += 1;
@@ -1594,7 +1593,7 @@ fn scene_library_use(s: &mut AppState) {
     s.show_library_desk();
     scene_library(s);
     s.detected_agents = fake_agents();
-    s.settings.agent = Some(AgentKind::Claude);
+    s.ai.0 = Some(AgentKind::Claude);
     s.library.chosen.insert("a000000001".into());
     s.library.use_menu_open = true;
 }

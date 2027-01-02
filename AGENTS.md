@@ -19,7 +19,7 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   project goes in its `desk!` list (`views/tabs.rs`, `desks_tests.rs`);
   `library.rs` is the media library and its AI's tools (`views/library.rs`); folders there are labels, files never move;
   `skills.rs` is written know-how the AI can open (built-in ones in `skills/`) and `servers.rs` runs MCP servers (`views/extras.rs`);
-  `ai.rs` holds the chosen model and effort;
+  `ai.rs` holds the chosen model and effort: each project has its own (`AppState::ai`), `settings` only what a new one starts with;
   `brief.rs` is the start screen; `sounds.rs` finds free sounds online; `maps.rs` gets satellite pictures;
   `voices.rs` fetches the voices (its files and sums are in `voices.txt`) and speaks for the AI;
   `youtube.rs` finds, fetches and cuts YouTube videos (`views/import.rs`, `views/cutter.rs`); the AI can't use it; `comments.rs` is notes for the AI to fix;

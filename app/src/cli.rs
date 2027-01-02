@@ -330,7 +330,7 @@ fn run_prompt(path: &Path, text: &str, agent: Option<&str>, model: Option<String
             .find(|a| a.path.is_some() && format!("{:?}", a.kind).eq_ignore_ascii_case(name))
             .with_context(|| format!("{name} isn't installed"))?;
         let (kind, first) = (found.kind, found.models.first().map(|m| m.id.clone()));
-        if state.settings.agent != Some(kind) {
+        if state.ai.0 != Some(kind) {
             state.choose_model(kind, first);
         }
     }

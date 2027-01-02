@@ -99,7 +99,7 @@ fn a_token_never_silently_replaces_a_working_sign_in() {
     keep(&mut s, Some(false));
     assert!(claude(&s).ready() && claude(&s).token);
     s.agent_busy = true;
-    s.settings.agent = Some(kind);
+    s.ai.0 = Some(kind);
     s.remove_token(kind);
     assert!(s.has_token(kind), "not in the middle of an edit");
     s.agent_busy = false;

@@ -193,6 +193,74 @@ fn tabs_are_chosen_and_closed_by_hand() {
     assert_eq!(rt.state.tabs().len(), tabs.len());
 }
 
+#[test]
+fn every_project_has_a_model_of_its_own() {
+    use genshorts_agent::AgentKind::{Antigravity, Claude};
+    let dir = temp("models");
+    let (mut s, a, b) = two(&dir);
+    s.agents_detected(scenes::fake_agents());
+    let label = |s: &mut AppState, desk| s.with_desk(desk, |s| s.current_model_label()).flatten().unwrap();
+    let first = label(&mut s, a);
+    assert_eq!(first, label(&mut s, b));
+
+    // A is at work, which is no reason to keep B from changing.
+    s.with_desk(a, |s| s.agent_busy = true).unwrap();
+    s.choose_model(Antigravity, Some("gemini-helium".into()));
+    s.choose_effort("high");
+    assert_eq!((label(&mut s, a), label(&mut s, b)), (first.clone(), "Gemini Helium High".to_string()));
+    s.with_desk(a, |s| s.agent_busy = false).unwrap();
+
+    // Looking for the AIs again changes neither.
+    s.agents_detected(scenes::fake_agents());
+    s.show_desk(a);
+    assert_eq!(s.current_model_label(), Some(first));
+    s.choose_model(Claude, Some("claude-sonnet-5-6".into()));
+    s.choose_effort("max");
+    assert_eq!(label(&mut s, b), "Gemini Helium High");
+
+    // A new one starts with what was chosen last; one opened again has its own, without a word said in it.
+    s.new_project();
+    assert_eq!(s.current_model_label().as_deref(), Some("Sonnet 5.6 Max"));
+    s.close_desk(b);
+    s.open_loaded_project(Project { name: "B".into(), ..Project::default() }, dir.join("B.genshorts"));
+    assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium High"));
+    assert_eq!(s.usual_ai().0, Some(Claude));
+
+    // The library's choice is its own as well, and new projects don't follow it.
+    s.show_library_desk();
+    s.choose_model(Antigravity, Some("gemini-helium".into()));
+    assert_eq!((s.ai.0, s.usual_ai().0), (Some(Antigravity), Some(Claude)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_projects_model_outlives_the_app_and_its_chat() {
+    let dir = temp("model-kept");
+    let (mut s, _, _) = two(&dir);
+    s.agents_detected(scenes::fake_agents());
+    s.choose_model(genshorts_agent::AgentKind::Antigravity, Some("gemini-helium".into()));
+    s.choose_effort("high");
+    s.keep_settings = true;
+    s.new_chat();
+    crate::jobs::finish(Duration::from_secs(5));
+
+    let path = dir.join("B.genshorts");
+    Project { name: "B".into(), ..Project::default() }.save(&path).unwrap();
+    let mut s = AppState::new(Vec::new());
+    s.jobs = Some(JobBridge::new());
+    s.agents_detected(scenes::fake_agents());
+    assert_ne!(s.current_model_label().as_deref(), Some("Gemini Helium High"));
+    crate::jobs::spawn_load_project(s.jobs_sender().unwrap(), path);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while s.screen != Screen::Editor || s.project_path.is_none() {
+        assert!(std::time::Instant::now() < until, "it never opened");
+        std::thread::sleep(Duration::from_millis(5));
+        s.poll(1.0);
+    }
+    assert_eq!(s.current_model_label().as_deref(), Some("Gemini Helium High"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn ask_library(s: &mut AppState, name: &str, arguments: serde_json::Value) -> Receiver<ToolReply> {
     let (reply_tx, rx) = channel();
     let desk = s.epoch;
