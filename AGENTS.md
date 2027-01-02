@@ -21,7 +21,7 @@ Apple's media frameworks, `windows` and `wgpu` on Windows. No ffmpeg, no C/C++/S
   `youtube.rs` finds, fetches and cuts YouTube videos (`views/import.rs`, `views/cutter.rs`); the AI can't use it; `comments.rs` is notes for the AI to fix;
   `connect.rs` installs an AI, logs in and keeps which account it uses (`views/connect.rs`); `secrets.rs` is the system's store for tokens:
   a token is never in settings, logs, errors or arguments;
-  `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
+  `handover.rs` tells an AI of a chat it wasn't part of; `questions.rs` is what the AI asks; `my_style.rs` is "Remember my style"; `theme.rs` is light and dark;
   `files.rs` finds moved files, keeps earlier versions, and copies a project for another computer (`views/files.rs`, `files_tests.rs`);
   `cover.rs` saves the playhead frame as a full-size PNG cover; `check_tools.rs` handles `check_video` and `watch_video` (`cover_check_tests.rs`);
   `updates.rs` checks GitHub once a day in release builds for new versions;

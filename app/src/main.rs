@@ -24,6 +24,7 @@ mod secrets;
 mod filmstrip;
 mod glyphs;
 mod hand;
+mod handover;
 mod sounds;
 mod state;
 mod surface;

@@ -132,7 +132,8 @@ impl Acp {
 
 impl Connection for Acp {
     fn turn(&mut self, message: &str, ctrl: &TurnControl, on_event: &EventSink) -> Result<(), String> {
-        ctrl.set_conversation(&self.session, on_event);
+        let lost = ctrl.set_conversation(&self.session, on_event);
+        let message = if lost { ctrl.anew(message) } else { message.to_string() };
         locked(&self.rpc.process).clear_stderr_tail();
         let cancel = {
             let (notifier, session) = (self.rpc.notifier(), self.session.clone());
@@ -144,7 +145,7 @@ impl Connection for Acp {
         let text = if self.untold {
             format!("{}\n\n---\n\nUser request:\n{message}", system_prompt())
         } else {
-            message.to_string()
+            message
         };
         let params = json!({ "sessionId": self.session, "prompt": [{ "type": "text", "text": text }] });
         let sent = self.rpc.start("session/prompt", params);

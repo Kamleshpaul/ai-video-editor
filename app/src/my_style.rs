@@ -498,7 +498,7 @@ impl AppState {
         self.my_styles.named(self.settings.my_style.as_deref()?)
     }
 
-    fn wears(&self, style: &MyStyle) -> bool {
+    pub fn wears(&self, style: &MyStyle) -> bool {
         self.history.project().style.name == style.name
     }
 
@@ -556,7 +556,8 @@ impl AppState {
     /// The AI knows what was asked for along the way. Without one, or while it works, the look and
     /// the pace are saved all the same.
     fn ask_for_lessons(&mut self, name: &str) {
-        let knows = self.conversation.as_ref().is_some_and(|(kind, _)| Some(*kind) == self.settings.agent);
+        // Another AI than the one it was said to is told of it.
+        let knows = self.conversation.is_some();
         let free = !self.agent_busy && self.questions.is_empty() && !self.settings.by_hand;
         if !knows || !free || (self.session.is_none() && self.current_agent().is_none()) {
             return;

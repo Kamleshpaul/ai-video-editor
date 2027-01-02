@@ -20,6 +20,7 @@ const STOPPING: Duration = Duration::from_secs(2);
 
 /// Said when the agent has begun a new conversation although there was one: the person still sees it.
 const FORGOTTEN: &str = "The AI no longer has our earlier messages, so it starts fresh from here. Your video is as you left it.\n\n";
+const SHORTENED: &str = "Our chat had grown too long for the AI, so it goes on with the main parts of it. Your video is as you left it.\n\n";
 const TOO_LONG: &str = "Our chat had grown too long for the AI, so it starts fresh from here. Your video is as you left it.\n\n";
 /// What the agent is told in the second case.
 const STARTED_ANEW: &str = "(The conversation before this one had grown too long, so this is a new one. The project is as it was left, and parts of this request may be done already: look at it before you change anything.)";
@@ -96,6 +97,8 @@ pub(crate) struct TurnControl {
     /// Counts the turns, so that stopping one never touches the next.
     turn: AtomicU64,
     conversation: Mutex<Option<String>>,
+    /// What to say instead of the message if the agent turns out to have lost the conversation.
+    anew: Mutex<Option<String>>,
     /// The agent's process and all it started, for as long as it runs.
     process: Mutex<Option<Arc<Mutex<ManagedProcess>>>>,
     /// Asks the agent to stop the turn and stay. None: there is no way to ask yet.
@@ -107,17 +110,24 @@ impl TurnControl {
         locked(&self.conversation).clone().filter(|id| !id.is_empty())
     }
 
-    pub(crate) fn set_conversation(&self, id: &str, on_event: &EventSink) {
+    /// `message`, or what was given for an agent that knows nothing of the chat.
+    pub(crate) fn anew(&self, message: &str) -> String {
+        locked(&self.anew).clone().unwrap_or_else(|| message.to_string())
+    }
+
+    /// True when there was another one, which the agent has lost.
+    pub(crate) fn set_conversation(&self, id: &str, on_event: &EventSink) -> bool {
         let mut current = locked(&self.conversation);
         if id.is_empty() || current.as_deref() == Some(id) {
-            return;
+            return false;
         }
         let earlier = current.replace(id.to_string());
         drop(current);
         on_event(AgentEvent::Started { session_id: id.to_string() });
-        if earlier.is_some() {
+        if earlier.is_some() && locked(&self.anew).is_none() {
             on_event(AgentEvent::Text(FORGOTTEN.into()));
         }
+        earlier.is_some()
     }
 
     /// To be told right after the agent is started: from here on it can be stopped.
@@ -144,12 +154,15 @@ impl TurnControl {
     }
 }
 
+/// What to say, and what to say instead to an agent that has lost the conversation.
+type Message = (String, Option<String>);
+
 pub struct Session {
     config: SessionConfig,
     on_event: EventSink,
     ctrl: Arc<TurnControl>,
     /// To the thread that runs the turns, once there is one.
-    worker: Mutex<Option<Sender<String>>>,
+    worker: Mutex<Option<Sender<Message>>>,
 }
 
 /// Reports tool calls under our own names, leaves out an agent's internal ones, and keeps what is
@@ -200,6 +213,7 @@ impl Session {
             stopping: AtomicBool::new(false),
             turn: AtomicU64::new(0),
             conversation: Mutex::new(config.resume.clone()),
+            anew: Mutex::new(None),
             process: Mutex::new(None),
             ask_to_stop: Mutex::new(None),
         });
@@ -212,6 +226,16 @@ impl Session {
 
     /// Starts a turn and returns at once. An error if one is running.
     pub fn send(&self, message: &str) -> Result<(), String> {
+        self.start_turn((message.to_string(), None))
+    }
+
+    /// The same, with what to say instead if the agent no longer has the conversation: the message
+    /// and what it has to know of the chat before it.
+    pub fn send_with(&self, message: &str, anew: &str) -> Result<(), String> {
+        self.start_turn((message.to_string(), Some(anew.to_string())))
+    }
+
+    fn start_turn(&self, message: Message) -> Result<(), String> {
         if self.ctrl.busy.swap(true, Ordering::SeqCst) {
             return Err("A turn is already running.".into());
         }
@@ -219,9 +243,9 @@ impl Session {
         self.ctrl.turn.fetch_add(1, Ordering::SeqCst);
 
         let mut worker = locked(&self.worker);
-        let message = match worker.as_ref().map(|w| w.send(message.to_string())) {
+        let message = match worker.as_ref().map(|w| w.send(message.clone())) {
             Some(Ok(())) => return Ok(()),
-            _ => message.to_string(),
+            _ => message,
         };
         let (tx, rx) = mpsc::channel();
         let (config, ctrl, on_event) = (self.config.clone(), Arc::clone(&self.ctrl), Arc::clone(&self.on_event));
@@ -292,10 +316,10 @@ impl Drop for Session {
 }
 
 /// Runs one turn after another until the session is dropped. The agent stays between them.
-fn run_turns(config: &SessionConfig, messages: &Receiver<String>, ctrl: &TurnControl, on_event: &EventSink) {
+fn run_turns(config: &SessionConfig, messages: &Receiver<Message>, ctrl: &TurnControl, on_event: &EventSink) {
     let mut agent: Option<Box<dyn Connection>> = None;
     loop {
-        let message = if agent.as_ref().is_some_and(|a| a.can_resume()) {
+        let (message, anew) = if agent.as_ref().is_some_and(|a| a.can_resume()) {
             match messages.recv_timeout(IDLE) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => {
@@ -309,6 +333,8 @@ fn run_turns(config: &SessionConfig, messages: &Receiver<String>, ctrl: &TurnCon
             let Ok(message) = messages.recv() else { return };
             message
         };
+        let knows = anew.is_some();
+        *locked(&ctrl.anew) = anew;
 
         let turn = |agent: &mut Option<Box<dyn Connection>>, message: &str| {
             let turn = || {
@@ -329,8 +355,8 @@ fn run_turns(config: &SessionConfig, messages: &Receiver<String>, ctrl: &TurnCon
         if had_conversation && !ctrl.is_stopping() && result.as_ref().is_err_and(|why| is_too_long(why)) {
             agent = None;
             *locked(&ctrl.conversation) = None;
-            on_event(AgentEvent::Text(TOO_LONG.into()));
-            result = turn(&mut agent, &format!("{message}\n\n{STARTED_ANEW}"));
+            on_event(AgentEvent::Text(if knows { SHORTENED } else { TOO_LONG }.into()));
+            result = turn(&mut agent, &format!("{}\n\n{STARTED_ANEW}", ctrl.anew(&message)));
         }
 
         *locked(&ctrl.ask_to_stop) = None;

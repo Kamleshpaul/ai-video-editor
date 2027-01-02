@@ -503,6 +503,10 @@ pub struct AppState {
     pub picker: Picker,
     /// The agent's own id for this project's conversation, to continue it later.
     pub conversation: Option<(AgentKind, String)>,
+    /// The first message that AI hasn't been told of. None: it was there all along.
+    pub missed: Option<u64>,
+    /// Conversations with other AIs about this project, to go back to.
+    pub others: Vec<crate::handover::Left>,
     pub attachments: Vec<Attachment>,
     pub active_tool_ids: HashMap<String, u64>,
 
@@ -658,6 +662,8 @@ impl AppState {
             agent_picker_open: false,
             picker: Picker::default(),
             conversation: None,
+            missed: None,
+            others: Vec::new(),
             attachments: Vec::new(),
             active_tool_ids: HashMap::new(),
 
@@ -1388,6 +1394,11 @@ impl AppState {
 
     /// Sends `prompt`, which the thread shows, with `details` only the agent reads.
     pub fn send_message(&mut self, prompt: &str, details: &str) {
+        // Before this message is part of it.
+        if let Some(kind) = self.current_agent().map(|a| a.kind) {
+            self.go_over_to(kind);
+        }
+        let (missed, whole) = (self.missed_chat(), self.whole_chat());
         let msg_id = self.next_msg_id;
         self.next_msg_id += 1;
         self.messages.push(ChatMessage {
@@ -1421,6 +1432,8 @@ impl AppState {
         if !details.is_empty() {
             full_message.push_str(&format!("\n\n{details}"));
         }
+        let with = |chat: Option<String>| chat.map_or_else(|| full_message.clone(), |chat| format!("{full_message}\n\n{chat}"));
+        let (full_message, anew) = (with(missed), with(whole));
 
         // The choice can change on its own, when an AI turns out to be signed out.
         if self.session.is_some() && self.session_ai != self.chosen_ai() {
@@ -1428,7 +1441,7 @@ impl AppState {
         }
         if let Some(session) = &self.session {
             self.agent_busy = true;
-            if let Err(e) = session.send(&full_message) {
+            if let Err(e) = session.send_with(&full_message, &anew) {
                 self.agent_failed(e);
             }
             return;
@@ -1481,7 +1494,7 @@ impl AppState {
         match created {
             Ok(session) => {
                 self.agent_busy = true;
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.send(&full_message))) {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.send_with(&full_message, &anew))) {
                     Ok(Ok(())) => self.session = Some(session),
                     Ok(Err(e)) => self.agent_failed(e),
                     Err(e) => self.agent_failed(jobs::panic_message(e)),
@@ -1974,6 +1987,7 @@ impl AppState {
                         }
             }
             AgentEvent::Finished => {
+                self.missed = None;
                 self.turn_over();
                 self.save_chat();
                 if let Some(answer) = self.answer_waiting.take() {

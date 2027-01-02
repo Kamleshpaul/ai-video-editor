@@ -181,9 +181,9 @@ impl Connection for Claude {
         if ctrl.is_stopping() {
             return Ok(());
         }
-        // The message matters more than what was said before it: the video is as it was left.
+        // It is told of the chat, if we have it. The video is as it was left.
         *self = Self::start_with(&self.config, None, ctrl).map_err(|_| gone)?;
-        match self.one_turn(message, ctrl, on_event) {
+        match self.one_turn(&ctrl.anew(message), ctrl, on_event) {
             Err(Trouble::Failed(why) | Trouble::ConversationGone(why)) => Err(why),
             Ok(()) => Ok(()),
         }

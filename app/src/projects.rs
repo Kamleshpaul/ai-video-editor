@@ -1,6 +1,7 @@
 //! Many projects, one open at a time: listing, creating, switching and trashing them.
 
 use crate::captioning::all_selected;
+use crate::handover::Left;
 use crate::jobs::{self, ProjectCard};
 use crate::questions::{Asked, Question};
 use crate::state::{AppState, ChatMessage, ExportPhase, ExportState};
@@ -28,6 +29,10 @@ pub enum Screen {
 pub struct Chat {
     messages: Vec<ChatMessage>,
     conversation: Option<(AgentKind, String)>,
+    #[serde(default)]
+    missed: Option<u64>,
+    #[serde(default)]
+    others: Vec<Left>,
     /// What the AI asked and nobody has answered yet.
     #[serde(default)]
     questions: Vec<Asked>,
@@ -78,6 +83,7 @@ impl AppState {
         if let Some(path) = self.project_path.clone().filter(|_| !self.messages.is_empty()) {
             let chat = self.chat();
             (self.messages, self.conversation) = Default::default();
+            (self.missed, self.others) = Default::default();
             if self.keep_settings
                 && let Some(sender) = self.jobs_sender()
             {
@@ -101,6 +107,8 @@ impl AppState {
         Chat {
             messages: self.messages.clone(),
             conversation: self.conversation.clone(),
+            missed: self.missed,
+            others: self.others.clone(),
             questions: self.questions.iter().map(Question::asked).collect(),
             draft: self.composer.text.clone(),
         }
@@ -133,6 +141,8 @@ impl AppState {
         }
         self.end_session();
         self.conversation = None;
+        self.missed = None;
+        self.others.clear();
         self.messages.clear();
         self.questions.clear();
         self.voices.wanted = false;
@@ -215,6 +225,7 @@ impl AppState {
         self.ending_chat = false;
         let chat = path.as_ref().and_then(|p| self.shelf.chats.remove(p)).unwrap_or_default();
         (self.messages, self.conversation) = (chat.messages, chat.conversation);
+        (self.missed, self.others) = (chat.missed, chat.others);
         self.questions = chat.questions.into_iter().map(Question::from).collect();
         self.voices.wanted = false;
         self.composer = TextEdit::new(&chat.draft);

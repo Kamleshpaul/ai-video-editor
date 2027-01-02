@@ -124,7 +124,8 @@ impl Codex {
 
 impl Connection for Codex {
     fn turn(&mut self, message: &str, ctrl: &TurnControl, on_event: &EventSink) -> Result<(), String> {
-        ctrl.set_conversation(&self.thread, on_event);
+        let lost = ctrl.set_conversation(&self.thread, on_event);
+        let message = if lost { ctrl.anew(message) } else { message.to_string() };
         locked(&self.rpc.process).clear_stderr_tail();
         // Whatever is still here is about the last turn.
         while self.notices.try_recv().is_ok() {}

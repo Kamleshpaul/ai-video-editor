@@ -285,6 +285,29 @@ fn a_chat_that_has_grown_too_long_goes_on_in_a_new_one() {
     assert!(lines(&log).iter().any(|l| l.contains("look at it before you change anything")), "{:?}", lines(&log));
 }
 
+#[test]
+fn an_agent_that_lost_the_conversation_is_told_of_it() {
+    for (kind, fake_one) in [(AgentKind::Claude, FAKE_CLAUDE), (AgentKind::OpenCode, FAKE_ACP), (AgentKind::Codex, FAKE_CODEX)] {
+        let dir = TempDir::new("told-again");
+        let (program, log) = fake(dir.path(), fake_one);
+        let turn = |resume: &str| {
+            let mut config = base_config(kind, program.clone(), dir.path());
+            config.resume = Some(resume.into());
+            let talk = Talk::new(config);
+            talk.session.send_with("only the new words", "the whole chat and the new words").unwrap();
+            talk.finished()
+        };
+        let events = turn("forgotten");
+        assert_eq!(events.last(), Some(&AgentEvent::Finished), "{kind:?} {events:?}");
+        assert!(!said(&events).contains("no longer has"), "{kind:?}: nothing was lost for the person");
+        assert!(lines(&log).iter().any(|l| l.contains("the whole chat")), "{kind:?} {:?}", lines(&log));
+        let before = lines(&log).len();
+        turn("still-there");
+        let since = lines(&log).split_off(before).join("\n");
+        assert!(since.contains("only the new words") && !since.contains("the whole chat"), "{kind:?} {since}");
+    }
+}
+
 const FAKE_ACP: &str = r#"
 log("SETTINGS " + os.environ.get("OPENCODE_CONFIG_CONTENT", ""))
 asked, stop = {}, threading.Event()
